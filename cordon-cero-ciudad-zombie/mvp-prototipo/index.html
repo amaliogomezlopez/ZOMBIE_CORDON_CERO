@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CORDÓN CERO — Simulador Táctico de Defensa Urbana</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%23131814'/%3E%3Ccircle cx='16' cy='16' r='10' fill='none' stroke='%23f2b441' stroke-width='2.5'/%3E%3Cpath d='M16 4v6M16 22v6M4 16h6M22 16h6' stroke='%23f2b441' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='2.5' fill='%23eb4d3d'/%3E%3C/svg%3E" />
+  <link rel="preload" href="./assets/art/sector04.webp" as="image" />
+  <link rel="preload" href="./assets/art/Bangers-Regular.ttf" as="font" type="font/ttf" crossorigin />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="viewport"></div>
+
+  <!-- Proyecciones diegéticas en pantalla (bocadillos, etiquetas de torreta, civiles, objetivos) -->
+  <div id="world-overlay" aria-hidden="true"></div>
+
+  <!-- Overlay táctico de Primera Persona (FPV) / Mira Telescópica MIL-DOT -->
+  <div id="fpv-overlay" class="hidden" aria-label="Vista en primera persona">
+    <!-- Visor estándar de soldado -->
+    <div id="fpv-visor" class="fpv-layer">
+      <div class="fpv-vignette"></div>
+      <div class="fpv-bracket tl"></div>
+      <div class="fpv-bracket tr"></div>
+      <div class="fpv-bracket bl"></div>
+      <div class="fpv-bracket br"></div>
+      <div class="fpv-horizon left"></div>
+      <div class="fpv-horizon right"></div>
+      <div id="fpv-reticle" class="fpv-reticle">
+        <span class="ret-tick top"></span>
+        <span class="ret-tick right"></span>
+        <span class="ret-tick bottom"></span>
+        <span class="ret-tick left"></span>
+        <span class="ret-dot"></span>
+        <span id="fpv-hitmarker" class="fpv-hitmarker"></span>
+      </div>
+    </div>
+
+    <!-- Mira telescópica MIL-DOT realista para Francotirador (SNP) -->
+    <div id="fpv-scope" class="fpv-layer hidden">
+      <div class="scope-mask"></div>
+      <div class="scope-tube">
+        <svg id="scope-svg" viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+          <!-- Anillo óptico interno -->
+          <circle cx="500" cy="500" r="470" fill="none" stroke="rgba(16,22,18,0.92)" stroke-width="58" />
+          <circle cx="500" cy="500" r="441" fill="none" stroke="rgba(120,175,145,0.22)" stroke-width="2" />
+          <circle cx="500" cy="500" r="434" fill="none" stroke="rgba(0,0,0,0.65)" stroke-width="4" />
+
+          <!-- Postes gruesos exteriores (duplex militar) -->
+          <line x1="56" y1="500" x2="290" y2="500" stroke="#090c0a" stroke-width="8" />
+          <line x1="710" y1="500" x2="944" y2="500" stroke="#090c0a" stroke-width="8" />
+          <line x1="500" y1="710" x2="500" y2="944" stroke="#090c0a" stroke-width="8" />
+          <line x1="500" y1="56" x2="500" y2="270" stroke="#090c0a" stroke-width="5" />
+
+          <!-- Hilos finos interiores -->
+          <line x1="286" y1="500" x2="714" y2="500" stroke="rgba(14,18,15,0.95)" stroke-width="1.6" />
+          <line x1="500" y1="268" x2="500" y2="714" stroke="rgba(14,18,15,0.95)" stroke-width="1.6" />
+          <!-- Halo fosforescente sutil sobre hilos centrales -->
+          <line x1="420" y1="500" x2="580" y2="500" stroke="rgba(104,240,152,0.5)" stroke-width="1.1" />
+          <line x1="500" y1="420" x2="500" y2="590" stroke="rgba(104,240,152,0.5)" stroke-width="1.1" />
+
+          <!-- Marcas MIL-DOT horizontales -->
+          <g fill="#0c100d" stroke="rgba(120,245,162,0.45)" stroke-width="0.9">
+            <circle cx="340" cy="500" r="3.4" />
+            <circle cx="380" cy="500" r="3.4" />
+            <circle cx="420" cy="500" r="3.4" />
+            <circle cx="460" cy="500" r="3.4" />
+            <circle cx="540" cy="500" r="3.4" />
+            <circle cx="580" cy="500" r="3.4" />
+            <circle cx="620" cy="500" r="3.4" />
+            <circle cx="660" cy="500" r="3.4" />
+          </g>
+          <!-- Hashes medios horizontales -->
+          <g stroke="rgba(12,16,13,0.92)" stroke-width="1.4">
+            <line x1="360" y1="493" x2="360" y2="507" />
+            <line x1="400" y1="493" x2="400" y2="507" />
+            <line x1="440" y1="493" x2="440" y2="507" />
+            <line x1="480" y1="494" x2="480" y2="506" />
+            <line x1="520" y1="494" x2="520" y2="506" />
+            <line x1="560" y1="493" x2="560" y2="507" />
+            <line x1="600" y1="493" x2="600" y2="507" />
+            <line x1="640" y1="493" x2="640" y2="507" />
+          </g>
+
+          <!-- Marcas MIL-DOT verticales y compensación de caída -->
+          <g fill="#0c100d" stroke="rgba(120,245,162,0.45)" stroke-width="0.9">
+            <circle cx="500" cy="340" r="3.4" />
+            <circle cx="500" cy="380" r="3.4" />
+            <circle cx="500" cy="420" r="3.4" />
+            <circle cx="500" cy="460" r="3.4" />
+            <circle cx="500" cy="540" r="3.4" />
+            <circle cx="500" cy="580" r="3.4" />
+            <circle cx="500" cy="620" r="3.4" />
+            <circle cx="500" cy="660" r="3.4" />
+          </g>
+          <g stroke="rgba(12,16,13,0.9)" stroke-width="1.4">
+            <line x1="486" y1="540" x2="514" y2="540" />
+            <line x1="480" y1="580" x2="520" y2="580" />
+            <line x1="474" y1="620" x2="526" y2="620" />
+            <line x1="468" y1="660" x2="532" y2="660" />
+          </g>
+          <g fill="rgba(160,240,185,0.78)" font-family="Cascadia Mono, Consolas, monospace" font-size="13" font-weight="700">
+            <text x="524" y="544">2</text>
+            <text x="528" y="584">4</text>
+            <text x="534" y="624">6</text>
+            <text x="540" y="664">8</text>
+          </g>
+
+          <!-- Escala estadimétrica de telemetría (izquierda inferior) -->
+          <g stroke="rgba(140,235,175,0.45)" stroke-width="1.4" fill="none">
+            <line x1="255" y1="660" x2="365" y2="660" />
+            <path d="M255 660 Q310 612 365 595" />
+            <line x1="255" y1="654" x2="255" y2="666" />
+            <line x1="292" y1="654" x2="292" y2="666" />
+            <line x1="328" y1="654" x2="328" y2="666" />
+            <line x1="365" y1="654" x2="365" y2="666" />
+          </g>
+          <g fill="rgba(140,235,175,0.68)" font-family="Cascadia Mono, Consolas, monospace" font-size="11">
+            <text x="251" y="678">15m</text>
+            <text x="288" y="678">25</text>
+            <text x="324" y="678">35</text>
+            <text x="358" y="678">45</text>
+          </g>
+
+          <!-- Punto central iluminado -->
+          <circle cx="500" cy="500" r="3" fill="#ff5544" />
+          <circle cx="500" cy="500" r="7" fill="none" stroke="rgba(255,95,75,0.75)" stroke-width="1.2" />
+        </svg>
+        <span id="scope-hitmarker" class="fpv-hitmarker scope-hm"></span>
+      </div>
+      <div class="scope-tag scope-tag-top">OPT 8.0× · MIL-DOT · PERFORANTE</div>
+      <div class="scope-tag scope-tag-left">
+        <div>VIENTO: 2.1 m/s W</div>
+        <div>DAÑO: <strong>125 PERF</strong></div>
+      </div>
+      <div class="scope-tag scope-tag-right">
+        <div>DIST: <strong id="scope-dist" class="amber">--- m</strong></div>
+        <div>ELEV: <strong id="scope-elev">+0.0 MIL</strong></div>
+      </div>
+    </div>
+
+    <div id="fpv-muzzle-flash"></div>
+
+    <!-- Barra superior compacta FPV -->
+    <div id="fpv-topbar">
+      <div class="fpv-nav-group">
+        <button id="btn-fpv-prev" type="button" class="fpv-btn" title="Soldado anterior (Q / [)">←</button>
+        <div class="fpv-unit-pill">
+          <span id="fpv-role-badge" class="unit-role role-fus">FUS</span>
+          <strong id="fpv-unit-name">Operador</strong>
+          <span id="fpv-elev-badge" class="fpv-elev hidden">AZOTEA +4.5m</span>
+        </div>
+        <button id="btn-fpv-next" type="button" class="fpv-btn" title="Siguiente soldado (E / ])">→</button>
+      </div>
+      <div class="fpv-compass-pill">
+        <span id="fpv-heading" class="mono">000° N</span>
+        <span id="fpv-lock-pill" class="fpv-hint-pill">ARRASTRAR · WASD · CLIC DISPARAR</span>
+      </div>
+      <div class="fpv-nav-group">
+        <button id="btn-fpv-lock" type="button" class="fpv-btn" title="Bloquear cursor para puntería libre (L)">RATÓN LIBRE (L)</button>
+        <button id="btn-fpv-exit" type="button" class="fpv-btn exit" title="Volver a cámara táctica (V / ESC)">SALIR (V / ESC)</button>
+      </div>
+    </div>
+
+    <!-- Telemetría inferior compacta FPV -->
+    <div id="fpv-bottom">
+      <div class="fpv-stat-card">
+        <div class="fpv-card-row">
+          <span class="cell-label">ESTADO VITAL</span>
+          <span id="fpv-bpm" class="unit-bpm">84 BPM</span>
+        </div>
+        <div class="fpv-ecg-row">
+          <canvas id="fpv-ecg" width="112" height="24"></canvas>
+          <div class="fpv-hp-wrap">
+            <div class="fpv-num-line"><span>SALUD</span><strong id="fpv-hp-val">100 / 100</strong></div>
+            <div class="bar-mini bar-hp"><div id="fpv-hp-bar"></div></div>
+          </div>
+        </div>
+        <div id="fpv-state" class="fpv-state-line">VIGILANDO SECTOR</div>
+      </div>
+
+      <div class="fpv-stat-card fpv-weapon-card">
+        <div class="fpv-card-row">
+          <span id="fpv-weapon-label" class="cell-label">CARABINA TÁCTICA</span>
+          <span id="fpv-kills-badge" class="mono ok">125M MAX</span>
+        </div>
+        <div class="fpv-ammo-line">
+          <strong id="fpv-ammo-val" class="mono amber">120</strong>
+          <span id="fpv-ammo-max" class="mono muted">/ 120</span>
+        </div>
+        <div class="bar-mini bar-ammo"><div id="fpv-ammo-bar"></div></div>
+        <div class="fpv-key-hint">Clic izq: disparar · Q/E o [ / ]: cambiar · Espacio: pausa · V/ESC: salir</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pantalla de inicio / Briefing -->
+  <section id="title-screen" class="overlay-screen">
+    <div class="briefing-frame">
+      <div class="district-mark"><i></i> OPERACIÓN · SECTOR 04</div>
+      <h1 class="briefing-title">Cordón <span>Cero</span></h1>
+      <p class="briefing-lead">Protege el puente y evacúa a los civiles. Resiste cinco oleadas hasta que llegue <strong>Águila-1.</strong></p>
+      <div class="briefing-actions">
+        <button id="btn-start" class="btn-primary" disabled>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 2l16 10L5 22z"/></svg>
+          <span>Preparando sector…</span>
+        </button>
+        <button id="btn-start-wiki" class="btn-secondary">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 6Q8 3 2 4v15q5-1 10 2 5-3 10-2V4q-6-1-10 2v15M5 9l4 1M5 13l4 1m6-4 4-1m-4 5 4-1"/>
+          </svg>
+          Guía táctica
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- HUD superior operativo -->
+  <header id="hud-top" class="hud-bar hidden">
+    <div class="hud-group">
+      <div class="hud-cell wave-cell">
+        <span class="cell-label">NIVEL</span>
+        <strong id="hud-wave">1 / 5</strong>
+        <span id="hud-phase" class="phase-tag">PREPARACIÓN</span>
+      </div>
+      <div class="hud-cell horde-cell" title="Infectados vivos + pendientes por aparecer">
+        <span class="cell-label">HORDA</span>
+        <strong id="hud-horde" class="mono danger-text">0</strong>
+      </div>
+      <div class="hud-cell timer-cell">
+        <span class="cell-label">TIEMPO</span>
+        <strong id="hud-timer" class="mono">00:20</strong>
+      </div>
+      <button id="btn-send-now" class="hud-btn accent" title="Lanzar siguiente horda ahora y ganar suministros">
+        Adelantar
+      </button>
+    </div>
+
+    <div class="hud-group hud-stats">
+      <div class="hud-cell stat-cell">
+        <span class="cell-label">PUENTE</span>
+        <strong id="hud-bridge" class="mono ok">100%</strong>
+      </div>
+      <div class="hud-cell stat-cell">
+        <span class="cell-label">ENERGÍA</span>
+        <strong id="hud-power" class="mono ok">RED OK</strong>
+      </div>
+      <div class="hud-cell stat-cell">
+        <span class="cell-label">SUMIN.</span>
+        <strong id="hud-supplies" class="mono amber">185</strong>
+      </div>
+      <div class="hud-cell stat-cell">
+        <span class="cell-label">CIVILES</span>
+        <strong id="hud-civs" class="mono cyan">0 / 6</strong>
+      </div>
+      <div class="hud-cell stat-cell">
+        <span class="cell-label">BAJAS</span>
+        <strong id="hud-kills" class="mono">0</strong>
+      </div>
+      <div class="hud-cell stat-cell">
+        <span class="cell-label">RELOJ</span>
+        <strong id="hud-clock" class="mono">20:15</strong>
+      </div>
+    </div>
+
+    <div class="hud-group hud-controls">
+      <button id="btn-pause" type="button" class="hud-btn pause-btn" title="Pausar o reanudar la simulación (Espacio)">
+        PAUSA
+      </button>
+      <div class="speed-strip" role="group" aria-label="Velocidad de simulación">
+        <button data-speed="0" class="speed-btn" title="Pausa táctica (Espacio)">II</button>
+        <button data-speed="0.25" class="speed-btn" title="Cámara lenta (1)">.25x</button>
+        <button data-speed="1" class="speed-btn active" title="Normal (2)">1x</button>
+        <button data-speed="2" class="speed-btn" title="Rápido (3)">2x</button>
+        <button data-speed="3" class="speed-btn" title="Muy rápido (4)">3x</button>
+      </div>
+      <div class="cam-strip" role="group" aria-label="Modos de cámara">
+        <button data-cam="tactical" class="cam-btn active" title="Cámara táctica con órbita e inclinación completa (clic der: girar/inclinar · clic central: mover · Shift+arrastre: lateral/altura · rueda: zoom)">TÁCTICA</button>
+        <button data-cam="free" class="cam-btn" title="Cámara libre 360° completa desde el suelo hasta vista cenital (clic der: girar/inclinar · clic central: mover · Shift+arrastre o RePág/AvPág/[ ]: altura · rueda: zoom cercano)">LIBRE</button>
+        <button id="btn-cam-ground" type="button" class="cam-btn ground" title="Bajar cámara a ras de suelo (~1.8m)">SUELO</button>
+        <button data-cam="fpv" class="cam-btn fpv" title="Vista en 1ª persona del soldado seleccionado (V)">1ªP (V)</button>
+      </div>
+      <button id="btn-tacview" class="hud-btn" title="Visión táctica: ruido, luz y conos (Tab)">TAB</button>
+      <button id="btn-audio" class="hud-btn active" title="Alternar audio espacial por zoom">SFX</button>
+      <button id="btn-wiki" class="hud-btn" title="Guía táctica ilustrada">GUÍA</button>
+    </div>
+  </header>
+
+  <!-- Pila de avisos centrados sin bloquear clics -->
+  <div id="banner-stack" aria-live="polite">
+    <div id="pause-banner" class="hidden">
+      <span class="pause-dot"></span>
+      Pausa táctica
+      <span class="pause-sub">Espacio para reanudar</span>
+    </div>
+    <div id="level-banner" class="hidden"></div>
+    <div id="tool-banner" class="hidden"></div>
+  </div>
+
+  <!-- Registro de Radio VHF + Tracker Acústico -->
+  <aside id="radio-panel" class="hidden" aria-label="Radio VHF">
+    <div class="radio-head">
+      <span class="status-dot live"></span>
+      <span>VHF 142.8</span>
+      <span id="radar-status" class="mono">ECO: 0</span>
+    </div>
+    <ul id="radio-log"></ul>
+    <div class="noise-meter">
+      <span>RUIDO</span>
+      <div class="meter-track"><div id="noise-fill"></div></div>
+      <span id="zoom-readout" class="mono">ZOOM 48%</span>
+    </div>
+  </aside>
+
+  <!-- Consola inferior: Pelotón 12+ tarjetas (6×2) con ECG + Dock táctico -->
+  <footer id="hud-bottom" class="hidden">
+    <div id="squad-strip" aria-label="Escuadra"></div>
+
+    <div id="tool-dock" aria-label="Órdenes y herramientas">
+      <div class="tool-grid">
+        <button data-tool="select" class="tool-btn active" title="Seleccionar y dar órdenes (Esc)">
+          <span class="tool-key">ESC</span>
+          <span class="tool-name">Mando</span>
+        </button>
+        <button data-tool="barricade" class="tool-btn" title="Arrastra una línea en la calle para levantar barricada (B)">
+          <span class="tool-key" id="key-barricade">B · 10</span>
+          <span class="tool-name">Barricada</span>
+        </button>
+        <button data-tool="turret" class="tool-btn" title="Colocar torreta centinela de 500 balas (T · máx 3)">
+          <span class="tool-key" id="key-turret">T · 60</span>
+          <span class="tool-name">Torreta</span>
+        </button>
+        <button data-tool="flare" class="tool-btn" title="Lanzar bengala roja: ilumina y desvía horda (F)">
+          <span class="tool-key" id="key-flare">F · 10</span>
+          <span class="tool-name">Bengala</span>
+        </button>
+        <button data-tool="weld" class="tool-btn" title="Ordenar sellar metro o reparar generador/barricada (R)">
+          <span class="tool-key">R</span>
+          <span class="tool-name">Soldar</span>
+        </button>
+        <button data-tool="supply" class="tool-btn" title="Llamar camión de suministros al FOB (Shift+S · 28 s de espera)">
+          <span class="tool-key">⇧S</span>
+          <span class="tool-name">Convoy</span>
+        </button>
+        <button data-tool="airstrike" class="tool-btn danger" title="Ataque de napalm táctico en un punto (G)">
+          <span class="tool-key" id="key-airstrike">G · 75</span>
+          <span class="tool-name">Napalm</span>
+        </button>
+        <button data-tool="recruitSniper" class="tool-btn recruit" title="Reclutar Francotirador (SNP) en punto o nido elevado libre (K)">
+          <span class="tool-key" id="key-sniper">K · 85</span>
+          <span class="tool-name">Franco</span>
+        </button>
+        <button data-tool="recruitRifle" class="tool-btn recruit" title="Reclutar Fusilero de refuerzo (FUS) en punto elegido (J)">
+          <span class="tool-key" id="key-rifle">J · 55</span>
+          <span class="tool-name">Refuerzo</span>
+        </button>
+        <button data-tool="grenade" class="tool-btn danger" title="Lanzar granada / carga C4 explosiva donde hagas clic (X)">
+          <span class="tool-key" id="key-grenade">X · 30</span>
+          <span class="tool-name">Granada</span>
+        </button>
+      </div>
+      <div class="tool-divider"></div>
+      <div class="stance-stack">
+        <button id="btn-order-auto" class="tool-btn stance active" title="IA autónoma total (Z)">
+          <span class="tool-key">Z</span>
+          <span class="tool-name">Auto</span>
+        </button>
+        <button id="btn-order-hold" class="tool-btn stance" title="Mantener posición y cubrir arco (H)">
+          <span class="tool-key">H</span>
+          <span class="tool-name">Fijar</span>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Modal Wiki visual integrada -->
+  <dialog id="wiki-modal" class="tac-modal" tabindex="-1">
+    <div class="modal-head">
+      <h2>Guía táctica <span>Sector 04</span></h2>
+      <button id="btn-close-wiki" class="hud-btn">Cerrar</button>
+    </div>
+    <div class="wiki-content">
+      <section class="wiki-wide">
+        <h3>Identifica la amenaza</h3>
+        <ul class="bestiary">
+          <li><i class="portrait" aria-hidden="true"></i><strong>Caminante</strong>Sigue el ruido y presiona en grupo.</li>
+          <li><i class="portrait" aria-hidden="true"></i><strong>Corredor</strong>Entra por los flancos y el metro.</li>
+          <li><i class="portrait" aria-hidden="true"></i><strong>Bruto</strong>Rompe los sacos. Usa explosivos.</li>
+          <li><i class="portrait" aria-hidden="true"></i><strong>Hazmat</strong>Explota al morir. Abátelo lejos.</li>
+          <li><i class="portrait" aria-hidden="true"></i><strong>Escupidor</strong>Lanza ácido desde la distancia.</li>
+          <li><i class="portrait" aria-hidden="true"></i><strong>Rastreador</strong>Avanza a ras de suelo. Ilumina su ruta.</li>
+          <li><i class="portrait" aria-hidden="true"></i><strong>Aullador</strong>Atrae corredores. Dale prioridad.</li>
+        </ul>
+      </section>
+      <section class="wiki-block">
+        <h3>Mando de escuadra</h3>
+        <p>Selecciona una unidad o pulsa <code>C</code> para reunir a las doce. Da órdenes con el botón derecho. Usa <code>Z</code> para la defensa autónoma y <code>H</code> para fijar la posición.</p>
+        <p><code>Espacio</code> pausa el combate y te deja dar órdenes. <code>1–4</code> ajustan la velocidad de 0,25× a 3×. Puedes reintentar cada oleada desde su inicio.</p>
+      </section>
+      <section class="wiki-block">
+        <h3>Defiende el puente</h3>
+        <p>Arrastra con <code>B</code> para construir barricadas. Coloca hasta tres torretas con <code>T</code>. Pide suministros con <code>Mayús + S</code> y ordena una recarga con el botón derecho sobre la torreta.</p>
+        <p><code>Tab</code> revela ruido y cobertura. Distrae a la horda con <code>F</code>. Usa <code>R</code> para sellar el metro y reparar el generador.</p>
+      </section>
+      <section class="wiki-block">
+        <h3>Cámara y disparo manual</h3>
+        <p>Desplázate con <code>WASD</code> o el botón central, gira con el derecho y acerca la vista con la rueda. Ajusta la altura con <code>RePág</code> y <code>AvPág</code>.</p>
+        <p>Pulsa <code>V</code> o el ojo de una tarjeta. Arrastra para apuntar, dispara con clic izquierdo y pulsa <code>L</code> para bloquear el ratón. Cambia de soldado con <code>Q</code> y <code>E</code>.</p>
+      </section>
+      <section class="wiki-block">
+        <h3>Apoyo de fuego</h3>
+        <p>Valdés y Duarte dominan la avenida desde sus plataformas. Sus rifles perforan a 38 m. Usa la mira de 8× contra aulladores y escupidores.</p>
+        <p>Recluta un francotirador con <code>K</code> o un fusilero con <code>J</code>. Elige <code>X</code> para una granada o <code>G</code> para solicitar napalm y marca el punto de impacto.</p>
+      </section>
+    </div>
+  </dialog>
+
+  <!-- Informe Post-Acción (AAR) con timelapse -->
+  <section id="aar-screen" class="overlay-screen hidden">
+    <div class="aar-frame">
+      <div class="aar-head">
+        <div>
+          <span class="cell-label">INFORME POST-ACCIÓN · OPERACIÓN CORDÓN CERO</span>
+          <h2 id="aar-title">EVACUACIÓN COMPLETADA</h2>
+        </div>
+        <div class="aar-actions">
+          <button id="btn-retry-level" class="btn-primary hidden">Reintentar Nivel 1</button>
+          <button id="btn-restart" class="btn-secondary">Reiniciar desde Nivel 1</button>
+        </div>
+      </div>
+      <div class="aar-body">
+        <div class="aar-map-wrap">
+          <canvas id="aar-canvas" width="420" height="420"></canvas>
+          <div class="aar-replay-bar">
+            <button id="btn-aar-replay" class="hud-btn">Repetir timelapse</button>
+            <span id="aar-time-label" class="mono">00:00</span>
+          </div>
+        </div>
+        <div class="aar-side">
+          <div class="aar-metrics" id="aar-metrics"></div>
+          <div class="aar-medals">
+            <h3>Condecoraciones de la unidad</h3>
+            <ul id="aar-medals-list"></ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

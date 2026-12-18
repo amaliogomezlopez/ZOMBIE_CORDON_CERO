@@ -1,0 +1,2771 @@
+import * as THREE from '../../vendor/three.module.js';
+import {
+  WORLD_SIZE,
+  WORLD_HALF,
+  NOISE_RES,
+  MAX_CRATERS, MAX_BLOOD_DECALS,
+  KEY_LOCATIONS,
+  STREET_LAMPS,
+} from '../config.js';
+import { ModelLibrary } from './modelLibrary.js';
+import { Motion } from './motion.js';
+import { Horde } from './horde.js';
+import { packSteel, instanceFixtures } from './batchStatic.js';
+import { makeCrate, makeBarrels } from './logistics.js';
+import { buildBarricade } from './fortifications.js';
+import { makeSpecialist } from './squad.js';
+import { InkPass } from './inkPass.js';
+import { Burst } from './burst.js';
+import { flashMaterial } from './arsenalStyle.js';
+import { buildDistrict } from './district.js';
+import { buildOutpost } from './outpost.js';
+import { detailBridge } from './canal.js';
+import { dressVehicles } from './vehicles.js';
+import { buildTurret, updateTurret, buildHelicopter, updateHelicopter, buildViewmodel, syncWeaponVariant } from './arsenal.js';
+import {
+  createTwilightEnvMap,
+  createGroundTextures,
+  createFacadeTextures,
+  createPlatformTexture,
+  createGlowSpriteTexture,
+  createAcidTexture,
+  createScorchDecalTexture,
+  createBloodDecalTexture,
+  createFlashlightBeamTexture,
+  createNeonSignTexture,
+  createMetroSignTexture,
+} from './textures.js';
+
+const SNIPER_PLATFORMS = [
+  { id: 'plat-nw', x: -13.8, z: -14.8, y: 4.5, size: 3.2, ladderSide: 'west', faceDir: 1 },
+  { id: 'plat-se', x: 13.8, z: 12.8, y: 4.5, size: 3.2, ladderSide: 'east', faceDir: -1 },
+];
+
+const TRAFFIC_LIGHT_CORNERS = [
+  { x: -10.4, z: -8.6, rot: 0, phase: 0 },
+  { x: 10.4, z: -8.6, rot: Math.PI * 0.5, phase: 1 },
+  { x: -10.4, z: 8.6, rot: -Math.PI * 0.5, phase: 1 },
+  { x: 10.4, z: 8.6, rot: Math.PI, phase: 0 },
+];
+
+const STOP_SIGN_SPOTS = [
+  { x: -10.6, z: 12.2, rot: -Math.PI * 0.5 },
+  { x: 10.6, z: -12.2, rot: Math.PI * 0.5 },
+  { x: -14.2, z: -8.8, rot: Math.PI },
+  { x: 14.2, z: 8.8, rot: 0 },
+];
+
+const PROPANE_SPOTS = [
+  { x: -18.2, z: 12.8, rot: 0.4 },
+  { x: -17.3, z: 13.3, rot: -0.7 },
+  { x: 18.8, z: 15.8, rot: 0.2 },
+  { x: -19.2, z: -12.6, rot: 1.1 },
+  { x: 18.2, z: -12.8, rot: -0.4 },
+];
+
+const MAX_TRACERS = 320;
+const MAX_CASINGS = 140;
+const MAX_VAPORS = 42;
+const MAX_CONTRAILS = 24;
+const MAX_EXPLOSION_POOL = 20;
+const MAX_DEBRIS_INSTANCES = 240;
+const MAX_ACID_POOL = 48;
+const MAX_SCREAM_POOL = 24;
+
+export class CityScene {
+  constructor(container, world) {
+    this.container = container;
+    this.screenSize = new THREE.Vector2();
+    this.screenPoint = new THREE.Vector3();
+    this.world = world;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x111a28);
+    this.scene.fog = new THREE.FogExp2(0x111a28, 0.0076);
+
+    this.renderer = new THREE.WebGLRenderer({ antialias:false, powerPreference:'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.ink = new InkPass(this.renderer);
+    this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // The light direction is fixed. Re-bake occlusion on scenery changes only.
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.30;
+    container.appendChild(this.renderer.domElement);
+
+    // Subtle procedural twilight PMREM environment map for PBR sheen without black metal holes
+    this.envTex = createTwilightEnvMap(this.renderer);
+    this.scene.environment = this.envTex;
+    if ('environmentIntensity' in this.scene) {
+      this.scene.environmentIntensity = 0.72;
+    }
+
+    // Camera state (tactical | free | fpv)
+    this.cameraMode = 'tactical';
+    this.camera = new THREE.PerspectiveCamera(
+      31,
+      (container.clientWidth || 1280) / (container.clientHeight || 720),
+      0.8,
+      280
+    );
+    this.scene.add(this.camera); // Required for attached FPV weapon viewmodel
+
+    this.camTarget = new THREE.Vector3(0, 0, 4.5);
+    this.camYaw = Math.PI * 0.14;
+    this.camDist = 64;
+    this.camDistMin = 3.5;
+    this.camDistMax = 120;
+    this.freePitchDeg = 38;
+    this.customTacticalPitchDeg = null;
+    this.customCamHeight = false;
+    this.fpvSoldierId = null;
+    this.fpvYaw = -Math.PI / 2;
+    this.fpvPitch = 0;
+    this.fpvRecoil = 0;
+    this.hiddenFpvSoldierId = null;
+    this.currentFov = 31;
+
+    // Shared textures
+    this.glowOrange = createGlowSpriteTexture(255, 168, 66);
+    this.glowWhite = createGlowSpriteTexture(255, 248, 224, 1.5);
+    this.glowRed = createGlowSpriteTexture(255, 62, 48);
+    this.glowGreen = createGlowSpriteTexture(80, 245, 130);
+    this.glowAmber = createGlowSpriteTexture(255, 190, 58);
+    this.glowSpark = createGlowSpriteTexture(175, 232, 255, 1.4);
+    this.glowBlue = createGlowSpriteTexture(72, 162, 255);
+    this.glowCyan = createGlowSpriteTexture(82, 228, 246);
+    this.glowSodium = createGlowSpriteTexture(255, 198, 112);
+    // Identifiers in the shared particle sheet.
+    this.fireTex = 'flame';
+    this.smokeTex = 'smoke';
+    this.acidTex = createAcidTexture();
+    this.scorchTex = createScorchDecalTexture();
+    this.bloodTex = createBloodDecalTexture();
+    this.flashBeamTex = createFlashlightBeamTexture();
+    this.platformTex = createPlatformTexture();
+
+    // Shared geometries & materials for high zombie/decal counts
+    this.sharedDecalPlaneGeo = new THREE.PlaneGeometry(1, 1);
+    this.sharedCraterMat = new THREE.MeshBasicMaterial({
+      map: this.scorchTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    this.sharedBloodMat = new THREE.MeshBasicMaterial({
+      map: this.bloodTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.9,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    this.sharedRingGeo = new THREE.RingGeometry(0.955, 1.0, 48);
+    this.sharedScreamRingGeo = new THREE.RingGeometry(0.97, 1.0, 48);
+    this.sharedAcidGeo = new THREE.SphereGeometry(0.1, 8, 8);
+    this.sharedAcidMat = new THREE.MeshBasicMaterial({ color: 0xa8ff42 });
+    this.sharedLaserGeo = new THREE.CylinderGeometry(0.018, 0.018, 1, 5);
+    this.sharedLaserGeo.rotateZ(-Math.PI / 2); // Align along +X
+    this.sharedLaserGeo.translate(0.5, 0, 0);
+    this.sharedLaserRedMat = new THREE.MeshBasicMaterial({
+      color: 0xff2f2f,
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.sharedLaserGreenMat = new THREE.MeshBasicMaterial({
+      color: 0x3dff8c,
+      transparent: true,
+      opacity: 0.34,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.sharedSelRingGeo = new THREE.RingGeometry(0.66, 0.86, 22);
+    this.sharedFlashPlaneGeo = new THREE.PlaneGeometry(8.8, 3.8);
+    this.sharedFlareStickGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.44, 6);
+    this.sharedFlareStickMat = new THREE.MeshBasicMaterial({ color: 0xff3b2f });
+    this.sharedFlarePoolGeo = new THREE.PlaneGeometry(14, 14);
+    this.sharedCivRingGeo = new THREE.RingGeometry(0.55, 0.74, 18);
+    this.sharedCivRingMat = new THREE.MeshBasicMaterial({ color: 0x59c8e8, side: THREE.DoubleSide, transparent: true, opacity: 0.88 });
+
+    // Dynamic mesh maps
+    this.soldierMeshes = new Map();
+    this.motion = new Motion();
+    this.fx = new THREE.Group();
+    this.scene.add(this.fx);
+    this.horde = new Horde(this.fx);
+    this.barricadeMeshes = new Map();
+    this.turretMeshes = new Map();
+    this.flareMeshes = new Map();
+    this.barrelMeshes = new Map();
+    this.grateMeshes = new Map();
+    this.civMeshes = new Map();
+    this.crateMeshes = new Map();
+    this.craters = this.buildDecals(MAX_CRATERS, this.sharedCraterMat);
+    this.blood = this.buildDecals(MAX_BLOOD_DECALS, this.sharedBloodMat);
+    this.decalTransform = new THREE.Object3D();
+
+    // Hot-swap slots for GLB upgrades
+    this.vehicleEntries = [];
+    this.trafficLightEntries = [];
+    this.stopSignSlots = [];
+    this.propaneSlots = [];
+    this.firstAidSlots = [];
+    this.acSlots = [];
+    this.neonLights = [];
+    this.aviationBeacons = [];
+    this.platformBeacons = [];
+    this.emergencyBars = [];
+    this.lampLights = [];
+    this.lampBulbs = [];
+    this.lampPools = [];
+    this.flashPool = [];
+    this.explosionFlashPool = [];
+    // Scene setup
+    this.setupLighting();
+    this.buildEnvironment();
+    this.buildSniperPlatforms();
+    this.buildStaticProps();
+    buildDistrict(this);
+    buildOutpost(this);
+    detailBridge(this);
+    this.buildRain();
+    this.buildSupplyTruckMesh();
+    buildHelicopter(this);
+    this.heliMesh.traverse(o=>{o.castShadow=false;});
+    this.truckMesh.traverse(o=>{o.castShadow=false;});
+    buildViewmodel(this);
+    this.buildTacOverlay();
+    this.buildPreviewGroup();
+
+    // Pooled zero-churn VFX systems
+    this.buildTracerPool();
+    this.buildExplosionPool();
+    this.buildDebrisPool();
+    this.buildAcidPool();
+    this.buildScreamPool();
+    this.burst = new Burst(this);
+    this.fx.add(...this.burst.batches);
+
+    this.updateCameraTransform(0);
+
+    // Non-blocking background GLB loading via ModelLibrary
+    this.models = new ModelLibrary('./vendor/models/');
+    this.modelsLoaded = false;
+    this.models.loadAll()
+      .then(() => {
+        this.onModelsLoaded();
+      })
+      .catch((err) => {
+        console.warn('[CityScene] GLB background load warning:', err);
+      });
+
+    this._onResizeBound = () => this.onResize();
+    window.addEventListener('resize', this._onResizeBound);
+  }
+
+  // Compile the variations used by the first firefight before they're seen.
+  prewarmEffects() {
+    this.renderer.setRenderTarget(this.ink.target);
+    try {
+      return this.renderer.compileAsync(this.fx,this.camera,this.scene);
+    } finally {
+      this.renderer.setRenderTarget(null);
+    }
+  }
+
+  getCamBounds(mode = this.cameraMode) {
+    if (mode === 'free') {
+      return {
+        minDist: 1.6,
+        maxDist: 135,
+        minPitch: -50,
+        maxPitch: 89,
+        minTargetY: 0.35,
+        maxTargetY: 28,
+        targetLim: 44,
+      };
+    }
+    return {
+      minDist: this.camDistMin,
+      maxDist: this.camDistMax,
+      minPitch: -35,
+      maxPitch: 89,
+      minTargetY: 0.35,
+      maxTargetY: 28,
+      targetLim: 38,
+    };
+  }
+
+  getZoomT() {
+    const { minDist, maxDist } = this.getCamBounds();
+    return THREE.MathUtils.clamp((this.camDist - minDist) / (maxDist - minDist), 0, 1);
+  }
+
+  onResize() {
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    if (!w || !h) return;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+
+  // ==================== CAMERA MODES & FPV ====================
+
+  setCameraMode(mode, soldierId = null) {
+    const next = mode === 'free' || mode === 'fpv' ? mode : 'tactical';
+    if (this.cameraMode === 'fpv' && next !== 'fpv') {
+      this._restoreHiddenFpvSoldier();
+      this.fpvSoldierId = null;
+      this.fpvViewGroup.visible = false;
+      this.camera.near = 0.8;
+      this.camera.far = 280;
+    }
+
+    this.cameraMode = next;
+    if (next === 'tactical') {
+      const bounds = this.getCamBounds('tactical');
+      this.camDist = THREE.MathUtils.clamp(this.camDist, bounds.minDist, bounds.maxDist);
+      this.customTacticalPitchDeg = null;
+      this.customCamHeight = false;
+      this.camTarget.y = 0;
+      this.camera.near = this.camDist < 12 ? 0.2 : 0.6;
+      this._setFov(31);
+      this.fpvViewGroup.visible = false;
+    } else if (next === 'free') {
+      const bounds = this.getCamBounds('free');
+      this.camDist = THREE.MathUtils.clamp(this.camDist, bounds.minDist, bounds.maxDist);
+      this.freePitchDeg = THREE.MathUtils.clamp(this.freePitchDeg, bounds.minPitch, bounds.maxPitch);
+      this.camera.near = this.camDist < 12 ? 0.2 : 0.6;
+      this._setFov(44);
+      this.fpvViewGroup.visible = false;
+    } else if (next === 'fpv') {
+      let target = null;
+      if (soldierId) {
+        target = this.world.soldiers.find((s) => s.id === soldierId && s.alive);
+      }
+      if (!target) {
+        target = this.world.soldiers.find((s) => s.alive && s.selected && !s.downed)
+          || this.world.soldiers.find((s) => s.alive && s.selected)
+          || this.world.soldiers.find((s) => s.alive && !s.downed)
+          || this.world.soldiers.find((s) => s.alive);
+      }
+      if (!target) {
+        this.cameraMode = 'tactical';
+        this._setFov(31);
+        return null;
+      }
+      this.fpvSoldierId = target.id;
+      this.fpvYaw = Number.isFinite(target.angle) ? target.angle : -Math.PI / 2;
+      this.fpvPitch = target.isElevated || target.role === 'SNP' ? -0.14 : -0.02;
+      this.camera.near = 0.08;
+      this.camera.far = 280;
+      const isSniper = target.role === 'SNP';
+      this._setFov(isSniper ? 18 : 64);
+      this.fpvViewGroup.visible = !isSniper;
+      this._syncFpvWeaponVariant(target.role);
+      return target.id;
+    }
+    return null;
+  }
+
+  setGroundLevelPreset() {
+    this.setCameraMode('free');
+    this.camTarget.set(0, 1.85, 11.5);
+    this.customCamHeight = true;
+    this.camYaw = 0.08;
+    this.camDist = 11.5;
+    this.freePitchDeg = 3.2; // Places eye height around y ~ 2.49m down the main lit avenue!
+    this._setFov(44);
+    this.updateCameraTransform(0);
+  }
+
+  adjustFreeOrbit(dyaw, dpitch) {
+    if (this.cameraMode === 'fpv') {
+      this.adjustFpvLook(dyaw, dpitch);
+      return;
+    }
+    const bounds = this.getCamBounds();
+    this.camYaw += dyaw;
+    if (this.cameraMode === 'free') {
+      const deg = THREE.MathUtils.radToDeg(dpitch);
+      this.freePitchDeg = THREE.MathUtils.clamp(this.freePitchDeg + deg, bounds.minPitch, bounds.maxPitch);
+    } else if (this.cameraMode === 'tactical') {
+      const base = this.customTacticalPitchDeg ?? (32 + this.getZoomT() * 26);
+      this.customTacticalPitchDeg = THREE.MathUtils.clamp(
+        base + THREE.MathUtils.radToDeg(dpitch),
+        bounds.minPitch,
+        bounds.maxPitch
+      );
+    }
+  }
+
+  adjustCameraHeight(deltaY) {
+    if (this.cameraMode === 'fpv') return;
+    const bounds = this.getCamBounds();
+    if (!this.customCamHeight) {
+      this.camTarget.y = this.cameraMode === 'tactical'
+        ? (this.camDist < 18
+          ? THREE.MathUtils.lerp(1.45, 0.8, THREE.MathUtils.clamp((this.camDist - 3.5) / 14.5, 0, 1))
+          : 0.8)
+        : Math.max(0.8, this.camTarget.y);
+      this.customCamHeight = true;
+    }
+    this.camTarget.y = THREE.MathUtils.clamp(this.camTarget.y + deltaY, bounds.minTargetY, bounds.maxTargetY);
+  }
+
+  adjustFpvLook(dyaw, dpitch) {
+    this.fpvYaw += dyaw;
+    this.fpvPitch = THREE.MathUtils.clamp(this.fpvPitch + dpitch, -0.68, 0.58);
+  }
+
+  getFpvAimVector() {
+    const dirX = Math.cos(this.fpvYaw);
+    const dirZ = Math.sin(this.fpvYaw);
+    return { dirX, dirZ, pitch: this.fpvPitch };
+  }
+
+  _setFov(fov, nearOverride = null) {
+    const desiredNear = nearOverride !== null
+      ? nearOverride
+      : (this.cameraMode === 'fpv' ? 0.08 : (this.camDist < 12 ? 0.2 : 0.6));
+    const fovChanged = Math.abs(this.currentFov - fov) > 0.05;
+    const nearChanged = Math.abs(this.camera.near - desiredNear) > 0.005;
+    if (fovChanged || nearChanged) {
+      this.currentFov = fov;
+      this.camera.fov = fov;
+      this.camera.near = desiredNear;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  _restoreHiddenFpvSoldier() {
+    if (this.hiddenFpvSoldierId) {
+      const prev = this.soldierMeshes.get(this.hiddenFpvSoldierId);
+      if (prev) {
+        prev.grp.visible = true;
+        if (prev.visual && prev.visual.setFpvHidden) prev.visual.setFpvHidden(false);
+      }
+      this.hiddenFpvSoldierId = null;
+    }
+  }
+
+  updateCameraTransform(shake) {
+    if (this.cameraMode === 'fpv') {
+      let s = this.world.soldiers.find((u) => u.id === this.fpvSoldierId && u.alive);
+      if (!s) {
+        s = this.world.soldiers.find((u) => u.alive && !u.downed) || this.world.soldiers.find((u) => u.alive);
+        if (s) {
+          this.fpvSoldierId = s.id;
+          this._syncFpvWeaponVariant(s.role);
+        } else {
+          this.setCameraMode('tactical');
+          return;
+        }
+      }
+      const isSniper = s.role === 'SNP';
+      this._setFov(isSniper ? 18 : 64);
+      this.fpvViewGroup.visible = !isSniper;
+
+      const eyeY = (s.y || 0) + (s.downed ? 0.65 : 1.62);
+      const activeRec = Math.max(this.fpvRecoil || 0, s.recoil || 0);
+      const kick = activeRec * (isSniper ? 0.028 : 0.014);
+      const shakeX = shake > 0 ? (Math.random() - 0.5) * shake * 0.14 : 0;
+      const shakeY = shake > 0 ? (Math.random() - 0.5) * shake * 0.1 : 0;
+
+      const eye = this.motion.sample(s);
+      this.camera.position.set(eye.x + shakeX, eyeY + shakeY, eye.z);
+      const aimX = Math.cos(this.fpvYaw) * Math.cos(this.fpvPitch + kick);
+      const aimY = Math.sin(this.fpvPitch + kick);
+      const aimZ = Math.sin(this.fpvYaw) * Math.cos(this.fpvPitch + kick);
+      this.camera.lookAt(eye.x + aimX * 20, eyeY + aimY * 20, eye.z + aimZ * 20);
+
+      // Animate compact FPV weapon viewmodel
+      if (!isSniper && this.fpvViewGroup.visible) {
+        const moving = Math.hypot(s.vx || 0, s.vz || 0) > 0.25;
+        const bobX = moving ? Math.sin(this.world.time * 9.5) * 0.008 : Math.sin(this.world.time * 1.8) * 0.002;
+        const bobY = moving ? Math.abs(Math.cos(this.world.time * 9.5)) * 0.01 : Math.cos(this.world.time * 1.6) * 0.002;
+        this.fpvGunPivot.position.set(0.24 + bobX, -0.22 - bobY + activeRec * 0.014, -0.44 + activeRec * 0.085);
+        this.fpvGunPivot.rotation.set(activeRec * 0.11, -0.025, bobX * 0.6);
+        if (this.fpvFlashSprite) {
+          this.fpvFlashSprite.visible = (s.muzzleTimer || 0) > 0 || activeRec > 0.55;
+          this.fpvFlashSprite.material.rotation = this.world.time * 17;
+        }
+      }
+      return;
+    }
+
+    // Free & Tactical unified full-range orbit camera
+    const bounds = this.getCamBounds();
+    this.camDist = THREE.MathUtils.clamp(this.camDist, bounds.minDist, bounds.maxDist);
+    const zoomT = this.getZoomT();
+
+    const rawPitchDeg = this.cameraMode === 'free'
+      ? this.freePitchDeg
+      : (this.customTacticalPitchDeg !== null ? this.customTacticalPitchDeg : 32 + zoomT * 26);
+    const pitchDeg = THREE.MathUtils.clamp(rawPitchDeg, bounds.minPitch, bounds.maxPitch);
+    const pitch = THREE.MathUtils.degToRad(pitchDeg);
+
+    // Smoothly frame soldier height when zooming close without manual vertical offset
+    let pivotY = this.camTarget.y;
+    if (!this.customCamHeight) {
+      if (this.cameraMode === 'free') {
+        pivotY = Math.max(1.2, this.camTarget.y);
+      } else {
+        const closeT = THREE.MathUtils.clamp((this.camDist - bounds.minDist) / 14.5, 0, 1);
+        pivotY = THREE.MathUtils.lerp(1.45, 0.8, closeT);
+      }
+    } else {
+      pivotY = THREE.MathUtils.clamp(this.camTarget.y, bounds.minTargetY, bounds.maxTargetY);
+    }
+
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+    const distH = cosP * this.camDist;
+    const h = sinP * this.camDist;
+    const shakeScale = this.cameraMode === 'free' ? 0.7 : 0.85;
+    const shakeDamp = THREE.MathUtils.clamp(this.camDist / 24, 0.25, 1);
+    const sx = shake > 0 ? (Math.random() - 0.5) * shake * shakeScale * shakeDamp : 0;
+    const sy = shake > 0 ? (Math.random() - 0.5) * shake * 0.35 * shakeDamp : 0;
+    const sz = shake > 0 ? (Math.random() - 0.5) * shake * shakeScale * shakeDamp : 0;
+
+    const minCamY = 0.55;
+    const rawCamY = pivotY + h;
+    const camX = this.camTarget.x + Math.sin(this.camYaw) * distH;
+    const camZ = this.camTarget.z + Math.cos(this.camYaw) * distH;
+    const camY = Math.max(minCamY, rawCamY);
+
+    // Continuous look target: orbits pivotY normally, and tilts smoothly upward if camY touches ground
+    const lookY = rawCamY < minCamY ? camY - sinP * this.camDist : pivotY;
+
+    this.camera.position.set(camX + sx, camY + sy, camZ + sz);
+    this.camera.lookAt(this.camTarget.x, lookY, this.camTarget.z);
+
+    if (this.cameraMode === 'free') {
+      this._setFov(44);
+    } else {
+      const closeFovBoost = THREE.MathUtils.lerp(12, 0, THREE.MathUtils.clamp((this.camDist - bounds.minDist) / 14, 0, 1));
+      this._setFov(30 + zoomT * 4 + closeFovBoost);
+    }
+  }
+
+  _syncFpvWeaponVariant(role) {
+    syncWeaponVariant(this,role);
+  }
+
+  // ==================== LIGHTING ====================
+
+  setupLighting() {
+    this.hemi = new THREE.HemisphereLight(0x6c90c2, 0x2d322c, 0.95);
+    this.scene.add(this.hemi);
+
+    this.moonLight = new THREE.DirectionalLight(0xb6d6ff, 1.15);
+    this.moonLight.position.set(-32, 52, 24);
+    this.moonLight.castShadow = true;
+    this.moonLight.shadow.mapSize.set(2048, 2048);
+    this.moonLight.shadow.camera.near = 10;
+    this.moonLight.shadow.camera.far = 140;
+    const d = 46;
+    this.moonLight.shadow.camera.left = -d;
+    this.moonLight.shadow.camera.right = d;
+    this.moonLight.shadow.camera.top = d;
+    this.moonLight.shadow.camera.bottom = -d;
+    this.moonLight.shadow.bias = -0.0004;
+    this.moonLight.shadow.normalBias = 0.02;
+    this.scene.add(this.moonLight);
+
+    // Subtle warm city horizon rim light for figure/silhouette separation
+    this.rimLight = new THREE.DirectionalLight(0x7c5c42, 0.34);
+    this.rimLight.position.set(30, 18, -28);
+    this.scene.add(this.rimLight);
+
+    // Emergency blackout alarm
+    // Fixed light count keeps active flares and supply drops on the same shader.
+    this.flareLight = new THREE.PointLight(0xff3e2c, 0, 30, 1.25);
+    this.scene.add(this.flareLight);
+    this.emergencyLight = new THREE.PointLight(0xff3828, 0, 58, 1.3);
+    this.emergencyLight.position.set(0, 8, 8);
+    this.scene.add(this.emergencyLight);
+
+    // Muzzle flash dynamic lights (kept lean for smooth FPS across all GPUs)
+    for (let i = 0; i < 2; i++) {
+      const pl = new THREE.PointLight(0xffcb6e, 0, 20, 1.7);
+      pl.position.set(0, -10, 0);
+      this.scene.add(pl);
+      this.flashPool.push(pl);
+    }
+
+    // Warm amber explosion flash lights (controlled so closeups never wash out to white)
+    for (let i = 0; i < 2; i++) {
+      const pl = new THREE.PointLight(0xffab4a, 0, 32, 1.45);
+      pl.position.set(0, -10, 0);
+      this.scene.add(pl);
+      this.explosionFlashPool.push(pl);
+    }
+
+    // Burning SUV glow
+    this.burnLight = new THREE.PointLight(0xff7724, 11, 24, 1.45);
+    this.burnLight.position.set(-20.5, 2.5, -2.2);
+    this.scene.add(this.burnLight);
+
+    // Helipad / south bridge cyan guide glow
+    this.bridgeGlow = new THREE.PointLight(0x52c8ff, 4.5, 26, 1.4);
+    this.bridgeGlow.position.set(0, 4.8, 30.2);
+    this.scene.add(this.bridgeGlow);
+  }
+
+  // ==================== ENVIRONMENT & SNIPER PLATFORMS ====================
+
+  buildEnvironment() {
+    const gTex = createGroundTextures(WORLD_SIZE, WORLD_HALF, this.world.vehicles);
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE),
+      new THREE.MeshStandardMaterial({
+        map: gTex.map,
+        emissive: 0xffffff,
+        emissiveMap: gTex.emissiveMap,
+        roughnessMap: gTex.roughnessMap,
+        roughness: 0.88,
+        metalness: 0.14,
+      })
+    );
+    ground.material.onBeforeCompile = shader => {
+      shader.uniforms.aggregate = { value:gTex.aggregate };
+      shader.fragmentShader = 'uniform sampler2D aggregate;\n' + shader.fragmentShader.replace(
+        '#include <map_fragment>', `
+          #include <map_fragment>
+          diffuseColor.rgb *= 0.52 + texture2D(aggregate,vMapUv * 31.).r;
+        `
+      );
+    };
+    ground.onBeforeRender = () => { ground.material.emissiveIntensity = this.world.power.online ? .89 : .035; };
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    this.scene.add(ground);
+
+    // Outer continuous apron
+    const apron = new THREE.Mesh(
+      new THREE.PlaneGeometry(260, 260),
+      new THREE.MeshStandardMaterial({ color: 0x111720, roughness: 0.94 })
+    );
+    apron.rotation.x = -Math.PI / 2;
+    apron.position.y = -0.18;
+    this.scene.add(apron);
+
+
+    // Flooded canal flanking south bridge
+    const canalMat = new THREE.MeshStandardMaterial({
+      color: 0x10283d,
+      roughness: 0.22,
+      metalness: 0.58,
+    });
+    const canalW = new THREE.Mesh(new THREE.BoxGeometry(36, 0.22, 13), canalMat);
+    canalW.position.set(-29, 0.03, 34);
+    this.scene.add(canalW);
+    const canalE = canalW.clone();
+    canalE.position.set(29, 0.03, 34);
+    this.scene.add(canalE);
+
+    // Bridge concrete parapets & amber edge beacons
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x67727c, roughness: 0.85 });
+    for (const side of [-10.8, 10.8]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.78, 1.35, 16), railMat);
+      rail.position.set(side, 0.68, 34);
+      rail.castShadow = true;
+      rail.receiveShadow = true;
+      this.scene.add(rail);
+      for (const bz of [27.5, 34, 40.5]) {
+        const beacon = new THREE.Mesh(
+          new THREE.SphereGeometry(0.24, 8, 8),
+          new THREE.MeshBasicMaterial({ color: 0xffb84a })
+        );
+        beacon.position.set(side, 1.56, bz);
+        this.scene.add(beacon);
+      }
+    }
+
+    // A single material per shell. The raised rooftop hides the top UV face.
+    const facades = createFacadeTextures();
+    const lipMat = new THREE.MeshStandardMaterial({ color: 0x39424b, roughness: 0.82 });
+    const acFallbackGeo = new THREE.BoxGeometry(1.9, 1.0, 1.6);
+    const acFallbackMat = new THREE.MeshStandardMaterial({ color: 0x525e68, roughness: 0.68, metalness: 0.25 });
+
+    for (const b of this.world.buildings) {
+      const styleKey = b.id === 'b-se' ? 'commercial' : (facades[b.style] ? b.style : 'brick');
+      const ft = facades[styleKey];
+      const fMat = new THREE.MeshStandardMaterial({
+        map: ft.map,
+        emissiveMap: ft.emissiveMap,
+        roughness: styleKey === 'office' ? 0.59 : 0.86,
+        metalness: 0.08,
+        emissive: new THREE.Color(0xfff0d7),
+        emissiveIntensity: 0.81,
+      });
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), fMat);
+      mesh.onBeforeRender = () => { fMat.emissiveIntensity = this.world.power.online ? .81 : .08; };
+      mesh.position.set(b.cx, b.h / 2, b.cz);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.scene.add(mesh);
+
+      // Rooftop parapet lip
+      const lip = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.55, 0.58, b.d + 0.55), lipMat);
+      lip.position.set(b.cx, b.h + 0.26, b.cz);
+      this.scene.add(lip);
+
+      // Rooftop AC slots (replaced by AC.glb when ready!)
+      for (let i = 0; i < 3; i++) {
+        const ax = b.cx + (i - 1) * (b.w * 0.26);
+        const az = b.cz + (i % 2 === 0 ? -2.2 : 2.5);
+        const slot = new THREE.Group();
+        slot.position.set(ax, b.h + 0.52, az);
+        const fallback = new THREE.Mesh(acFallbackGeo, acFallbackMat);
+        fallback.position.y = 0.5;
+        fallback.castShadow = true;
+        slot.add(fallback);
+        this.scene.add(slot);
+        this.acSlots.push({ slot, fallback, rot: (i * 0.5) * Math.PI });
+      }
+
+      // Tall tower antenna & aviation strobe
+      if (b.h >= 19) {
+        const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.12, 6.2, 6), lipMat);
+        ant.position.set(b.cx + b.w * 0.28, b.h + 3.4, b.cz - b.d * 0.22);
+        this.scene.add(ant);
+        const bcn = new THREE.Mesh(
+          new THREE.SphereGeometry(0.22, 6, 6),
+          new THREE.MeshBasicMaterial({ color: 0xff3b2f })
+        );
+        bcn.position.set(ant.position.x, b.h + 6.6, ant.position.z);
+        this.scene.add(bcn);
+        this.aviationBeacons.push(bcn);
+      }
+
+      // Crisp Neon Sign + sidewalk light wash
+      if (b.sign) {
+        const signTex = createNeonSignTexture(b.sign, b.signColor);
+        const signMat = new THREE.MeshBasicMaterial({ map: signTex, toneMapped:false });
+        const signMesh = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 1.53), signMat);
+        const dir = b.cz < 0 ? 1 : -1;
+        const faceZ = b.cz + dir*(b.d / 2 + 0.34);
+        const signX = b.cx + (b.cx < 0 ? 3.5 : -3.5);
+        signMesh.position.set(signX, 4.1, faceZ);
+        if (b.cz > 0) signMesh.rotation.y = Math.PI;
+        this.scene.add(signMesh);
+
+        // Backing metal box for depth at street level
+        const back = new THREE.Mesh(
+          new THREE.BoxGeometry(7.8, 1.64, 0.24),
+          new THREE.MeshStandardMaterial({ color: 0x1a2026, roughness: 0.7, metalness: 0.5 })
+        );
+        back.position.set(signX, 4.1, faceZ - dir*0.16);
+        this.scene.add(back);
+
+        const nColor = new THREE.Color(b.signColor);
+        const washMat = new THREE.MeshBasicMaterial({
+          map: this.glowWhite,
+          color: nColor,
+          transparent: true,
+          opacity: 0.24,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        const wash = new THREE.Mesh(new THREE.PlaneGeometry(12.2, 5.2), washMat);
+        wash.position.set(signX, 4.1, faceZ + dir*0.08);
+        if (b.cz > 0) wash.rotation.y = Math.PI;
+        this.scene.add(wash);
+        this.neonLights.push({ mat: signMat, washMat, baseColor: nColor, baseOpacity: 0.24 });
+      }
+    }
+  }
+
+  buildSniperPlatforms() {
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x3b444d, metalness: 0.72, roughness: 0.42 });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0xc99c32, metalness: 0.35, roughness: 0.55 });
+    const deckMat = new THREE.MeshStandardMaterial({
+      map: this.platformTex,
+      roughness: 0.68,
+      metalness: 0.32,
+    });
+
+    for (const p of SNIPER_PLATFORMS) {
+      const grp = new THREE.Group();
+      grp.position.set(p.x, 0, p.z);
+      const hs = p.size * 0.5;
+
+      // Deck slab with top surface EXACTLY at y = p.y (4.5m)
+      const deckH = 0.28;
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(p.size, deckH, p.size), deckMat);
+      deck.position.y = p.y - deckH * 0.5;
+      deck.castShadow = true;
+      deck.receiveShadow = true;
+      grp.add(deck);
+
+      // 4 heavy steel legs
+      const legGeo = new THREE.BoxGeometry(0.24, p.y, 0.24);
+      const corners = [[-hs + 0.16, -hs + 0.16], [hs - 0.16, -hs + 0.16], [-hs + 0.16, hs - 0.16], [hs - 0.16, hs - 0.16]];
+      for (const [cx, cz] of corners) {
+        const leg = new THREE.Mesh(legGeo, steelMat);
+        leg.position.set(cx, p.y * 0.5, cz);
+        leg.castShadow = true;
+        grp.add(leg);
+        // Corner guardrail post
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.11, 1.05, 0.11), steelMat);
+        post.position.set(cx, p.y + 0.525, cz);
+        grp.add(post);
+      }
+
+      // Cross-braces for industrial scaffolding look
+      const braceLen = Math.hypot(p.size - 0.3, p.y * 0.88);
+      const braceGeo = new THREE.BoxGeometry(0.08, 0.08, braceLen);
+      const braceAngle = Math.atan2(p.y * 0.88, p.size - 0.3);
+      for (const side of [-hs + 0.16, hs - 0.16]) {
+        const b1 = new THREE.Mesh(braceGeo, steelMat);
+        b1.position.set(side, p.y * 0.46, 0);
+        b1.rotation.x = braceAngle;
+        grp.add(b1);
+        const b2 = new THREE.Mesh(braceGeo, steelMat);
+        b2.position.set(side, p.y * 0.46, 0);
+        b2.rotation.x = -braceAngle;
+        grp.add(b2);
+      }
+
+      // Mid crossbar & safety rails
+      const railBarX = new THREE.BoxGeometry(p.size, 0.08, 0.08);
+      const railBarZ = new THREE.BoxGeometry(0.08, 0.08, p.size);
+      for (const ry of [p.y + 0.52, p.y + 1.02]) {
+        const mat = ry > p.y + 0.8 ? railMat : steelMat;
+        const rn = new THREE.Mesh(railBarX, mat); rn.position.set(0, ry, -hs + 0.1); grp.add(rn);
+        const rs = new THREE.Mesh(railBarX, mat); rs.position.set(0, ry, hs - 0.1); grp.add(rs);
+        const rw = new THREE.Mesh(railBarZ, mat); rw.position.set(-hs + 0.1, ry, 0); grp.add(rw);
+        const re = new THREE.Mesh(railBarZ, mat); re.position.set(hs - 0.1, ry, 0); grp.add(re);
+      }
+
+      // Sandbag low cover wall facing the avenue center
+      const { bags:cover, wire } = buildBarricade({ x:p.x, z:p.z, length:p.size*.78, angle:0 });
+      cover.scale.set(1,.78,.62);
+      wire.geometry.dispose();
+      cover.position.set(0, p.y + 0.36, p.faceDir > 0 ? hs - 0.34 : -hs + 0.34);
+      cover.castShadow = true;
+      grp.add(cover);
+
+      // Vertical steel access ladder on outer side
+      const lx = p.ladderSide === 'west' ? -hs - 0.18 : hs + 0.18;
+      for (const rz of [-0.3, 0.3]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.07, p.y + 0.8, 0.07), steelMat);
+        rail.position.set(lx, (p.y + 0.8) * 0.5, rz);
+        grp.add(rail);
+      }
+      for (let ry = 0.38; ry < p.y; ry += 0.42) {
+        const rung = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.05, 0.62), railMat);
+        rung.position.set(lx, ry, 0);
+        grp.add(rung);
+      }
+
+      // Subtle tactical corner beacon (zero extra PointLight overhead)
+      const beacon = new THREE.Mesh(
+        new THREE.SphereGeometry(0.14, 8, 8),
+        new THREE.MeshBasicMaterial({ color: 0x4bff9c })
+      );
+      beacon.position.set(p.faceDir > 0 ? hs - 0.12 : -hs + 0.12, p.y + 1.15, p.faceDir > 0 ? hs - 0.12 : -hs + 0.12);
+      grp.add(beacon);
+      this.platformBeacons.push(beacon);
+      packSteel(grp,steelMat,railMat);
+
+      this.scene.add(grp);
+    }
+  }
+
+  // ==================== STATIC PROPS & VEHICLES ====================
+
+  buildStaticProps() {
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x303840, metalness: 0.65, roughness: 0.38 });
+
+    // Streetlights share one set of poles, brackets and shades in district.js.
+    // These are the animated bulbs and the light pools used by the power grid.
+    for (const lp of STREET_LAMPS) {
+      const dir = -Math.sign(lp.x);
+      const bulb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.26, 10, 6),
+        new THREE.MeshBasicMaterial({ color: 0xffc872, toneMapped:false })
+      );
+      bulb.scale.y = .58;
+      bulb.position.set(lp.x + dir*1.35, 5.84, lp.z);
+      this.scene.add(bulb);
+      this.lampBulbs.push(bulb);
+      let light = null;
+      if (Math.abs(lp.z) < 12) {
+        light = new THREE.PointLight(0xffaa4b, 19, 24, 1.32);
+        light.position.set(bulb.position.x, 5.53, lp.z);
+        this.scene.add(light);
+      }
+      this.lampLights.push(light);
+      const pool = new THREE.Mesh(
+        new THREE.PlaneGeometry(13, 13),
+        new THREE.MeshBasicMaterial({
+          map:this.glowSodium, transparent:true, opacity:.22, depthWrite:false,
+          blending:THREE.AdditiveBlending,
+        })
+      );
+      pool.rotation.x = -Math.PI / 2;
+      pool.position.set(bulb.position.x + dir*1.15, 0.04, lp.z);
+      this.scene.add(pool);
+      this.lampPools.push(pool);
+    }
+
+    // 4 Real Animated Traffic Lights at intersection corners
+    for (const tl of TRAFFIC_LIGHT_CORNERS) {
+      const grp = new THREE.Group();
+      grp.position.set(tl.x, 0, tl.z);
+      grp.rotation.y = tl.rot;
+
+      const fallback = new THREE.Group();
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 5.2, 6), poleMat);
+      post.position.y = 2.6;
+      fallback.add(post);
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.15, 0.34), new THREE.MeshStandardMaterial({ color: 0x1a1e22, roughness: 0.6 }));
+      box.position.set(0, 4.9, 0.22);
+      fallback.add(box);
+      grp.add(fallback);
+
+      const redMat = new THREE.MeshBasicMaterial({ color: 0x4a1010 });
+      const amberMat = new THREE.MeshBasicMaterial({ color: 0x4a330a });
+      const greenMat = new THREE.MeshBasicMaterial({ color: 0x0d4a22 });
+      const bulbGeo = new THREE.SphereGeometry(0.11, 8, 8);
+      const redBulb = new THREE.Mesh(bulbGeo, redMat); redBulb.position.set(0, 5.24, 0.36); grp.add(redBulb);
+      const amberBulb = new THREE.Mesh(bulbGeo, amberMat); amberBulb.position.set(0, 4.9, 0.36); grp.add(amberBulb);
+      const greenBulb = new THREE.Mesh(bulbGeo, greenMat); greenBulb.position.set(0, 4.56, 0.36); grp.add(greenBulb);
+
+      // Crisp additive halo sprite instead of extra PointLight per traffic signal
+      const halo = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: this.glowRed,
+          transparent: true,
+          opacity: 0.62,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      halo.position.set(0, 5.24, 0.44);
+      halo.scale.set(0.62, 0.62, 1);
+      grp.add(halo);
+
+      this.scene.add(grp);
+      this.trafficLightEntries.push({
+        grp, fallback, redMat, amberMat, greenMat, halo, phase: tl.phase, rot: tl.rot,
+        bulbs: [redBulb, amberBulb, greenBulb],
+      });
+    }
+
+    // STOP sign slots (Sign_Stop.glb)
+    for (const sp of STOP_SIGN_SPOTS) {
+      const slot = new THREE.Group();
+      slot.position.set(sp.x, 0, sp.z);
+      slot.rotation.y = sp.rot;
+      const fallback = new THREE.Group();
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 2.3, 6), poleMat);
+      post.position.y = 1.15;
+      fallback.add(post);
+      const oct = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.05, 8), new THREE.MeshStandardMaterial({ color: 0xc92c24, roughness: 0.45 }));
+      oct.rotation.z = Math.PI / 2;
+      oct.position.y = 2.25;
+      fallback.add(oct);
+      slot.add(fallback);
+      this.scene.add(slot);
+      this.stopSignSlots.push({ slot, fallback });
+    }
+
+    // Propane tanks (PropaneTank.glb)
+    const propFallbackGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.9, 8);
+    const propFallbackMat = new THREE.MeshStandardMaterial({ color: 0xbec8d0, roughness: 0.4, metalness: 0.45 });
+    for (const pr of PROPANE_SPOTS) {
+      const slot = new THREE.Group();
+      slot.position.set(pr.x, 0, pr.z);
+      slot.rotation.y = pr.rot;
+      const fallback = new THREE.Mesh(propFallbackGeo, propFallbackMat);
+      fallback.position.y = 0.45;
+      fallback.castShadow = true;
+      slot.add(fallback);
+      this.scene.add(slot);
+      this.propaneSlots.push({ slot, fallback });
+    }
+
+    // FOB / Command tent & medZone
+    const fob = KEY_LOCATIONS.fobDepot;
+    const tent = new THREE.Mesh(
+      new THREE.BoxGeometry(5.6, 2.7, 4.4),
+      new THREE.MeshStandardMaterial({ color: 0x3e4d37, roughness: 0.88 })
+    );
+    tent.position.set(fob.x + 1.1, 1.35, fob.z + 1.2);
+    tent.castShadow = true;
+    tent.receiveShadow = true;
+    this.scene.add(tent);
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 9.5, 6), poleMat);
+    mast.position.set(fob.x + 3.2, 4.75, fob.z + 2.8);
+    this.scene.add(mast);
+    const fobBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 8), new THREE.MeshBasicMaterial({ color: 0x52ff9a }));
+    fobBeacon.position.set(fob.x + 3.2, 9.6, fob.z + 2.8);
+    this.scene.add(fobBeacon);
+    this.fobLight = new THREE.PointLight(0x78e8a2, 6.5, 18, 1.5);
+    this.fobLight.position.set(fob.x, 3.8, fob.z);
+    this.scene.add(this.fobLight);
+
+    // Medical cross + FirstAidKit.glb slots at FOB medZone
+    const crossMat = new THREE.MeshBasicMaterial({ color: 0xe84a3c });
+    const c1 = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.5), crossMat);
+    c1.rotation.x = -Math.PI / 2;
+    c1.position.set(KEY_LOCATIONS.medZone.x, 0.035, KEY_LOCATIONS.medZone.z);
+    this.scene.add(c1);
+    const c2 = c1.clone();
+    c2.rotation.z = Math.PI / 2;
+    this.scene.add(c2);
+
+    for (const [ox, oz] of [[0.7, -0.8], [-0.8, 0.7]]) {
+      const slot = new THREE.Group();
+      slot.position.set(KEY_LOCATIONS.medZone.x + ox, 0, KEY_LOCATIONS.medZone.z + oz);
+      slot.rotation.y = ox > 0 ? 0.4 : -0.8;
+      const fallback = new THREE.Mesh(
+        new THREE.BoxGeometry(0.55, 0.28, 0.4),
+        new THREE.MeshStandardMaterial({ color: 0xebebeb, roughness: 0.45 })
+      );
+      fallback.position.y = 0.14;
+      slot.add(fallback);
+      this.scene.add(slot);
+      this.firstAidSlots.push({ slot, fallback });
+    }
+
+    // Power generator substation
+    const gen = KEY_LOCATIONS.generator;
+    const genBase = new THREE.Mesh(
+      new THREE.BoxGeometry(3.8, 1.9, 3.0),
+      new THREE.MeshStandardMaterial({ color: 0x3f4e58, metalness: 0.5, roughness: 0.5 })
+    );
+    genBase.position.set(gen.x, 0.95, gen.z);
+    genBase.castShadow = true;
+    this.scene.add(genBase);
+    this.genCoilMat = new THREE.MeshBasicMaterial({ color: 0x45e8ff });
+    for (let i = -1; i <= 1; i++) {
+      const coil = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.95, 10), this.genCoilMat);
+      coil.position.set(gen.x + i * 1.0, 2.25, gen.z);
+      this.scene.add(coil);
+    }
+    this.genLight = new THREE.PointLight(0x45e8ff, 8.5, 17, 1.5);
+    this.genLight.position.set(gen.x, 3.2, gen.z);
+    this.scene.add(this.genLight);
+
+    // Metro grates (weldable)
+    for (const g of this.world.grates) {
+      const grp = new THREE.Group();
+      grp.position.set(g.x, 0, g.z);
+      const pit = new THREE.Mesh(
+        new THREE.BoxGeometry(3.6, 0.2, 2.6),
+        new THREE.MeshStandardMaterial({ color: 0x090b0f, roughness: 0.92 })
+      );
+      pit.position.y = 0.05;
+      grp.add(pit);
+
+      // The packed frame and the moving grille are installed in buildDistrict().
+      const bars = new THREE.Group();
+      grp.add(bars);
+
+      if (!this.metroSignTex) this.metroSignTex = createMetroSignTexture();
+      const metroFaceMat = new THREE.MeshBasicMaterial({ map: this.metroSignTex });
+      const metroSideMat = new THREE.MeshStandardMaterial({ color: 0x22282e, roughness: 0.6, metalness: 0.5 });
+      const sign = new THREE.Mesh(
+        new THREE.BoxGeometry(0.95, 0.95, 0.14),
+        [metroSideMat, metroSideMat, metroSideMat, metroSideMat, metroFaceMat, metroFaceMat]
+      );
+      sign.position.set(0, 2.8, -1.35);
+      grp.add(sign);
+      const signPole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.6, 6), poleMat);
+      signPole.position.set(0, 1.3, -1.35);
+      grp.add(signPole);
+
+      const glow = new THREE.Mesh(
+        new THREE.PlaneGeometry(5.6, 4.6),
+        new THREE.MeshBasicMaterial({
+          map: this.glowGreen,
+          transparent: true,
+          opacity: 0.25,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        })
+      );
+      glow.rotation.x = -Math.PI / 2;
+      glow.position.set(0, 0.39, 0);
+      grp.add(glow);
+
+      this.scene.add(grp);
+      this.grateMeshes.set(g.id, { grp, bars, glow });
+    }
+
+    // Abandoned vehicles (police, taxi, suv, van, sedan, ambulance, firetruck, truck, delivery)
+    for (const v of this.world.vehicles) {
+      const entry = this.createVehicleEntry(v);
+      entry.grp.position.set(v.x, 0, v.z);
+      entry.grp.rotation.y = v.rot;
+      this.scene.add(entry.grp);
+      this.vehicleEntries.push(entry);
+    }
+
+    // Explosive red barrels (ribbed hazard-striped steel drums, slightly spaced)
+    for (const br of this.world.barrels) {
+      const grp = makeBarrels(br);
+      this.scene.add(grp);
+      this.barrelMeshes.set(br.id, grp);
+    }
+  }
+
+  createVehicleEntry(v) {
+    const grp = new THREE.Group();
+    const modelWrap = new THREE.Group();
+    grp.add(modelWrap);
+
+    const fallback = this._buildVehicleFallback(v);
+    modelWrap.add(fallback);
+
+    let emergencyRig = null;
+    if (v.type === 'police' || v.type === 'ambulance' || v.type === 'firetruck') {
+      const barY = v.type === 'police' ? 1.88 : (v.type === 'ambulance' ? 2.45 : 2.65);
+      const barZ = v.type === 'police' ? -0.15 : (v.type === 'ambulance' ? -1.1 : -1.55);
+      const colA = v.type === 'firetruck' ? 0xff2b20 : 0xff2f26;
+      const colB = v.type === 'police' ? 0x2f88ff : (v.type === 'ambulance' ? 0xeef6ff : 0xffab24);
+      const barA = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.2, 0.26), new THREE.MeshBasicMaterial({ color: colA }));
+      barA.position.set(-0.34, barY, barZ);
+      grp.add(barA);
+      const barB = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.2, 0.26), new THREE.MeshBasicMaterial({ color: colB }));
+      barB.position.set(0.34, barY, barZ);
+      grp.add(barB);
+      // Real PointLight only on the central intersection cop-1 & firetruck; others use additive pools for lean FPS
+      let pLight = null;
+      if (v.id === 'cop-1' || v.id === 'fire-1') {
+        pLight = new THREE.PointLight(colB, 7.5, 18, 1.5);
+        pLight.position.set(0, barY + 0.7, barZ);
+        grp.add(pLight);
+      }
+      const pPool = new THREE.Mesh(
+        new THREE.PlaneGeometry(12, 12),
+        new THREE.MeshBasicMaterial({
+          map: v.type === 'police' ? this.glowBlue : this.glowRed,
+          transparent: true,
+          opacity: 0.24,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        })
+      );
+      pPool.rotation.x = -Math.PI / 2;
+      pPool.position.set(0, 0.055, barZ);
+      grp.add(pPool);
+      emergencyRig = {
+        type: v.type,
+        barA, barB, pLight, pPool,
+        colA, colB,
+        phase: Math.random() * Math.PI * 2,
+      };
+      this.emergencyBars.push(emergencyRig);
+    }
+
+    return { v, grp, modelWrap, fallback, emergencyRig, upgraded: false };
+  }
+
+  _buildVehicleFallback(v) {
+    const grp = new THREE.Group();
+    const w = v.w || 2.2;
+    const d = v.d || 4.5;
+    const bodyColors = {
+      police: 0x202731,
+      taxi: 0xc99c22,
+      suv: 0x45312a,
+      van: 0x677278,
+      sedan: 0x4b5b69,
+      ambulance: 0xdce2e8,
+      firetruck: 0xb82924,
+      truck: 0x4f5c45,
+      delivery: 0xc4ccd2,
+    };
+    const col = bodyColors[v.type] || 0x48545e;
+    const tall = v.type === 'van' || v.type === 'ambulance' || v.type === 'firetruck' || v.type === 'delivery';
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(w, tall ? 1.15 : 0.92, d),
+      new THREE.MeshStandardMaterial({ color: col, roughness: 0.46, metalness: 0.42 })
+    );
+    body.position.y = tall ? 0.78 : 0.65;
+    body.castShadow = true;
+    body.receiveShadow = true;
+    grp.add(body);
+
+    const cabH = tall ? 1.15 : 0.72;
+    const cab = new THREE.Mesh(
+      new THREE.BoxGeometry(w * 0.88, cabH, d * (tall ? 0.78 : 0.52)),
+      new THREE.MeshStandardMaterial({
+        color: v.type === 'police' ? 0xd2d8de : (v.type === 'ambulance' ? 0xc6352f : (v.type === 'firetruck' ? 0x99201c : 0x1c2329)),
+        roughness: 0.35,
+        metalness: 0.48,
+      })
+    );
+    cab.position.set(0, tall ? 1.78 : 1.38, tall ? 0.1 : -0.15);
+    cab.castShadow = true;
+    grp.add(cab);
+
+    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x14171a, roughness: 0.9 });
+    const wGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.28, 10);
+    for (const sx of [-w * 0.48, w * 0.48]) {
+      for (const sz of [-d * 0.33, d * 0.33]) {
+        const wh = new THREE.Mesh(wGeo, wheelMat);
+        wh.rotation.z = Math.PI / 2;
+        wh.position.set(sx, 0.38, sz);
+        grp.add(wh);
+      }
+    }
+    return grp;
+  }
+
+  buildSupplyTruckMesh() {
+    const grp = new THREE.Group();
+    this.truckModelWrap = new THREE.Group();
+    grp.add(this.truckModelWrap);
+
+    this.truckFallback = this._buildVehicleFallback({ type: 'truck', w: 2.6, d: 6.4 });
+    this.truckModelWrap.add(this.truckFallback);
+
+    // Soft twin headlight beams facing -Z (north)
+    for (const sx of [-0.85, 0.85]) {
+      const beam = new THREE.Mesh(
+        new THREE.PlaneGeometry(10.5, 4.2),
+        new THREE.MeshBasicMaterial({
+          map: this.flashBeamTex,
+          transparent: true,
+          opacity: 0.42,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+        })
+      );
+      beam.rotation.x = -Math.PI / 2;
+      beam.rotation.z = Math.PI / 2;
+      beam.position.set(sx, 0.16, -8.2);
+      grp.add(beam);
+    }
+    this.truckLight = new THREE.PointLight(0xffe09c, 0, 22, 1.5);
+    this.scene.add(this.truckLight);
+    grp.visible = false;
+    this.scene.add(grp);
+    this.truckMesh = grp;
+  }
+
+
+  // ==================== MODEL LIBRARY HOT-SWAP ====================
+
+  onModelsLoaded() {
+    if (!this.models || !this.models.ready) return;
+    this.modelsLoaded = true;
+
+    // 1. Upgrade vehicles
+    for (const entry of this.vehicleEntries) {
+      if (entry.upgraded) continue;
+      const vis = this.models.createVehicleVisual(entry.v.type);
+      if (vis && vis.root && vis.isGLB) {
+        entry.modelWrap.remove(entry.fallback);
+        entry.modelWrap.add(vis.root);
+        entry.upgraded = true;
+        if (entry.emergencyRig && vis.size && vis.size.y > 0.5) {
+          entry.emergencyRig.barA.position.y = vis.size.y + 0.08;
+          entry.emergencyRig.barB.position.y = vis.size.y + 0.08;
+          if (entry.emergencyRig.pLight) {
+            entry.emergencyRig.pLight.position.y = vis.size.y + 0.65;
+          }
+        }
+      }
+    }
+
+    // 2. Upgrade supply truck
+    const truckVis = this.models.createVehicleVisual('truck');
+    if (truckVis && truckVis.root && truckVis.isGLB) {
+      this.truckModelWrap.remove(this.truckFallback);
+      this.truckModelWrap.add(truckVis.root);
+    }
+
+
+    // 4. Upgrade traffic lights (remove only fallback pole, keep live animated R/A/G bulbs!)
+    for (const tl of this.trafficLightEntries) {
+      const vis = this.models.createPropVisual('trafficlight');
+      if (vis && vis.root && vis.isGLB) {
+        vis.root.rotation.y = -Math.PI / 2;
+        tl.grp.remove(tl.fallback);
+        tl.grp.add(vis.root);
+        if (vis.size && vis.size.y > 2) {
+          const top = vis.size.y;
+          tl.bulbs[0].position.y = top - 0.35;
+          tl.bulbs[1].position.y = top - 0.68;
+          tl.bulbs[2].position.y = top - 1.01;
+          if (tl.halo) tl.halo.position.y = top - 0.68;
+        }
+      }
+    }
+
+    // 5. Upgrade STOP signs, Propane tanks, FirstAid kits, Rooftop AC units
+    for (const item of this.stopSignSlots) {
+      const vis = this.models.createPropVisual('stop');
+      if (vis && vis.root && vis.isGLB) {
+        item.slot.remove(item.fallback);
+        item.slot.add(vis.root);
+      }
+    }
+    for (const item of this.propaneSlots) {
+      const vis = this.models.createPropVisual('propane');
+      if (vis && vis.root && vis.isGLB) {
+        item.slot.remove(item.fallback);
+        item.slot.add(vis.root);
+      }
+    }
+    for (const item of this.firstAidSlots) {
+      const vis = this.models.createPropVisual('firstaid');
+      if (vis && vis.root && vis.isGLB) {
+        item.slot.remove(item.fallback);
+        item.slot.add(vis.root);
+      }
+    }
+    for (const item of this.acSlots) {
+      const vis = this.models.createPropVisual('ac');
+      if (vis && vis.root && vis.isGLB) {
+        vis.root.rotation.y = item.rot;
+        item.slot.remove(item.fallback);
+        item.slot.add(vis.root);
+      }
+    }
+
+
+
+    dressVehicles(this);
+    instanceFixtures(this);
+    this.truckMesh.traverse(o=>{o.castShadow=false;});
+    this.renderer.shadowMap.needsUpdate = true;
+    for (const [id, m] of Array.from(this.civMeshes.entries())) {
+      const c = this.world.civilians.find((u) => u.id === id);
+      this.scene.remove(m.grp);
+      if (m.visual && m.visual.dispose) m.visual.dispose();
+      this.civMeshes.delete(id);
+      if (c && c.alive && !c.saved) {
+        this.civMeshes.set(id, this.createCivilianMesh(c));
+      }
+    }
+  }
+
+  // ==================== RAIN & OVERLAYS ====================
+
+  buildRain() {
+    // Very subtle rain (~380 fine streaks, opacity 0.11) so combat is crystal clear!
+    const count = 380;
+    const positions = new Float32Array(count * 6);
+    this.rainSeeds = [];
+    for (let i = 0; i < count; i++) {
+      this.rainSeeds.push({
+        x: (Math.random() - 0.5) * 84,
+        y: Math.random() * 26,
+        z: (Math.random() - 0.5) * 84,
+        spd: 17 + Math.random() * 8,
+      });
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.LineBasicMaterial({
+      color: 0x9bb8da,
+      transparent: true,
+      opacity: 0.11,
+      depthWrite: false,
+    });
+    this.rainLines = new THREE.LineSegments(geo, mat);
+    this.scene.add(this.rainLines);
+  }
+
+  buildTacOverlay() {
+    this.tacCanvas = document.createElement('canvas');
+    this.tacCanvas.width = 256;
+    this.tacCanvas.height = 256;
+    this.tacTex = new THREE.CanvasTexture(this.tacCanvas);
+    this.tacPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE),
+      new THREE.MeshBasicMaterial({ map: this.tacTex, transparent: true, opacity: 0.72, depthWrite: false })
+    );
+    this.tacPlane.rotation.x = -Math.PI / 2;
+    this.tacPlane.position.y = 0.14;
+    this.tacPlane.visible = false;
+    this.scene.add(this.tacPlane);
+  }
+
+  buildPreviewGroup() {
+    this.previewGroup = new THREE.Group();
+    this.scene.add(this.previewGroup);
+
+    this.previewLine = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 0.7, 0.7),
+      new THREE.MeshBasicMaterial({ color: 0xf2b441, transparent: true, opacity: 0.58 })
+    );
+    this.previewLine.visible = false;
+    this.previewGroup.add(this.previewLine);
+
+    this.previewRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.62, 1.0, 32),
+      new THREE.MeshBasicMaterial({ color: 0xff5a45, transparent: true, opacity: 0.75, side: THREE.DoubleSide })
+    );
+    this.previewRing.rotation.x = -Math.PI / 2;
+    this.previewRing.position.y = 0.18;
+    this.previewRing.visible = false;
+    this.previewGroup.add(this.previewRing);
+  }
+
+  updatePreview(preview) {
+    this.previewLine.visible = false;
+    this.previewRing.visible = false;
+    if (!preview) return;
+    if (preview.type === 'barricade') {
+      const dx = preview.x2 - preview.x1;
+      const dz = preview.z2 - preview.z1;
+      const len = Math.max(0.8, Math.hypot(dx, dz));
+      this.previewLine.visible = true;
+      this.previewLine.scale.set(len, 1, 1);
+      this.previewLine.position.set((preview.x1 + preview.x2) * 0.5, 0.45, (preview.z1 + preview.z2) * 0.5);
+      this.previewLine.rotation.y = -Math.atan2(dz, dx);
+    } else if (preview.type === 'ring') {
+      this.previewRing.visible = true;
+      this.previewRing.position.set(preview.x, 0.22, preview.z);
+      const r = preview.radius || 3.5;
+      this.previewRing.scale.set(r, r, 1);
+      this.previewRing.material.color.setHex(preview.color || 0xf2b441);
+    }
+  }
+
+  // ==================== POOLED ZERO-CHURN VFX ====================
+
+  buildTracerPool() {
+    // Sistema balístico 3D instanciado: proyectiles físicos viajando uno detrás de otro,
+    // estela cónica translúcida, casquillos de latón, anillos Mach y estelas de francotirador.
+    this.activeBullets = [];
+    this.seenTracerIds = new Set();
+    this.activeCasings = [];
+    this.activeVapors = [];
+    this.activeContrails = [];
+
+    this._tmpQuat = new THREE.Quaternion();
+    this._tmpDir = new THREE.Vector3();
+    this._tmpUp = new THREE.Vector3(0, 0, 1);
+    this._tmpPos = new THREE.Vector3();
+    this._tmpScale = new THREE.Vector3();
+    this._tmpEuler = new THREE.Euler();
+    this._tmpColor = new THREE.Color();
+
+    // 1. Bala / núcleo ojival apuntando en +Z
+    const slugProfile = [
+      new THREE.Vector2(0.004, -0.5),
+      new THREE.Vector2(0.40, -0.44),
+      new THREE.Vector2(0.50, -0.05),
+      new THREE.Vector2(0.46, 0.24),
+      new THREE.Vector2(0.24, 0.44),
+      new THREE.Vector2(0.004, 0.5),
+    ];
+    const slugGeo = new THREE.LatheGeometry(slugProfile, 8);
+    slugGeo.rotateX(Math.PI / 2); // +Y -> +Z (punta hacia adelante)
+    const slugMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      toneMapped: false,
+      depthWrite: false,
+    });
+    this.bulletMesh = new THREE.InstancedMesh(slugGeo, slugMat, MAX_TRACERS);
+    this.bulletMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.bulletMesh.frustumCulled = false;
+    this.bulletMesh.count = 0;
+    this.scene.add(this.bulletMesh);
+
+    // 2. Estela corta cónica (cola brillante detrás de la bala, nunca línea infinita)
+    const wakeGeo = new THREE.ConeGeometry(0.5, 1.0, 6, 1, true);
+    wakeGeo.rotateX(-Math.PI / 2); // punta hacia -Z (cola), base junto a la bala
+    wakeGeo.translate(0, 0, -0.5);
+    const wakeMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.56,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    this.bulletWakeMesh = new THREE.InstancedMesh(wakeGeo, wakeMat, MAX_TRACERS);
+    this.bulletWakeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.bulletWakeMesh.frustumCulled = false;
+    this.bulletWakeMesh.count = 0;
+    this.scene.add(this.bulletWakeMesh);
+
+    // 3. Casquillos metálicos de latón expulsados lateralmente
+    const casingGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.095, 6);
+    const casingMat = new THREE.MeshStandardMaterial({
+      color: 0xe7b94f,
+      metalness: 0.88,
+      roughness: 0.25,
+      emissive: 0x5c3e08,
+      emissiveIntensity: 0.35,
+    });
+    this.casingMesh = new THREE.InstancedMesh(casingGeo, casingMat, MAX_CASINGS);
+    this.casingMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.casingMesh.frustumCulled = false;
+    this.casingMesh.count = 0;
+    this.scene.add(this.casingMesh);
+
+    // 4. Anillos de condensación Mach (exclusivos de francotirador)
+    const vaporGeo = new THREE.TorusGeometry(0.42, 0.045, 5, 14);
+    this.vaporPool = [];
+    for (let i = 0; i < MAX_VAPORS; i++) {
+      const ring = new THREE.Mesh(
+        vaporGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xd9f9ff,
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          toneMapped: false,
+        })
+      );
+      ring.visible = false;
+      this.scene.add(ring);
+      this.vaporPool.push(ring);
+    }
+
+    // 5. Estelas de vapor muy finas y efímeras para disparos de francotirador
+    const cPos = new Float32Array(MAX_CONTRAILS * 6);
+    const cCol = new Float32Array(MAX_CONTRAILS * 6);
+    const cGeo = new THREE.BufferGeometry();
+    cGeo.setAttribute('position', new THREE.BufferAttribute(cPos, 3));
+    cGeo.setAttribute('color', new THREE.BufferAttribute(cCol, 3));
+    cGeo.setDrawRange(0, 0);
+    const cMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.55,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.contrailLines = new THREE.LineSegments(cGeo, cMat);
+    this.contrailLines.frustumCulled = false;
+    this.scene.add(this.contrailLines);
+  }
+
+  _ammoSpec(ammo) {
+    switch (ammo) {
+      case 'TURRET':
+        return { speed: 44, coreW: 0.115, coreL: 0.62, wakeW: 0.145, wakeL: 1.25, coreColor: 0xffe49e, wakeColor: 0xff8c1a, casing: true, casingScale: 1.12, ejectSpd: 3.4 };
+      case 'MG':
+        return { speed: 47, coreW: 0.13, coreL: 0.78, wakeW: 0.165, wakeL: 1.65, coreColor: 0xffd082, wakeColor: 0xff5a1f, casing: true, casingScale: 1.22, ejectSpd: 3.0 };
+      case 'SNP':
+        return { speed: 118, coreW: 0.085, coreL: 1.28, wakeW: 0.075, wakeL: 3.6, coreColor: 0xebffff, wakeColor: 0x74eaff, casing: true, casingScale: 1.38, ejectSpd: 2.2 };
+      case 'TAC':
+        return { speed: 74, coreW: 0.092, coreL: 0.84, wakeW: 0.105, wakeL: 2.05, coreColor: 0xfff8cf, wakeColor: 0xffc857, casing: true, casingScale: 1.15, ejectSpd: 2.6 };
+      case 'MED':
+      case 'ING':
+        return { speed: 54, coreW: 0.068, coreL: 0.36, wakeW: 0.075, wakeL: 0.62, coreColor: 0xffe8b8, wakeColor: 0xffa64d, casing: false, casingScale: 0.85, ejectSpd: 2.1 };
+      default: // FUS, SGT
+        return { speed: 58, coreW: 0.08, coreL: 0.48, wakeW: 0.092, wakeL: 0.90, coreColor: 0xfff0c4, wakeColor: 0xff9f38, casing: true, casingScale: 0.95, ejectSpd: 2.4 };
+    }
+  }
+
+  _spawnBallisticTracer(tr) {
+    const ammo = tr.ammo || (tr.pierce ? 'SNP' : 'FUS');
+    const spec = this._ammoSpec(ammo);
+    const dx = tr.x2 - tr.x1;
+    const dy = (tr.y2 ?? 1.0) - (tr.y1 ?? 1.18);
+    const dz = tr.z2 - tr.z1;
+    const totalDist = Math.max(0.4, Math.hypot(dx, dy, dz));
+    const nx = dx / totalDist;
+    const ny = dy / totalDist;
+    const nz = dz / totalDist;
+    const travelTime = Math.max(0.055, totalDist / spec.speed);
+
+    if (this.activeBullets.length >= MAX_TRACERS) {
+      this.activeBullets.shift();
+    }
+    this.activeBullets.push({
+      x1: tr.x1, y1: tr.y1 ?? 1.18, z1: tr.z1,
+      x2: tr.x2, y2: tr.y2 ?? 1.0, z2: tr.z2,
+      nx, ny, nz, totalDist,
+      age: 0, travelTime, ammo, spec,
+      vaporStep: 0,
+    });
+
+    // Casquillos de latón expulsados lateralmente hacia la derecha del arma
+    if (spec.casing && this.activeCasings.length < MAX_CASINGS && (ammo === 'TURRET' || ammo === 'MG' || ammo === 'SNP' || Math.random() < 0.72)) {
+      const rightX = -nz;
+      const rightZ = nx;
+      const side = (ammo === 'TURRET' && Math.random() < 0.25) ? -1 : 1;
+      const sp = spec.ejectSpd * (0.78 + Math.random() * 0.44);
+      this.activeCasings.push({
+        x: tr.x1 - nx * 0.32,
+        y: (tr.y1 ?? 1.12) + 0.04,
+        z: tr.z1 - nz * 0.32,
+        vx: rightX * side * sp + (Math.random() - 0.5) * 0.9 - nx * 0.6,
+        vy: 2.3 + Math.random() * 1.4,
+        vz: rightZ * side * sp + (Math.random() - 0.5) * 0.9 - nz * 0.6,
+        rx: Math.random() * Math.PI * 2,
+        ry: Math.random() * Math.PI * 2,
+        rz: Math.random() * Math.PI * 2,
+        srx: (Math.random() - 0.5) * 28,
+        sry: (Math.random() - 0.5) * 24,
+        srz: (Math.random() - 0.5) * 28,
+        scale: spec.casingScale,
+        age: 0,
+        maxAge: 0.95 + Math.random() * 0.35,
+      });
+    }
+
+    // Estela de vapor sutil y efímera para francotiradores (no barra sólida permanente)
+    if (ammo === 'SNP') {
+      if (this.activeContrails.length >= MAX_CONTRAILS) this.activeContrails.shift();
+      this.activeContrails.push({
+        x1: tr.x1, y1: tr.y1 ?? 1.32, z1: tr.z1,
+        x2: tr.x2, y2: tr.y2 ?? 1.05, z2: tr.z2,
+        age: 0, maxAge: 0.85,
+      });
+      // Anillo Mach inicial en la boca del cañón
+      if (this.activeVapors.length < MAX_VAPORS) {
+        this.activeVapors.push({
+          x: tr.x1 + nx * 0.9, y: (tr.y1 ?? 1.32) + ny * 0.9, z: tr.z1 + nz * 0.9,
+          nx, ny, nz, age: 0, maxAge: 0.42, startScale: 0.28, endScale: 1.05,
+        });
+      }
+    }
+  }
+
+  updateBallisticVfx(w, dt) {
+    // 1. Ingerir disparos nuevos emitidos por la simulación
+    const trList = w.tracers || [];
+    for (let i = 0; i < trList.length; i++) {
+      const tr = trList[i];
+      const key = tr.id !== undefined ? tr.id : `${tr.x1.toFixed(2)}_${tr.z1.toFixed(2)}_${tr.x2.toFixed(2)}_${tr.z2.toFixed(2)}`;
+      if (this.seenTracerIds.has(key)) continue;
+      this.seenTracerIds.add(key);
+      if (this.seenTracerIds.size > 1600) {
+        const it = this.seenTracerIds.values();
+        for (let k = 0; k < 400; k++) {
+          const nxt = it.next();
+          if (nxt.done) break;
+          this.seenTracerIds.delete(nxt.value);
+        }
+      }
+      this._spawnBallisticTracer(tr);
+    }
+
+    // 2. Actualizar proyectiles en vuelo + chispas de impacto al llegar
+    const dummy = this._dummyObj;
+    let bCount = 0;
+    let wWrite = 0;
+    for (let i = 0; i < this.activeBullets.length; i++) {
+      const b = this.activeBullets[i];
+      b.age += dt;
+      const p = b.age / b.travelTime;
+      if (p >= 1.0) {
+        // Destello/chispa de impacto justo cuando la bala física toca el blanco
+        if (b.ammo === 'SNP') {
+          this.spawnParticle(b.x2, b.y2, b.z2, this.glowSpark, 1.35, 1.6, 0.26, { additive: true, opacity: 0.95, grow: 0.8 });
+        } else if (b.ammo === 'TURRET' || b.ammo === 'MG') {
+          if (Math.random() < 0.7) {
+            this.spawnParticle(b.x2, b.y2, b.z2, this.glowOrange, 0.58, 1.1, 0.16, { additive: true, opacity: 0.88, grow: 0.4 });
+          }
+        } else if (Math.random() < 0.45) {
+          this.spawnParticle(b.x2, b.y2, b.z2, this.glowSpark, 0.38, 0.8, 0.14, { additive: true, opacity: 0.78, grow: 0.2 });
+        }
+        continue;
+      }
+      this.activeBullets[wWrite++] = b;
+
+      const traveled = b.totalDist * p;
+      const px = b.x1 + b.nx * traveled;
+      const py = b.y1 + b.ny * traveled;
+      const pz = b.z1 + b.nz * traveled;
+
+      // Dejar 2–3 anillos de condensación Mach en el trayecto del francotirador
+      if (b.ammo === 'SNP' && b.totalDist > 7) {
+        const nextRingDist = (b.vaporStep + 1) * 7.5;
+        if (traveled >= nextRingDist && nextRingDist < b.totalDist - 1.5 && this.activeVapors.length < MAX_VAPORS) {
+          b.vaporStep++;
+          this.activeVapors.push({
+            x: px, y: py, z: pz, nx: b.nx, ny: b.ny, nz: b.nz,
+            age: 0, maxAge: 0.48, startScale: 0.22, endScale: 0.88,
+          });
+        }
+      }
+
+      if (bCount < MAX_TRACERS) {
+        this._tmpDir.set(b.nx, b.ny, b.nz);
+        this._tmpQuat.setFromUnitVectors(this._tmpUp, this._tmpDir);
+
+        // Bala sólida brillante (tamaño compacto, viaja de verdad por el aire)
+        dummy.position.set(px, py, pz);
+        dummy.quaternion.copy(this._tmpQuat);
+        dummy.scale.set(b.spec.coreW, b.spec.coreW, b.spec.coreL);
+        dummy.updateMatrix();
+        this.bulletMesh.setMatrixAt(bCount, dummy.matrix);
+        this._tmpColor.setHex(b.spec.coreColor);
+        this.bulletMesh.setColorAt(bCount, this._tmpColor);
+
+        // Estela cónica acotada al tramo ya recorrido (nunca cruza toda la calle)
+        const wakeLen = Math.min(b.spec.wakeL, Math.max(0.18, traveled));
+        dummy.scale.set(b.spec.wakeW, b.spec.wakeW, wakeLen);
+        dummy.updateMatrix();
+        this.bulletWakeMesh.setMatrixAt(bCount, dummy.matrix);
+        this._tmpColor.setHex(b.spec.wakeColor);
+        this.bulletWakeMesh.setColorAt(bCount, this._tmpColor);
+        bCount++;
+      }
+    }
+    this.activeBullets.length = wWrite;
+    this.bulletMesh.count = bCount;
+    this.bulletMesh.instanceMatrix.needsUpdate = true;
+    if (this.bulletMesh.instanceColor) this.bulletMesh.instanceColor.needsUpdate = true;
+    this.bulletWakeMesh.count = bCount;
+    this.bulletWakeMesh.instanceMatrix.needsUpdate = true;
+    if (this.bulletWakeMesh.instanceColor) this.bulletWakeMesh.instanceColor.needsUpdate = true;
+
+    // 3. Actualizar casquillos de latón rebotando en el asfalto mojado
+    let cCount = 0;
+    let cWrite = 0;
+    for (let i = 0; i < this.activeCasings.length; i++) {
+      const c = this.activeCasings[i];
+      c.age += dt;
+      if (c.age >= c.maxAge) continue;
+      this.activeCasings[cWrite++] = c;
+      c.vy -= 14.5 * dt;
+      c.x += c.vx * dt;
+      c.y += c.vy * dt;
+      c.z += c.vz * dt;
+      if (c.y < 0.035) {
+        c.y = 0.035;
+        c.vy = Math.abs(c.vy) * 0.36;
+        c.vx *= 0.62;
+        c.vz *= 0.62;
+        c.srx *= 0.55;
+        c.srz *= 0.55;
+      }
+      c.rx += c.srx * dt;
+      c.ry += c.sry * dt;
+      c.rz += c.srz * dt;
+      if (cCount < MAX_CASINGS) {
+        const fade = Math.min(1, (c.maxAge - c.age) / 0.22);
+        dummy.position.set(c.x, c.y, c.z);
+        dummy.rotation.set(c.rx, c.ry, c.rz);
+        // Keep a casing crossing the first-person near plane from filling the lens.
+        const factor = this.cameraMode==='fpv'
+          ? Math.min(1,dummy.position.distanceTo(this.camera.position)*1.13) : 1;
+        dummy.scale.setScalar(c.scale * fade * factor);
+        dummy.updateMatrix();
+        this.casingMesh.setMatrixAt(cCount, dummy.matrix);
+        cCount++;
+      }
+    }
+    this.activeCasings.length = cWrite;
+    this.casingMesh.count = cCount;
+    this.casingMesh.instanceMatrix.needsUpdate = true;
+
+    // 4. Anillos de vapor Mach de francotirador
+    let vWrite = 0;
+    for (let i = 0; i < this.activeVapors.length; i++) {
+      const v = this.activeVapors[i];
+      v.age += dt;
+      if (v.age >= v.maxAge) continue;
+      this.activeVapors[vWrite++] = v;
+    }
+    this.activeVapors.length = vWrite;
+    for (let i = 0; i < MAX_VAPORS; i++) {
+      const ring = this.vaporPool[i];
+      const v = this.activeVapors[i];
+      if (!v) { ring.visible = false; continue; }
+      const u = v.age / v.maxAge;
+      ring.visible = true;
+      ring.position.set(v.x, v.y, v.z);
+      this._tmpDir.set(v.nx, v.ny, v.nz);
+      this._tmpQuat.setFromUnitVectors(this._tmpUp, this._tmpDir);
+      ring.quaternion.copy(this._tmpQuat);
+      const sc = v.startScale + (v.endScale - v.startScale) * u;
+      ring.scale.set(sc, sc, 1);
+      ring.material.opacity = (1 - u) * (1 - u) * 0.42;
+    }
+
+    // 5. Estelas vaporosas efímeras de francotirador (se disipan con el viento)
+    const ctPos = this.contrailLines.geometry.attributes.position.array;
+    const ctCol = this.contrailLines.geometry.attributes.color.array;
+    const windX = w.wind ? w.wind.x * w.wind.speed * 0.14 : 0.08;
+    let ctWrite = 0;
+    for (let i = 0; i < this.activeContrails.length; i++) {
+      const ct = this.activeContrails[i];
+      ct.age += dt;
+      if (ct.age >= ct.maxAge) continue;
+      this.activeContrails[ctWrite++] = ct;
+      const u = ct.age / ct.maxAge;
+      const drift = windX * ct.age;
+      const fade = (1 - u) * (1 - u);
+      const o = (ctWrite - 1) * 6;
+      ctPos[o] = ct.x1 + drift * 0.3;
+      ctPos[o + 1] = ct.y1 + ct.age * 0.12;
+      ctPos[o + 2] = ct.z1;
+      ctPos[o + 3] = ct.x2 + drift;
+      ctPos[o + 4] = ct.y2 + ct.age * 0.22;
+      ctPos[o + 5] = ct.z2;
+      ctCol[o] = 0.55 * fade; ctCol[o + 1] = 0.92 * fade; ctCol[o + 2] = 1.0 * fade;
+      ctCol[o + 3] = 0.18 * fade; ctCol[o + 4] = 0.48 * fade; ctCol[o + 5] = 0.62 * fade;
+    }
+    this.activeContrails.length = ctWrite;
+    this.contrailLines.geometry.attributes.position.needsUpdate = true;
+    this.contrailLines.geometry.attributes.color.needsUpdate = true;
+    this.contrailLines.geometry.setDrawRange(0, ctWrite * 2);
+  }
+
+  buildExplosionPool() {
+    this.explosionPool = [];
+    this.explosionSeenSet = new Set();
+    for (let i = 0; i < MAX_EXPLOSION_POOL; i++) {
+      const grp = new THREE.Group();
+      const ring = new THREE.Mesh(
+        this.sharedRingGeo,
+        new THREE.MeshBasicMaterial({ color: 0xffb854, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.22;
+      grp.add(ring);
+
+      const core = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: this.glowWhite, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })
+      );
+      grp.add(core);
+
+
+      grp.visible = false;
+      this.scene.add(grp);
+      this.explosionPool.push({ grp, ring, core });
+    }
+  }
+
+  buildDebrisPool() {
+    const geo = new THREE.BoxGeometry(0.22, 0.14, 0.26);
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, metalness: 0.22 });
+    this.debrisMesh = new THREE.InstancedMesh(geo, mat, MAX_DEBRIS_INSTANCES);
+    this.debrisMesh.count = 0;
+    this.debrisMesh.frustumCulled = false;
+    const palette = [0x2a2522, 0x453b34, 0x5c534b, 0x26292e, 0xd46a22];
+    const tmpCol = new THREE.Color();
+    for (let i = 0; i < MAX_DEBRIS_INSTANCES; i++) {
+      tmpCol.setHex(palette[i % palette.length]);
+      this.debrisMesh.setColorAt(i, tmpCol);
+    }
+    if (this.debrisMesh.instanceColor) this.debrisMesh.instanceColor.needsUpdate = true;
+    this.scene.add(this.debrisMesh);
+    this._dummyObj = new THREE.Object3D();
+  }
+
+  buildAcidPool() {
+    this.acidPool = [];
+    const haloMatBase = new THREE.SpriteMaterial({
+      map: this.acidTex,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      opacity: 0.46,
+    });
+    for (let i = 0; i < MAX_ACID_POOL; i++) {
+      const grp = new THREE.Group();
+      const orb = new THREE.Mesh(this.sharedAcidGeo, this.sharedAcidMat);
+      grp.add(orb);
+      const halo = new THREE.Sprite(haloMatBase);
+      halo.scale.set(0.36, 0.36, 1);
+      grp.add(halo);
+      grp.visible = false;
+      this.scene.add(grp);
+      this.acidPool.push(grp);
+    }
+  }
+
+  buildScreamPool() {
+    this.screamPool = [];
+    for (let i = 0; i < MAX_SCREAM_POOL; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xff3b5c,
+        transparent: true,
+        opacity: 0.75,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const ring = new THREE.Mesh(this.sharedScreamRingGeo, mat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.26;
+      ring.visible = false;
+      this.scene.add(ring);
+      this.screamPool.push(ring);
+    }
+  }
+
+  spawnParticle(x,y,z,map,scale,vy,life,opts) {
+    this.burst.spawn(x,y,z,map,scale,vy,life,opts);
+  }
+
+  // ==================== ENTITY MESH FACTORIES ====================
+
+  createSoldierMesh(s) {
+    const grp = new THREE.Group();
+    const visual = makeSpecialist(s.role);
+    const contact = new THREE.Mesh(this.horde.shadow.geometry, this.horde.shadow.material);
+    contact.scale.set(1.3,1,.95);
+    contact.position.y=.025;
+    grp.add(visual.root,contact);
+
+    // Soft tactical flashlight beam on ground (+X local)
+    const flash = new THREE.Mesh(
+      this.sharedFlashPlaneGeo,
+      new THREE.MeshBasicMaterial({
+        map: this.flashBeamTex,
+        transparent: true,
+        opacity: 0.3,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      })
+    );
+    flash.rotation.x = -Math.PI / 2;
+    flash.position.set(4.5, 0.14, 0.1);
+    grp.add(flash);
+
+    // Carried ammo crate (hidden until reloading turret)
+    const crate = makeCrate(true);
+    crate.position.set(0.32, 0.9, -0.2);
+    crate.visible = false;
+    grp.add(crate);
+
+    // Selection ring
+    const selRing = new THREE.Mesh(
+      this.sharedSelRingGeo,
+      new THREE.MeshBasicMaterial({ color: 0xf2b441, side: THREE.DoubleSide, transparent: true, opacity: 0.92 })
+    );
+    selRing.rotation.x = -Math.PI / 2;
+    selRing.position.y = 0.08;
+    selRing.visible = false;
+    grp.add(selRing);
+
+    // Muzzle flash sprite
+    const mx = visual.muzzleOffset ? visual.muzzleOffset.x : 0.95;
+    const my = visual.muzzleOffset ? visual.muzzleOffset.y : 1.18;
+    const mz = visual.muzzleOffset ? visual.muzzleOffset.z : 0.18;
+    const flashSprite = new THREE.Sprite(flashMaterial());
+    flashSprite.position.set(mx, my, mz);
+    flashSprite.scale.set(s.role === 'SNP' ? 1.75 : 1.35, s.role === 'SNP' ? 1.75 : 1.35, 1);
+    flashSprite.visible = false;
+    grp.add(flashSprite);
+
+    // Crisp designation laser for Snipers (SNP)
+    let sniperLaser = null;
+    let laserDot = null;
+    if (s.role === 'SNP') {
+      sniperLaser = new THREE.Mesh(
+        this.sharedLaserGeo,
+        s.id === 's9' || (s.z || 0) < 0 ? this.sharedLaserRedMat : this.sharedLaserGreenMat
+      );
+      sniperLaser.position.set(mx, my, mz);
+      grp.add(sniperLaser);
+
+      laserDot = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: s.id === 's9' || (s.z || 0) < 0 ? this.glowRed : this.glowGreen,
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      laserDot.scale.set(0.65, 0.65, 1);
+      laserDot.visible = false;
+      this.scene.add(laserDot);
+    }
+
+    this.scene.add(grp);
+    return { grp, visual, flash, crate, selRing, flashSprite, sniperLaser, laserDot, muzzle: visual.muzzleOffset,
+      dispose() {
+        visual.dispose();
+        flash.material.dispose();
+        flashSprite.material.dispose();
+        selRing.material.dispose();
+        laserDot?.material.dispose();
+      }
+    };
+  }
+
+  createCivilianMesh(c) {
+    const grp = new THREE.Group();
+    let visual = this.modelsLoaded && this.models.createCivilianVisual();
+    if (visual) {
+      grp.add(visual.root);
+    } else {
+      const root = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.9, 0.4), new THREE.MeshStandardMaterial({ color: 0x4ca6d6, roughness: 0.7 }));
+      body.position.y = 0.85;
+      root.add(body);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 8), new THREE.MeshStandardMaterial({ color: 0xd9b396 }));
+      head.position.y = 1.48;
+      root.add(head);
+      grp.add(root);
+      visual = { root, updateAnim() {}, dispose() {} };
+    }
+    const ring = new THREE.Mesh(this.sharedCivRingGeo, this.sharedCivRingMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.08;
+    grp.add(ring);
+    grp.position.set(c.x, 0, c.z);
+    this.scene.add(grp);
+    return { grp, visual };
+  }
+
+
+  // ==================== MAIN SYNC & RENDER LOOP ====================
+
+  syncAndRender(dt, alpha=1) {
+    this.motion.alpha = alpha;
+    const w = this.world;
+    this.updateCameraTransform(dt > 0 ? w.cameraShake : 0);
+
+    // 1. Dynamic Twilight -> Night -> Dawn lighting (bright, crisp & legible)
+    const hr = w.clockHour;
+    const nightness = hr >= 20 && hr <= 23.9
+      ? Math.min(1, (hr - 19.5) / 2.2)
+      : (hr < 4.4 ? 1.0 : Math.max(0.22, 1 - (hr - 4.4) * 0.9));
+    const powerFactor = w.power.online ? 1.0 : 0.22;
+
+    this.hemi.intensity = 0.85 + (1 - nightness) * 0.55;
+    this.moonLight.intensity = 1.02 + (1 - nightness) * 0.62;
+    this.scene.background.setRGB(
+      0.068 + (1 - nightness) * 0.11,
+      0.102 + (1 - nightness) * 0.10,
+      0.158 + (1 - nightness) * 0.08
+    );
+    this.scene.fog.color.copy(this.scene.background);
+
+    // Sodium streetlamps
+    for (let i = 0; i < this.lampLights.length; i++) {
+      const flicker = w.power.online ? 1 : (Math.sin(w.time * 18 + i) > 0.7 ? 0.28 : 0.0);
+      if (this.lampLights[i]) {
+        this.lampLights[i].intensity = 18.5 * powerFactor + flicker * 3.5;
+      }
+      this.lampBulbs[i].material.color.setHex(w.power.online ? 0xffc872 : 0x2c1d13);
+      if (this.lampPools[i]) this.lampPools[i].material.opacity = w.power.online ? 0.24 : flicker * 0.08;
+    }
+
+    // Traffic lights cycling (R/A/G; flashing amber on blackout; hide halo when viewed from behind!)
+    const cycle = w.time % 14;
+    const camPosTL = this.camera.position;
+    for (const tl of this.trafficLightEntries) {
+      const fwdX = Math.sin(tl.rot || 0);
+      const fwdZ = Math.cos(tl.rot || 0);
+      const toCamX = camPosTL.x - tl.grp.position.x;
+      const toCamZ = camPosTL.z - tl.grp.position.z;
+      const facingFront = (fwdX * toCamX + fwdZ * toCamZ) > -0.2;
+      if (!w.power.online) {
+        const blink = Math.sin(w.time * 4.5) > 0;
+        tl.redMat.color.setHex(0x220808);
+        tl.amberMat.color.setHex(blink ? 0xffb336 : 0x261a08);
+        tl.greenMat.color.setHex(0x081e10);
+        if (tl.halo) {
+          tl.halo.visible = blink && facingFront;
+          tl.halo.material.map = this.glowAmber;
+          tl.halo.position.y = tl.bulbs[1].position.y;
+        }
+      } else {
+        const localT = (cycle + tl.phase * 7) % 14;
+        const isGreen = localT < 5.2;
+        const isAmber = localT >= 5.2 && localT < 7.0;
+        const isRed = localT >= 7.0;
+        tl.redMat.color.setHex(isRed ? 0xff3b2f : 0x2a0a0a);
+        tl.amberMat.color.setHex(isAmber ? 0xffbe3a : 0x2a1c08);
+        tl.greenMat.color.setHex(isGreen ? 0x36f082 : 0x0a2614);
+        if (tl.halo) {
+          tl.halo.visible = facingFront;
+          tl.halo.material.map = isRed ? this.glowRed : (isAmber ? this.glowAmber : this.glowGreen);
+          tl.halo.position.y = isRed ? tl.bulbs[0].position.y : (isAmber ? tl.bulbs[1].position.y : tl.bulbs[2].position.y);
+        }
+      }
+    }
+
+    // Neon signs & aviation beacons
+    for (let i = 0; i < this.neonLights.length; i++) {
+      const nl = this.neonLights[i];
+      const flick = w.power.online ? 1 : (Math.sin(w.time * 24 + i * 1.9) > 0.65 ? 0.35 : 0.08);
+      if (nl.washMat) nl.washMat.opacity = nl.baseOpacity * flick;
+      nl.mat.color.setRGB(flick * 0.95 + 0.05, flick * 0.95 + 0.05, flick * 0.95 + 0.05);
+    }
+    const avPulse = Math.sin(w.time * 3.1) > 0.35;
+    for (const ab of this.aviationBeacons) ab.visible = avPulse;
+    const platPulse = Math.sin(w.time * 4.2) * 0.5 + 0.5;
+    for (const pb of this.platformBeacons) {
+      pb.material.color.setRGB(0.2 + platPulse * 0.3, 0.75 + platPulse * 0.25, 0.45 + platPulse * 0.2);
+    }
+
+    // Blackout emergency light & generator coils
+    this.emergencyLight.intensity = w.power.online ? 0 : (Math.sin(w.time * 5.2) * 0.5 + 0.5) * 18;
+    this.genCoilMat.color.setHex(w.power.online ? 0x45e8ff : 0xff4236);
+    this.genLight.color.setHex(w.power.online ? 0x45e8ff : 0xff4236);
+    this.genLight.intensity = w.power.online ? 8.5 : (Math.sin(w.time * 8) * 0.5 + 0.5) * 10;
+
+    // Emergency vehicle rotators (police, ambulance, firetruck)
+    for (const eb of this.emergencyBars) {
+      const spd = eb.type === 'police' ? 11.5 : 8.5;
+      const aOn = Math.sin(w.time * spd + eb.phase) > 0;
+      eb.barA.material.color.setHex(aOn ? eb.colA : 0x260c0b);
+      eb.barB.material.color.setHex(!aOn ? eb.colB : 0x0c1926);
+      if (eb.pLight) eb.pLight.color.setHex(aOn ? eb.colA : eb.colB);
+      if (eb.pPool) eb.pPool.material.map = aOn ? this.glowRed : (eb.type === 'police' ? this.glowBlue : (eb.type === 'ambulance' ? this.glowCyan : this.glowAmber));
+    }
+
+    // Burning SUV light
+    this.burnLight.intensity = 10.0 + Math.sin(w.time * 16) * 2.8 + Math.sin(w.time * 24.2);
+
+    // Muzzle flash PointLights (supports elevated sniper muzzle y!)
+    for (let i = 0; i < this.flashPool.length; i++) {
+      const mf = w.muzzleFlashes[i];
+      const pl = this.flashPool[i];
+      if (mf) {
+        pl.position.set(mf.x, mf.y !== undefined ? mf.y : 1.5, mf.z);
+        pl.intensity = mf.power * 7.5;
+      } else {
+        pl.intensity = 0;
+      }
+    }
+    if (this.fpvRecoil > 0) this.fpvRecoil = Math.max(0, this.fpvRecoil - dt * 5.2);
+
+    // 2. Sync Soldiers (including elevated snipers at y=4.5 & FPV hiding!)
+    const activeS = new Set();
+    for (const s of w.soldiers) {
+      activeS.add(s.id);
+      let m = this.soldierMeshes.get(s.id);
+      if (!m) {
+        m = this.createSoldierMesh(s);
+        this.soldierMeshes.set(s.id, m);
+      }
+      const isFpvSelf = this.cameraMode === 'fpv' && s.id === this.fpvSoldierId;
+      m.grp.visible = s.alive && !isFpvSelf;
+      if (isFpvSelf) this.hiddenFpvSoldierId = s.id;
+      if (!s.alive) {
+        if (m.laserDot) m.laserDot.visible = false;
+        continue;
+      }
+
+      const sy = s.y || 0;
+      const pose = this.motion.sample(s);
+      m.grp.position.set(pose.x, sy, pose.z);
+      m.grp.rotation.y = -pose.angle;
+      m.selRing.visible = s.selected && !isFpvSelf;
+      m.crate.visible = Boolean(s.carryingCrate);
+      m.flash.visible = !s.downed && !s.isElevated && sy < 0.5;
+      m.flash.material.opacity = w.power.online ? 0.2 : 0.42;
+      m.flashSprite.visible = (s.muzzleTimer || 0) > 0;
+      if (m.flashSprite.visible) m.flashSprite.material.rotation = s.ammo * 2.14;
+
+      if (m.visual) {
+        const moving = Math.hypot(s.vx || 0, s.vz || 0) > 0.2;
+        m.visual.updateAnim?.(moving, Math.hypot(s.vx || 0, s.vz || 0), s.downed, dt, pose.walkPhase);
+        m.visual.setHitFlash?.(s.hitFlash || 0, s.panic);
+        m.visual.setWeaponRecoil?.(s.recoil || 0);
+      }
+
+      // Sniper designation laser (long crisp beam locking onto zombies along aim cone!)
+      if (m.sniperLaser) {
+        const showLaser = s.alive && !s.downed && !isFpvSelf;
+        m.sniperLaser.visible = showLaser;
+        if (showLaser) {
+          let tx = s.aimTargetX;
+          let ty = s.aimTargetY !== undefined ? s.aimTargetY : 1.05;
+          let tz = s.aimTargetZ;
+          if (tx === undefined || tz === undefined) {
+            const ax = Math.cos(s.angle);
+            const az = Math.sin(s.angle);
+            let bestDist = 38;
+            for (const zmb of w.zombies) {
+              if (!zmb.alive) continue;
+              const dx = zmb.x - s.x;
+              const dz = zmb.z - s.z;
+              const proj = dx * ax + dz * az;
+              if (proj < 2 || proj > bestDist) continue;
+              const perp = Math.abs(dx * -az + dz * ax);
+              if (perp < 1.15) {
+                bestDist = proj;
+                tx = zmb.x;
+                tz = zmb.z;
+                ty = zmb.lowProfile ? 0.45 : 1.15;
+              }
+            }
+          }
+          let laserLen = 36;
+          let slope = -Math.atan2(sy + m.muzzle.y - 1.0, 22);
+          if (tx !== undefined && tz !== undefined) {
+            const dx = tx - s.x;
+            const dz = tz - s.z;
+            const hd = Math.hypot(dx, dz);
+            const dy = ty - (sy + m.muzzle.y);
+            laserLen = Math.max(4, Math.hypot(hd, dy));
+            slope = Math.atan2(dy, hd);
+            if (m.laserDot) {
+              m.laserDot.visible = true;
+              m.laserDot.position.set(tx, Math.max(0.2, ty), tz);
+            }
+          } else if (m.laserDot) {
+            m.laserDot.visible = false;
+          }
+          m.sniperLaser.scale.set(laserLen, 1, 1);
+          m.sniperLaser.rotation.z = slope;
+        } else if (m.laserDot) {
+          m.laserDot.visible = false;
+        }
+      }
+    }
+    for (const [id, m] of this.soldierMeshes) {
+      if (!activeS.has(id)) {
+        this.scene.remove(m.grp);
+        if (m.laserDot) this.scene.remove(m.laserDot);
+        m.dispose();
+        this.soldierMeshes.delete(id);
+      }
+    }
+
+    this.horde.update(w.zombies, this.camera, this.motion);
+
+    // Staggered sandbags and coiled razor wire.
+    const activeB = new Set();
+    for (const b of w.barricades) {
+      activeB.add(b.id);
+      let mesh = this.barricadeMeshes.get(b.id);
+      if (!mesh) {
+        mesh = buildBarricade(b);
+        this.scene.add(mesh.grp);
+        this.barricadeMeshes.set(b.id, mesh);
+      }
+      const hScale = 0.35 + 0.65 * b.built;
+      mesh.bags.scale.y = hScale;
+      mesh.bags.position.y = 0.46 * hScale;
+      mesh.wire.position.y = .92 * hScale;
+      mesh.wire.visible = b.built >= 0.7;
+      mesh.bags.material.color.setHex(b.hp < 50 ? 0x9c6044 : 0xffffff);
+    }
+    for (const [id, m] of this.barricadeMeshes) {
+      if (!activeB.has(id)) {
+        this.scene.remove(m.grp);
+        m.dispose();
+        this.barricadeMeshes.delete(id);
+      }
+    }
+
+    // 5. Turrets
+    const activeT = new Set();
+    for (const t of w.turrets) {
+      activeT.add(t.id);
+      let m = this.turretMeshes.get(t.id);
+      if (!m) {
+        m = buildTurret(this);
+        m.grp.traverse(o=>{o.castShadow=false;});
+        this.turretMeshes.set(t.id, m);
+      }
+      updateTurret(this,m,t,dt);
+    }
+    for (const [id, m] of this.turretMeshes) {
+      if (!activeT.has(id)) {
+        this.scene.remove(m.grp);
+        m.flashSprite.material.dispose();
+        this.turretMeshes.delete(id);
+      }
+    }
+
+    // 6. Flares
+    const activeF = new Set();
+    this.flareLight.intensity = 0;
+    for (const f of w.flares) {
+      activeF.add(f.id);
+      let m = this.flareMeshes.get(f.id);
+      if (!m) {
+        const grp = new THREE.Group();
+        const stick = new THREE.Mesh(this.sharedFlareStickGeo, this.sharedFlareStickMat);
+        stick.position.y = 0.14;
+        grp.add(stick);
+        const fPool = new THREE.Mesh(
+          this.sharedFlarePoolGeo,
+          new THREE.MeshBasicMaterial({ map: this.glowRed, transparent: true, opacity: 0.42, depthWrite: false, blending: THREE.AdditiveBlending })
+        );
+        fPool.rotation.x = -Math.PI / 2;
+        fPool.position.y = 0.08;
+        grp.add(fPool);
+        const spr = new THREE.Sprite(
+          new THREE.SpriteMaterial({ map: this.glowRed, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })
+        );
+        spr.position.y = 0.52;
+        spr.scale.set(2.5, 2.5, 1);
+        grp.add(spr);
+        grp.position.set(f.x, 0, f.z);
+        this.scene.add(grp);
+        m = { grp, fPool, spr };
+        this.flareMeshes.set(f.id, m);
+      }
+      const pulse = 18 + Math.sin(w.time * 18) * 5;
+      this.flareLight.position.set(f.x,1.6,f.z);
+      this.flareLight.intensity = pulse * Math.min(1, f.life / 4);
+      m.fPool.material.opacity = this.flareLight.intensity / 45;
+      if (Math.random() < dt * 15) {
+        this.spawnParticle(f.x, 0.42, f.z, this.glowRed, 0.95, 1.4, 0.72, { opacity: 0.85 });
+      }
+    }
+    for (const [id, m] of this.flareMeshes) {
+      if (!activeF.has(id)) {
+        this.scene.remove(m.grp);
+        m.fPool.material.dispose();
+        m.spr.material.dispose();
+        this.flareMeshes.delete(id);
+      }
+    }
+
+    // 7. Barrels & ground ammo crates
+    for (const br of w.barrels) {
+      const m = this.barrelMeshes.get(br.id);
+      if (m) m.visible = br.alive;
+    }
+
+    const activeCr = new Set();
+    for (const c of w.cratesOnGround) {
+      activeCr.add(c.id);
+      let m = this.crateMeshes.get(c.id);
+      if (!m) {
+        m = makeCrate();
+        m.position.set(c.x, 0.28, c.z);
+        this.scene.add(m);
+        this.crateMeshes.set(c.id, m);
+      }
+    }
+    for (const [id, m] of this.crateMeshes) {
+      if (!activeCr.has(id)) {
+        this.scene.remove(m);
+        this.crateMeshes.delete(id);
+      }
+    }
+
+    // 8. Metro grates
+    for (const g of w.grates) {
+      const m = this.grateMeshes.get(g.id);
+      if (!m) continue;
+      m.bars.position.x = g.open ? 1.45 : 0;
+      m.glow.material.map = g.open ? this.glowRed : this.glowGreen;
+      m.glow.material.opacity = g.open ? 0.36 + Math.sin(w.time * 7) * 0.14 : 0.16;
+    }
+
+    // 9. Civilians
+    const activeCiv = new Set();
+    for (const c of w.civilians) {
+      if (!c.alive || c.saved) continue;
+      activeCiv.add(c.id);
+      let m = this.civMeshes.get(c.id);
+      if (!m) {
+        m = this.createCivilianMesh(c);
+        this.civMeshes.set(c.id, m);
+      }
+      const pose = this.motion.sample(c);
+      m.grp.position.set(pose.x, 0, pose.z);
+      m.visual?.updateAnim?.(true, 2.2, dt, pose.walkPhase);
+    }
+    for (const [id, m] of this.civMeshes) {
+      if (!activeCiv.has(id)) {
+        this.scene.remove(m.grp);
+        m.visual?.dispose?.();
+        this.civMeshes.delete(id);
+      }
+    }
+
+    // 10. Supply truck & helicopter ÁGUILA-1 (+ downwash ring!)
+    this.truckMesh.visible = Boolean(w.truck && w.truck.active);
+    this.truckLight.intensity = this.truckMesh.visible ? 9.5 : 0;
+    if (this.truckMesh.visible) {
+      this.truckMesh.position.set(w.truck.x, 0, w.truck.z);
+      this.truckLight.position.set(w.truck.x,1.6,w.truck.z-5.2);
+    }
+    updateHelicopter(this,w,dt);
+    this.syncDecals(w.craters, this.craters, 0.045, 3.2);
+    this.syncDecals(w.bloodDecals, this.blood, 0.032, 1.45);
+
+    // 13. Proyectiles balísticos 3D, estelas cortas, casquillos y vapor de francotirador
+    this.updateBallisticVfx(w, dt);
+
+    // 14. Multi-phase Explosions (pooled meshes + dynamic lights + heavy smoke burst!)
+    const exList = w.explosions || [];
+    for (let i = 0; i < this.explosionFlashPool.length; i++) {
+      const pl = this.explosionFlashPool[i];
+      const ex = exList[i];
+      if (ex && ex.age < ex.maxAge * 0.55) {
+        const f = 1 - ex.age / (ex.maxAge * 0.55);
+        pl.position.set(ex.x, 3.0, ex.z);
+        pl.intensity = f * f * 18;
+      } else {
+        pl.intensity = 0;
+      }
+    }
+    for (let i = 0; i < MAX_EXPLOSION_POOL; i++) {
+      const slot = this.explosionPool[i];
+      const ex = exList[i];
+      if (!ex) {
+        slot.grp.visible = false;
+        continue;
+      }
+      slot.grp.visible = true;
+      const p = THREE.MathUtils.clamp(ex.age / (ex.maxAge || 0.7), 0, 1);
+      const rad = ex.radius || 6.5;
+
+      slot.grp.position.set(ex.x, 0, ex.z);
+      const rr = 0.8 + (1 - (1-p)**3) * rad;
+      slot.ring.scale.set(rr, rr, 1);
+      slot.ring.material.opacity = (1 - p)**3 * 0.48;
+
+      slot.core.position.set(0, 1.3 + p * 1.1, 0);
+      const cs = Math.max(0.2, rad * (0.42 - p * 0.22));
+      slot.core.scale.set(cs, cs, 1);
+      slot.core.material.opacity = Math.max(0, 0.55 - p * 1.9);
+
+
+      if (!this.explosionSeenSet.has(ex.id)) {
+        if(this.explosionSeenSet.size>=128) this.explosionSeenSet.clear();
+        this.explosionSeenSet.add(ex.id);
+        this.burst.explode(ex);
+      }
+    }
+
+    // 15. Physical Flying Debris (world.debris via InstancedMesh!)
+    const debList = w.debris || [];
+    const debCount = Math.min(MAX_DEBRIS_INSTANCES, debList.length);
+    for (let i = 0; i < debCount; i++) {
+      const db = debList[i];
+      this._dummyObj.position.set(db.x, Math.max(0.06, db.y || 0.4), db.z);
+      const rot = (db.life || 1) * 7 + i;
+      this._dummyObj.rotation.set(rot, rot * 0.7, rot * 0.5);
+      const sc = db.size || (0.65 + (i % 4) * 0.28);
+      this._dummyObj.scale.setScalar(sc);
+      this._dummyObj.updateMatrix();
+      this.debrisMesh.setMatrixAt(i, this._dummyObj.matrix);
+    }
+    this.debrisMesh.count = debCount;
+    this.debrisMesh.instanceMatrix.needsUpdate = true;
+
+    // 16. Acid Projectiles (world.acidProjectiles)
+    const acidList = w.acidProjectiles || [];
+    for (let i = 0; i < MAX_ACID_POOL; i++) {
+      const mesh = this.acidPool[i];
+      const ap = acidList[i];
+      if (!ap) {
+        mesh.visible = false;
+        continue;
+      }
+      mesh.visible = true;
+      mesh.position.set(ap.x, ap.y !== undefined ? ap.y : 1.15, ap.z);
+      if (Math.random() < dt*18) {
+        this.spawnParticle(ap.x, mesh.position.y, ap.z, this.acidTex, 0.43, -0.25, 0.28, { opacity: 0.91, grow: 0.2 });
+      }
+    }
+
+    // 17. Screamer Acoustic Shock Rings (world.screams — thin, translucent, capped at 3 visible!)
+    const scList = w.screams || [];
+    for (let i = 0; i < MAX_SCREAM_POOL; i++) {
+      const ring = this.screamPool[i];
+      const sc = i < 3 ? scList[scList.length - 1 - i] : null;
+      if (!sc) {
+        ring.visible = false;
+        continue;
+      }
+      ring.visible = true;
+      const p = THREE.MathUtils.clamp((sc.age !== undefined ? sc.age / (sc.maxAge || 1.1) : 1 - (sc.life || 0) / (sc.maxLife || 1.1)), 0, 1);
+      const rad = 1.0 + p * (sc.radius || 11);
+      ring.position.set(sc.x, 0.28, sc.z);
+      ring.scale.set(rad, rad, 1);
+      ring.material.opacity = (1 - p) * 0.34;
+    }
+
+    // Emit in simulation time so higher refresh rates and tactical pause
+    // don't inflate particle counts. Each flame's footprint reflects its radius.
+    if (dt>0) {
+      const r=this.burst.random;
+      for(const f of w.fires) {
+        const permanent = !Number.isFinite(f.life);
+        const intensity = f.intensity*Math.min(1,f.life*.7);
+        // Keep particle capacity for impacts when several Hazmats set each other alight.
+        const rate = permanent?16:Math.min(16,87/w.fires.length);
+        for(let n=dt*rate+r();n>=1;n--) {
+          const a=r()*6.28, d=Math.sqrt(r())*f.radius*.74;
+          const x=f.x+Math.cos(a)*d,z=f.z+Math.sin(a)*d;
+          const height = (permanent?1.32+r()*1.38:.79+r()*1.39)*intensity;
+          this.spawnParticle(x,height*.397,z,this.fireTex,height,.76+r()*1.42,.42+r()*.37,
+            {width:.48+r()*.53,opacity:.76+r()*.23,grow:-.24-r()*.35});
+          if(r()<.27) this.spawnParticle(x,1.45,z,this.smokeTex,1.28*intensity,1.9,1.37,
+            {opacity:.55,grow:1.04});
+          if(r()<.55) this.spawnParticle(x,1.16,z,this.glowOrange,.21,3.8+r()*2,.82,
+            {opacity:1,vx:r()*1.5-.75,grow:-.51});
+        }
+      }
+      for(const sp of w.weldSparks) {
+        if (r()<dt*24) this.spawnParticle(sp.x,.85,sp.z,r()<.74?this.glowSpark:this.glowOrange,
+          .63,2.8+r()*1.4,.31,{opacity:1,gravity:8,vx:r()*2-1,grow:-.36});
+      }
+    }
+    this.burst.update(dt,w.wind);
+
+    // 19. Subtle angled rain + helicopter downwash
+    if (dt>0 || !this.rainInitialized) {
+      this.updateRain(dt);
+      this.rainInitialized = true;
+    }
+
+    // 20. Tactical overlay (TAB)
+    this.tacPlane.visible = w.tacView && this.cameraMode !== 'fpv';
+    if (this.tacPlane.visible) this.renderTacOverlay();
+
+    this.ink.render(this.scene,this.camera);
+  }
+
+  buildDecals(capacity, material) {
+    const batch = new THREE.InstancedMesh(this.sharedDecalPlaneGeo, material, capacity);
+    batch.count = 0;
+    batch.frustumCulled = false;
+    batch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(batch);
+    return batch;
+  }
+
+  syncDecals(list, batch, y, defaultScale) {
+    // Static circular lists only change when a fresh mark is appended.
+    const count = Math.min(batch.instanceMatrix.count, list.length);
+    if (count === batch.count && batch.lastMark === list[count-1]) return;
+    batch.count = count;
+    batch.lastMark = list[count-1];
+    const pose = this.decalTransform;
+    for (let i=0; i<count; i++) {
+      const item = list[i];
+      const size = item.radius ? item.radius*1.45 : (item.scale || defaultScale);
+      pose.rotation.set(-Math.PI/2, 0, item.rot ?? i*2.39);
+      pose.scale.set(size, size, 1);
+      pose.position.set(item.x, y + (i%5)*.001, item.z);
+      pose.updateMatrix();
+      batch.setMatrixAt(i,pose.matrix);
+    }
+    batch.instanceMatrix.needsUpdate = true;
+  }
+
+  updateRain(dt) {
+    const pos = this.rainLines.geometry.attributes.position.array;
+    const wx = this.world.wind.x * this.world.wind.speed * 0.72;
+    const wz = this.world.wind.z * this.world.wind.speed * 0.72;
+    const h = this.world.heli;
+    for (let i = 0; i < this.rainSeeds.length; i++) {
+      const r = this.rainSeeds[i];
+      let dx = wx;
+      let dz = wz;
+      if (h && h.active) {
+        const hx = r.x - h.x;
+        const hz = r.z - h.z;
+        const hd = Math.hypot(hx, hz);
+        if (hd < 17 && hd > 0.2) {
+          const force = (1 - hd / 17) * 15 * (h.downwash || 0.7);
+          dx += (hx / hd) * force;
+          dz += (hz / hd) * force;
+        }
+      }
+      r.x += dx * dt;
+      r.y -= r.spd * dt;
+      r.z += dz * dt;
+      if (r.y < 0) {
+        r.y = 24 + Math.random() * 4;
+        r.x = (Math.random() - 0.5) * 84;
+        r.z = (Math.random() - 0.5) * 84;
+      }
+      const o = i * 6;
+      pos[o] = r.x;
+      pos[o + 1] = r.y;
+      pos[o + 2] = r.z;
+      pos[o + 3] = r.x - dx * 0.032;
+      pos[o + 4] = r.y + 0.58; // Fine subtle streaks
+      pos[o + 5] = r.z - dz * 0.032;
+    }
+    this.rainLines.geometry.attributes.position.needsUpdate = true;
+  }
+
+  renderTacOverlay() {
+    const ctx = this.tacCanvas.getContext('2d');
+    const w = this.tacCanvas.width;
+    const h = this.tacCanvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const cellW = w / NOISE_RES;
+    const g = this.world.noiseGrid;
+    for (let gz = 0; gz < NOISE_RES; gz++) {
+      for (let gx = 0; gx < NOISE_RES; gx++) {
+        const v = g[gz * NOISE_RES + gx];
+        if (v < 0.08) continue;
+        ctx.fillStyle = `rgba(245, ${Math.round(190 - v * 140)}, 50, ${Math.min(0.62, v * 0.65)})`;
+        ctx.fillRect(gx * cellW, gz * cellW, cellW, cellW);
+      }
+    }
+
+    const toPx = (val) => ((val + WORLD_HALF) / WORLD_SIZE) * w;
+
+    // Supply truck path
+    ctx.strokeStyle = 'rgba(89, 200, 232, 0.85)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(toPx(KEY_LOCATIONS.truckSpawn.x), toPx(40));
+    ctx.lineTo(toPx(KEY_LOCATIONS.truckStop.x), toPx(KEY_LOCATIONS.truckStop.z));
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Turret cones
+    for (const t of this.world.turrets) {
+      ctx.fillStyle = t.ammo > 0 ? 'rgba(88, 227, 140, 0.2)' : 'rgba(235, 77, 61, 0.22)';
+      ctx.beginPath();
+      ctx.moveTo(toPx(t.x), toPx(t.z));
+      const rPx = (t.range / WORLD_SIZE) * w;
+      ctx.arc(toPx(t.x), toPx(t.z), rPx, t.baseAngle - t.arc, t.baseAngle + t.arc);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Sniper platform coverage rings
+    for (const p of SNIPER_PLATFORMS) {
+      ctx.strokeStyle = 'rgba(75, 255, 156, 0.45)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(toPx(p.x), toPx(p.z), (38 / WORLD_SIZE) * w, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // Generator ring
+    ctx.strokeStyle = this.world.power.online ? 'rgba(69, 232, 255, 0.8)' : 'rgba(235, 77, 61, 0.9)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(toPx(KEY_LOCATIONS.generator.x), toPx(KEY_LOCATIONS.generator.z), 46, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Upload updated NoiseGrid + turret cones to GPU!
+    this.tacTex.needsUpdate = true;
+  }
+
+  projectToScreen(x, y, z) {
+    const v = this.screenPoint.set(x,y,z).project(this.camera);
+    if (v.z > 1 || v.z < -1) return null;
+    const { x:w, y:h } = this.renderer.getSize(this.screenSize);
+    return {
+      x: (v.x * 0.5 + 0.5) * w,
+      y: (-v.y * 0.5 + 0.5) * h,
+    };
+  }
+
+  raycastGround(clientX, clientY) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
+    );
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(ndc, this.camera);
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const hit = new THREE.Vector3();
+    if (!ray.ray.intersectPlane(plane, hit)) return null;
+    // Clamp extreme horizon intersections when camera is nearly horizontal (free ground level)
+    if (Math.abs(hit.x) > 80 || Math.abs(hit.z) > 80) return null;
+    return hit;
+  }
+
+  resetDynamic(nextWorld = null) {
+    if (nextWorld) this.world = nextWorld;
+    this.renderer.shadowMap.needsUpdate = true;
+    this._restoreHiddenFpvSoldier();
+    this.fpvRecoil = 0;
+
+    this.motion = new Motion();
+    this.craters.count = this.blood.count = 0;
+    this.craters.lastMark = this.blood.lastMark = undefined;
+
+    // Clear dynamic entity maps cleanly
+    for (const [, m] of this.soldierMeshes) {
+      this.scene.remove(m.grp);
+      if (m.laserDot) this.scene.remove(m.laserDot);
+      m.dispose();
+    }
+    this.soldierMeshes.clear();
+
+    this.horde.update([],this.camera);
+
+    for (const [, m] of this.barricadeMeshes) {
+      this.scene.remove(m.grp);
+      m.dispose();
+    }
+    this.barricadeMeshes.clear();
+
+    for (const [, m] of this.turretMeshes) {
+      this.scene.remove(m.grp);
+      m.flashSprite.material.dispose();
+    }
+    this.turretMeshes.clear();
+
+    for (const [, m] of this.flareMeshes) {
+      this.scene.remove(m.grp);
+      m.fPool.material.dispose();
+      m.spr.material.dispose();
+    }
+    this.flareMeshes.clear();
+
+    for (const [, m] of this.crateMeshes) this.scene.remove(m);
+    this.crateMeshes.clear();
+
+    for (const [, m] of this.civMeshes) {
+      this.scene.remove(m.grp);
+      m.visual?.dispose?.();
+    }
+    this.civMeshes.clear();
+
+    // Reset pooled VFX
+    this.explosionSeenSet.clear();
+    for (const slot of this.explosionPool) slot.grp.visible = false;
+    for (const pl of this.explosionFlashPool) pl.intensity = 0;
+    for (const pl of this.flashPool) pl.intensity = 0;
+    for (const ap of this.acidPool) ap.visible = false;
+    for (const sc of this.screamPool) sc.visible = false;
+    this.debrisMesh.count = 0;
+    this.debrisMesh.instanceMatrix.needsUpdate = true;
+    this.activeBullets.length = 0;
+    this.seenTracerIds.clear();
+    this.activeCasings.length = 0;
+    this.activeVapors.length = 0;
+    this.activeContrails.length = 0;
+    this.bulletMesh.count = 0;
+    this.bulletMesh.instanceMatrix.needsUpdate = true;
+    this.bulletWakeMesh.count = 0;
+    this.bulletWakeMesh.instanceMatrix.needsUpdate = true;
+    this.casingMesh.count = 0;
+    this.casingMesh.instanceMatrix.needsUpdate = true;
+    for (const ring of this.vaporPool) ring.visible = false;
+    this.contrailLines.geometry.setDrawRange(0, 0);
+
+    this.burst.reset();
+
+    if (this.cameraMode === 'fpv') {
+      this.setCameraMode('tactical');
+    }
+  }
+
+  dispose() {
+    window.removeEventListener('resize', this._onResizeBound);
+    this.burst.dispose();
+    this.ink.dispose();
+    this.horde.dispose();
+    this.blood.dispose();
+    this.craters.dispose();
+    this.envTex?.dispose();
+    this.renderer?.dispose();
+  }
+}

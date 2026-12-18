@@ -1,0 +1,14 @@
+# Dependencias compartidas
+node_modules/
+
+# Capturas temporales de verificación
+**/verify/
+**/verify_v2/
+
+# Caché y archivos del sistema
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+*.log
+*.tmp

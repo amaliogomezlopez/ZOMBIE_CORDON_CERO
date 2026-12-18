@@ -1,0 +1,188 @@
+import * as THREE from '../../vendor/three.module.js';
+import { MAX_ZOMBIES } from '../config.js';
+import { infectedGeometry, strains } from './infectedModels.js';
+import { createCanvasTexture } from './textures.js';
+import { seeded } from './meshKit.js';
+
+const frames = 32, stride = frames+1, bones = 11;
+const types = Object.keys(strains);
+const TAU=Math.PI*2;
+
+// Bake each joint's local-to-model transform once. One row per pose, three RGBA
+// texels per bone. The extra row makes interpolation across the loop seamless.
+function poseAtlas() {
+  const values = new Float32Array(types.length*stride*bones*12);
+  const transforms=Array.from({length:bones},()=>new THREE.Matrix4());
+  const euler=new THREE.Euler();
+  for (const [index,type] of types.entries()) {
+    const {width,lean,reach,gait}=strains[type];
+    const crawl=type==='crawler', sprint=type==='runner', howl=type==='screamer';
+    for(let i=0;i<=frames;i++) {
+      const phase=i/frames*TAU, sw=Math.sin(phase), c=Math.cos(phase);
+      function joint(id,parent,x,y,z,rx,ry,rz) {
+        const mat=transforms[id];
+        mat.makeRotationFromEuler(euler.set(rx,ry,rz,'YXZ')).setPosition(x,y,z);
+        if(parent!==null) mat.premultiply(transforms[parent]);
+        const pos=((index*stride+i)*bones+id)*12;
+        for(let r=0;r<3;r++) for(let col=0;col<4;col++) values[pos+r*4+col]=mat.elements[col*4+r];
+      }
+      const lift=crawl?.201+.036*c*c:.853+(.046+(sprint?.045:0))*c*c;
+      joint(0,null,crawl?-.25:0,lift,.038*c,.026*c,.065*sw,0);
+      joint(1,0,0,0,0,.061*c,-.19*sw,-lean+.044*Math.sin(2*phase));
+      joint(2,1,.081,.728,0,.12+.065*sw,.095*c,lean-(howl?-.18:.103)+.072*Math.cos(phase*2));
+      for(const s of [-1,1]) {
+        const side=s===1?0:1, step=sw*s, swing=Math.max(0,c*s);
+        const hip=crawl?-1.42+.1*step:.125+step*gait+swing*.18;
+        joint(3+side*2,0,0,.003,.097*s*width,-s*(crawl?.26:.058),.045*s,hip);
+        joint(4+side*2,3+side*2,0,-.415,0,0,0,crawl?-.17+.16*swing:-.2-swing*(sprint?1.09:.67));
+        const forward=crawl?.94+step*.42:reach-step*(sprint?.96:.31)+.145*s;
+        joint(7+side*2,1,0,.499,.213*width*s,-s*(crawl?.53:howl?.49:.195),-.083*s,forward+lean);
+        joint(8+side*2,7+side*2,0,-.311,0,.071*s,.104*s,crawl?.59-.13*step:(sprint?1.06:.45)+.18*step);
+      }
+    }
+  }
+  const tex=new THREE.DataTexture(values,bones*3,types.length*stride,THREE.RGBAFormat,THREE.FloatType);
+  tex.needsUpdate=true;
+  return tex;
+}
+
+function infectedMaterial() {
+  const rand=seeded(2545);
+  const cloth=createCanvasTexture(256,256,(ctx,w,h)=>{
+    ctx.fillStyle='#fffcf8'; ctx.fillRect(0,0,w,h);
+    for(let i=0;i<1900;i++) {
+      const x=rand()*w,y=rand()*h;
+      ctx.fillStyle=i%4?'#20172033':'#44122171';
+      ctx.fillRect(x,y,1+rand()*2,1+rand()*4);
+    }
+    for(let j=0;j<20;j++){
+      const x=rand()*w,y=rand()*h;
+      ctx.fillStyle=j%3?'#67191c98':'#321a2355';
+      for(let i=0;i<17;i++) ctx.fillRect(x+(rand()-.5)*23,y+(rand()-.5)*17,rand()*4,rand()*10);
+    }
+  },{wrap:true,anisotropy:1});
+  const material = new THREE.MeshLambertMaterial({vertexColors:true,map:cloth});
+  const atlas=poseAtlas();
+  material.onBeforeCompile=shader=>{
+    shader.uniforms.poseAtlas={value:atlas};
+    shader.vertexShader=`
+      attribute vec3 part;
+      attribute vec4 anim;
+      uniform highp sampler2D poseAtlas;
+      varying vec3 vLit;
+      vec4 posed(int x) {
+        ivec2 coord=ivec2(int(part.x)*3+x,int(anim.x));
+        return mix(texelFetch(poseAtlas,coord,0),texelFetch(poseAtlas,coord+ivec2(0,1),0),fract(anim.x));
+      }
+    `+shader.vertexShader.replace('#include <beginnormal_vertex>',`
+      mat4 rig=transpose(mat4(posed(0),posed(1),posed(2),vec4(0.,0.,0.,1.)));
+      vec3 objectNormal=mat3(rig)*normal;
+      vLit=color*part.y+vec3(.24,.037,.014)*anim.y;
+      vColor.rgb*=mix(vec3(1.),mix(vec3(.64,.77,.91),vec3(1.09,.92,.72),anim.z),part.z);
+      vMapUv+=vec2(anim.z,anim.z*.482);
+    `).replace('#include <begin_vertex>',`
+      vec3 transformed=(rig*vec4(position,1.)).xyz;
+      float upper=smoothstep(.72,1.58,transformed.y);
+      transformed.x+=upper*(anim.w*.23-anim.y*.15);
+      if(part.x>=7.) transformed.x+=anim.w*.2;
+      transformed.y=max(.018,transformed.y);
+    `);
+    shader.fragmentShader='varying vec3 vLit;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
+      float rim=1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.);
+      float sunlight=dot(normal,normalize(vec3(-.44,.78,.28)));
+      float shade=.59+.29*smoothstep(-.13,-.08,sunlight)+.32*smoothstep(.61,.67,sunlight);
+      outgoingLight=mix(outgoingLight,diffuseColor.rgb*shade,.52);
+      outgoingLight+=vLit+diffuseColor.rgb*(.16+.43*smoothstep(.62,.66,rim));
+      #include <opaque_fragment>
+    `);
+  };
+  material.addEventListener('dispose',()=>{atlas.dispose();cloth.dispose();});
+  return material;
+}
+
+function instances(geometry,material) {
+  const mesh = new THREE.InstancedMesh(geometry,material,MAX_ZOMBIES);
+  mesh.count=0;
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  mesh.frustumCulled=false;
+  return mesh;
+}
+
+export class Horde {
+  constructor(scene) {
+    this.matrix=new THREE.Matrix4();
+    this.frustum=new THREE.Frustum();
+    this.shadowScale=new THREE.Vector3();
+    this.bounds=new THREE.Sphere(new THREE.Vector3(),1.7);
+    this.byType={};
+    this.material=infectedMaterial();
+    this.batches=[];
+    for (const [index,type] of types.entries()) {
+      this.byType[type]=[false,true].map(close=>{
+        const geo=infectedGeometry(type,close);
+        const anim=new THREE.InstancedBufferAttribute(new Float32Array(MAX_ZOMBIES*4),4).setUsage(THREE.DynamicDrawUsage);
+        geo.setAttribute('anim',anim);
+        const mesh=instances(geo,this.material);
+        scene.add(mesh);
+        this.batches.push(mesh);
+        return {mesh,anim,base:index*stride};
+      });
+    }
+    const contact=createCanvasTexture(64,64,ctx=>{
+      const g=ctx.createRadialGradient(32,32,1,32,32,32);
+      g.addColorStop(0,'#030612ef');g.addColorStop(.52,'#030612a8');g.addColorStop(1,'#03061200');
+      ctx.fillStyle=g;ctx.fillRect(0,0,64,64);
+    });
+    this.shadow=instances(new THREE.PlaneGeometry(1,1).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({map:contact,transparent:true,opacity:.83,depthWrite:false}));
+    scene.add(this.shadow);
+    this.batches.push(this.shadow);
+  }
+
+  update(list,camera,motion) {
+    const m=this.matrix;
+    camera.updateMatrixWorld();
+    this.frustum.setFromProjectionMatrix(m.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+    for (const mesh of this.batches) mesh.count=0;
+    const threshold=24*camera.projectionMatrix.elements[5]/2.45;
+    for(const z of list) {
+      if(!z.alive) continue;
+      const pose=motion ? motion.sample(z) : z;
+      const pos=this.bounds.center.set(pose.x,.94,pose.z);
+      if(!this.frustum.intersectsSphere(this.bounds)) continue;
+      const distSq=camera.position.distanceToSquared(pos);
+      const near=distSq<threshold*threshold;
+      const {mesh,anim,base} = (this.byType[z.type] || this.byType.walker)[near?1:0];
+      const id=parseInt(z.id.slice(2),10)||0;
+      const v=(id*.61803398875)%1;
+      const sc=z.scale*(.94+.115*v);
+      const index=mesh.count++;
+      const phase=(pose.walkPhase/TAU)%1;
+      anim.setXYZW(index,base+phase*frames,Math.min(1,z.hitFlash*8),v,Math.min(1,z.attackTimer*1.35));
+      m.makeRotationY(-pose.angle);
+      m.multiplyScalar(sc);
+      m.elements[15]=1;
+      m.setPosition(pose.x,0,pose.z);
+      mesh.setMatrixAt(index,m);
+      m.makeRotationY(-pose.angle);
+      m.scale(this.shadowScale.set((z.lowProfile?2.6:1.55)*sc,1,sc));
+      m.setPosition(pose.x+.08,.024,pose.z-.07);
+      this.shadow.setMatrixAt(this.shadow.count++,m);
+    }
+    for(const mesh of this.batches) {
+      mesh.visible=mesh.count>0;
+      if(!mesh.visible) continue;
+      mesh.instanceMatrix.needsUpdate=true;
+      const attr=mesh.geometry.attributes.anim;
+      if(attr) attr.needsUpdate=true;
+    }
+  }
+
+  dispose() {
+    this.material.dispose();
+    this.shadow.material.map.dispose();
+    this.shadow.material.dispose();
+    for(const mesh of this.batches) {
+      mesh.removeFromParent(); mesh.dispose(); mesh.geometry.dispose();
+    }
+  }
+}

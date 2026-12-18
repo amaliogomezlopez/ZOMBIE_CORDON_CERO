@@ -1,0 +1,14 @@
+{
+  "name": "cordon-cero",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node scripts/serve.mjs",
+    "verify": "node scripts/verify.mjs",
+    "verify:audio": "node scripts/verify-audio.mjs",
+    "verify:combat": "node scripts/combat.mjs",
+    "verify:ui": "node scripts/interface.mjs",
+    "portraits": "node scripts/portraits.mjs",
+    "reel": "node scripts/reel.mjs"
+  }
+}

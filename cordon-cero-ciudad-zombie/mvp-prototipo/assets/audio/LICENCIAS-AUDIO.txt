@@ -1,0 +1,67 @@
+Efectos de sonido de Cordón Cero
+
+Las fuentes externas enumeradas aquí se distribuyen bajo CC0 1.0 Universal.
+https://creativecommons.org/publicdomain/zero/1.0/
+
+- Free Firearm Sound Library (CC0 1.0): grabaciones reales de estudio de AR-15/M4, SKS, Walther PPQ,
+  AK-47 (tiro único y ráfaga), Carl Gustav M45 9 mm, Mosin Nagant, Tikka T3 .30-06, Benelli Nova 12ga
+  y Winchester Model 12 12ga.
+  Espejo: https://github.com/buddingmonkey/FreeFirearmsSFXLibrary
+
+- Colección free-sfx-library (CC0 1.0 / dominio público):
+  https://github.com/Robj1925/free-sfx-library
+  Packs usados:
+  - Warfork CC0 (explosiones de cohete y granada, impactos, rebotes y carne)
+  - Soundkit / Soundza CC0 (booms graves, impact whoosh, sub drop, fanfarria, chime)
+  - 100-CC0-SFX y 100-CC0-wood-metal-SFX (explosión, madera rota, golpes metálicos)
+  - 80-CC0-RPG-SFX (rugidos, muerte de criatura, fuego)
+  - RedEclipse Ambience CC0 (alarma de radio)
+
+Grabaciones incorporadas de Freesound (CC0)
+
+  qubodup
+    Helicopter Rotor Loop — https://freesound.org/people/qubodup/sounds/187681/
+    Truck Engine Idle Loops — https://freesound.org/people/qubodup/sounds/187564/
+    Short Machine Sound 6 (CC0 mix 2) — https://freesound.org/people/qubodup/sounds/871230/
+    Explosion 2 (Burning Car rec by Ñado) — https://freesound.org/people/qubodup/sounds/843248/
+
+  Breviceps
+    Zombie moan 2 — https://freesound.org/people/Breviceps/sounds/445994/
+    Blast + Flamethrower cooldown — https://freesound.org/people/Breviceps/sounds/447941/
+
+  colorsCrimsonTears
+    Monster roar — https://freesound.org/people/colorsCrimsonTears/sounds/537883/
+
+  SamsterBirdies
+    Flamethrower — https://freesound.org/people/SamsterBirdies/sounds/490166/
+
+  soundofsong
+    fire crackling loop — https://freesound.org/people/soundofsong/sounds/650574/
+
+  yaros_nov
+    Fire, Campfire, Bonfire — https://freesound.org/people/yaros_nov/sounds/434026/
+
+  claywh
+    explosion — https://freesound.org/people/claywh/sounds/811927/
+
+  Rudmer_Rotteveel
+    Sharp Explosion Weird_Natural_reverb — https://freesound.org/people/Rudmer_Rotteveel/sounds/336009/
+    Karabiner_Click_04 — https://freesound.org/people/Rudmer_Rotteveel/sounds/457454/
+    Karabiner_Click_01 — https://freesound.org/people/Rudmer_Rotteveel/sounds/457457/
+
+  deadrobotmusic
+    PNW rain perfect loop 114 — https://freesound.org/people/deadrobotmusic/sounds/549909/
+
+  freefire66
+    footsteps — https://freesound.org/people/freefire66/sounds/175954/
+
+Edición para el juego
+
+  Extractos mezclados, filtrados y ajustados de tono y dinámica. MP3 mono de 44,1 kHz.
+  Los cuatro ambientes loop_* usan fundido cruzado en memoria. Las armas combinan los
+  disparos de la biblioteca original con clics mecánicos, presión y ecos. Las granadas,
+  explosiones y el ataque aéreo mezclan los impactos iniciales con detritos y un golpe
+  grave. El chorro de fuego del napalm combina las dos grabaciones de lanzallamas.
+  Los gemidos, el bruto y la mordida parten de las dos voces acreditadas.
+  La sirena, los casquillos, los refuerzos graves y la respuesta acústica se han
+  sintetizado para el juego.

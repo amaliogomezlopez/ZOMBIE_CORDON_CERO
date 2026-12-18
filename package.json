@@ -1,0 +1,20 @@
+{
+  "name": "zombie-cordon-cero",
+  "version": "1.0.0",
+  "description": "Cordón Cero — Simulador táctico 3D de defensa urbana ante brote zombi.",
+  "private": true,
+  "scripts": {
+    "start": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/serve.mjs 8765",
+    "verify:combat": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/combat.mjs",
+    "verify:ui": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/interface.mjs",
+    "verify:audio": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/verify-audio.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "puppeteer-core": "^26.3.0",
+    "three": "^0.187.0"
+  }
+}
