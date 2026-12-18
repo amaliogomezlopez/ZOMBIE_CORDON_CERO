@@ -184,8 +184,15 @@ export class Burst {
     for(const m of this.batches) {
       m.visible=m.geometry.instanceCount>0;
       if(m.visible) {
-        m.geometry.attributes.centerSize.needsUpdate=true;
-        m.geometry.attributes.cel.needsUpdate=true;
+        const count=m.geometry.instanceCount*4;
+        const centerSize=m.geometry.attributes.centerSize;
+        const cel=m.geometry.attributes.cel;
+        centerSize.clearUpdateRanges();
+        centerSize.addUpdateRange(0,count);
+        centerSize.needsUpdate=true;
+        cel.clearUpdateRanges();
+        cel.addUpdateRange(0,count);
+        cel.needsUpdate=true;
       }
     }
   }

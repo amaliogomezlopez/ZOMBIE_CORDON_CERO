@@ -218,7 +218,13 @@ function architecture(view,k,lit) {
       pharmacy(k,lit); ivy(k,fx-1.63,8.79,fz+.39,1234); ivy(k,x-3,h+.8,fz+.38,1448);
       const halo=new THREE.Sprite(new THREE.SpriteMaterial({map:view.glowGreen,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,opacity:.46}));
       halo.position.set(-17.91,3.97,-13.02); halo.scale.setScalar(3.41); scene.add(halo);
-      halo.onBeforeRender=()=>{halo.material.opacity=view.world.power.online ? .39 : .015;};
+      let haloOnline=null;
+      halo.onBeforeRender=()=>{
+        const online=view.world.power.online;
+        if(online===haloOnline) return;
+        haloOnline=online;
+        halo.material.opacity=online ? .39 : .015;
+      };
     } else {
       const color=b.id==='b-ne'?0xb05f37:b.id==='b-se'?0x30657b:0x83484a;
       const sx=x+dx*3.5;
@@ -271,7 +277,13 @@ function street(view,k,lit) {
     k.cylinder(0xb27943,lx,5.87,z,.459,.067,null,12);
     const halo=new THREE.Sprite(new THREE.SpriteMaterial({map:view.glowSodium,opacity:.76,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false}));
     halo.scale.set(2.62,4.52,1); halo.position.y=-.09;
-    halo.onBeforeRender=()=>{halo.material.opacity=view.world.power.online ? .75 : .016;};
+    let haloOnline=null;
+    halo.onBeforeRender=()=>{
+      const online=view.world.power.online;
+      if(online===haloOnline) return;
+      haloOnline=online;
+      halo.material.opacity=online ? .75 : .016;
+    };
     bulb.add(halo);
   }
 
@@ -456,6 +468,12 @@ export function buildDistrict(view) {
   view.scene.add(surfaces);
   const signs=lit.mesh(new THREE.MeshBasicMaterial({vertexColors:true,toneMapped:false}),false);
   signs.name='Escaparates y reflejos';
-  signs.onBeforeRender=()=>signs.material.color.setScalar(view.world.power.online ? 1 : .24);
+  let signsOnline=null;
+  signs.onBeforeRender=()=>{
+    const online=view.world.power.online;
+    if(online===signsOnline) return;
+    signsOnline=online;
+    signs.material.color.setScalar(online ? 1 : .24);
+  };
   view.scene.add(signs);
 }

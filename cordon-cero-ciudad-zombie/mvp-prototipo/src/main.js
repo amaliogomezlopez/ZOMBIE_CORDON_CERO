@@ -647,7 +647,7 @@ window.addEventListener('mouseup', (e) => {
     if (added > 0) {
       const eng = world.soldiers.find((s) => s.alive && !s.downed && s.role === 'ING');
       const lastB = world.barricades[world.barricades.length - 1];
-      if (eng && lastB) eng.order = { type: 'barricade', targetId: lastB.id };
+      if (eng && lastB) eng.order = { type: 'barricade', targetId: lastB.id, source: 'player' };
     }
     dragStart = null;
     scene.updatePreview(null);
@@ -664,16 +664,16 @@ function assignWeldOrderAt(x, z) {
 
   const grate = world.grates.find((g) => dist(g.x, g.z, x, z) < 5.2);
   if (grate) {
-    unit.order = { type: 'weld', targetId: grate.id };
+    unit.order = { type: 'weld', targetId: grate.id, source: 'player' };
     return;
   }
   if (dist(KEY_LOCATIONS.generator.x, KEY_LOCATIONS.generator.z, x, z) < 5.2) {
-    unit.order = { type: 'power' };
+    unit.order = { type: 'power', source: 'player' };
     return;
   }
   const bar = world.barricades.find((b) => dist(b.x, b.z, x, z) < 4.0);
   if (bar) {
-    unit.order = { type: 'barricade', targetId: bar.id };
+    unit.order = { type: 'barricade', targetId: bar.id, source: 'player' };
   }
 }
 
@@ -689,7 +689,7 @@ function issueSmartRightClickOrder(x, z) {
   const downed = world.soldiers.find((s) => s.alive && s.downed && dist(s.x, s.z, x, z) < 2.6);
   if (downed) {
     const medic = getSelectedOrAll().find((s) => !s.downed && s.role === 'MED') || getSelectedOrAll().find((s) => !s.downed && s.id !== downed.id);
-    if (medic) medic.order = { type: 'revive', targetId: downed.id };
+    if (medic) medic.order = { type: 'revive', targetId: downed.id, source: 'player' };
     return;
   }
 
@@ -699,7 +699,7 @@ function issueSmartRightClickOrder(x, z) {
     if (u) {
       tur.reloadingBy = u.id;
       const cr = world.cratesOnGround[0];
-      u.order = { type: 'reloadTurret', targetId: tur.id, crateId: cr ? cr.id : null };
+      u.order = { type: 'reloadTurret', targetId: tur.id, crateId: cr ? cr.id : null, source: 'player' };
     }
     return;
   }
@@ -713,7 +713,7 @@ function issueSmartRightClickOrder(x, z) {
   units.forEach((s, i) => {
     const col = (i % 4) - 1.5;
     const row = Math.floor(i / 4);
-    s.order = { type: 'move', x: x + col * 1.9, z: z + row * 1.9 };
+    s.order = { type: 'move', x: x + col * 1.9, z: z + row * 1.9, source: 'player' };
   });
 }
 

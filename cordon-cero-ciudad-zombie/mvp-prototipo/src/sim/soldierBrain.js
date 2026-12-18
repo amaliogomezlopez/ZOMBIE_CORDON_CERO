@@ -1,0 +1,1455 @@
+import { KEY_LOCATIONS, BARKS } from '../config.js';
+import {
+  clamp,
+  dist2,
+  pick,
+  randRange,
+  hasLineOfSight,
+  isInsideBuilding,
+  resolveObstaclePush,
+  pushBubble,
+} from './world.js';
+
+// Module-level blackboard & waypoint caches so world remains 100% clean for ensureFinite/cloning.
+const blackboardCache = new WeakMap();
+const navWpCache = new WeakMap();
+
+// Precomputed 12 radial context-steering directions (XZ plane, zero GC).
+const STEER_DIRS = 12;
+const DIR_COS = new Float32Array(STEER_DIRS);
+const DIR_SIN = new Float32Array(STEER_DIRS);
+for (let i = 0; i < STEER_DIRS; i++) {
+  const a = (i / STEER_DIRS) * Math.PI * 2;
+  DIR_COS[i] = Math.cos(a);
+  DIR_SIN[i] = Math.sin(a);
+}
+const INTEREST = new Float32Array(STEER_DIRS);
+const DANGER = new Float32Array(STEER_DIRS);
+
+// Fixed tactical navigation graph around Sector 04 buildings & canal.
+const NAV_NODES = [
+  { x: -7.5, z: -26.0 },  // 0 north-west ave
+  { x: 0.0, z: -26.0 },   // 1 north center ave
+  { x: 7.5, z: -26.0 },   // 2 north-east ave
+  { x: -12.5, z: -12.0 }, // 3 b-nw SE corner
+  { x: 0.0, z: -12.0 },   // 4 upper cross center
+  { x: 12.5, z: -12.0 },  // 5 b-ne SW corner
+  { x: -27.5, z: -7.5 },  // 6 west street north
+  { x: -15.5, z: -4.5 },  // 7 west mouth
+  { x: -27.5, z: 6.5 },   // 8 west street south
+  { x: -12.0, z: 5.5 },   // 9 west-central cross
+  { x: 0.0, z: 2.5 },     // 10 central intersection
+  { x: 12.0, z: 5.5 },    // 11 east-central cross
+  { x: 24.5, z: -7.5 },   // 12 east street north
+  { x: 26.5, z: 6.0 },    // 13 east street south (near east civ spawn)
+  { x: -14.5, z: 13.5 },  // 14 SW flank north
+  { x: -14.0, z: 21.5 },  // 15 SW pocket / generator approach
+  { x: 0.0, z: 12.5 },    // 16 mid defense line center
+  { x: 15.5, z: 12.5 },   // 17 SE flank north
+  { x: 13.0, z: 22.0 },   // 18 SE pocket / FOB approach
+  { x: 0.0, z: 24.5 },    // 19 bridge funnel
+];
+
+const NAV_RAW_EDGES = [
+  [0, 1], [1, 2],
+  [0, 3], [0, 4], [1, 4], [2, 4], [2, 5],
+  [3, 4], [4, 5],
+  [3, 7], [3, 9], [4, 10], [5, 11],
+  [6, 7], [6, 8], [7, 8], [7, 9], [8, 9],
+  [9, 10], [10, 11],
+  [5, 12], [12, 13], [11, 12], [11, 13],
+  [9, 14], [9, 16], [10, 16], [11, 16], [11, 17],
+  [14, 15], [14, 16], [15, 19],
+  [16, 17], [16, 18], [16, 19],
+  [17, 18], [18, 19],
+  [13, 17],
+];
+
+const NAV_ADJ = Array.from({ length: NAV_NODES.length }, () => []);
+let navReady = false;
+const DIJK_DIST = new Float32Array(NAV_NODES.length);
+const DIJK_PREV = new Int8Array(NAV_NODES.length);
+const DIJK_USED = new Uint8Array(NAV_NODES.length);
+
+function ensureNavGraph(world) {
+  if (navReady) return;
+  navReady = true;
+  for (let i = 0; i < NAV_RAW_EDGES.length; i++) {
+    const [a, b] = NAV_RAW_EDGES[i];
+    const na = NAV_NODES[a];
+    const nb = NAV_NODES[b];
+    if (!hasLineOfSight(world, na.x, na.z, nb.x, nb.z)) continue;
+    const cost = Math.hypot(nb.x - na.x, nb.z - na.z);
+    NAV_ADJ[a].push({ to: b, cost });
+    NAV_ADJ[b].push({ to: a, cost });
+  }
+}
+
+// Reusable fixed buffers for top candidate sorting in pickTacticalTarget (zero GC).
+const TOP_K = 8;
+const topCands = new Array(TOP_K);
+const topScores = new Float32Array(TOP_K);
+
+// Reusable scratch array for top-5 cover slot LoS validation.
+const TOP_SLOTS = 5;
+const topSlotRefs = new Array(TOP_SLOTS);
+const topSlotScores = new Float32Array(TOP_SLOTS);
+
+const STATIC_CORNERS = [
+  { id: 'cor-mw-s', x: -12.8, z: -6.8, faceX: -0.35, faceZ: -0.94, kind: 'corner' },
+  { id: 'cor-me-s', x: 14.5, z: 7.4, faceX: 0.45, faceZ: -0.89, kind: 'corner' },
+  { id: 'cor-nw-in', x: -8.6, z: 11.4, faceX: 0.0, faceZ: -1.0, kind: 'corner' },
+  { id: 'cor-ne-in', x: 8.6, z: 11.4, faceX: 0.0, faceZ: -1.0, kind: 'corner' },
+  { id: 'cor-c-l', x: -3.4, z: 12.6, faceX: 0.0, faceZ: -1.0, kind: 'corner' },
+  { id: 'cor-c-r', x: 3.4, z: 12.6, faceX: 0.0, faceZ: -1.0, kind: 'corner' },
+  { id: 'cor-c-mid', x: 0.0, z: 14.6, faceX: 0.0, faceZ: -1.0, kind: 'corner' },
+  { id: 'cor-sw-def', x: -12.4, z: 17.8, faceX: -0.25, faceZ: -0.97, kind: 'corner' },
+  { id: 'cor-se-def', x: 11.6, z: 17.6, faceX: 0.25, faceZ: -0.97, kind: 'corner' },
+  { id: 'cor-s-l', x: -5.8, z: 17.6, faceX: 0.0, faceZ: -1.0, kind: 'corner' },
+  { id: 'cor-s-r', x: 5.8, z: 17.6, faceX: 0.0, faceZ: -1.0, kind: 'corner' },
+  { id: 'cor-w-lip', x: -11.6, z: 2.8, faceX: -0.25, faceZ: -0.97, kind: 'corner' },
+  { id: 'cor-e-lip', x: 11.6, z: 2.8, faceX: 0.25, faceZ: -0.97, kind: 'corner' },
+];
+
+const STATIC_FLANKS = [
+  { id: 'flk-w-1', x: -13.6, z: -1.4, faceX: -0.45, faceZ: -0.89, kind: 'flank' },
+  { id: 'flk-e-1', x: 13.6, z: -1.4, faceX: 0.45, faceZ: -0.89, kind: 'flank' },
+  { id: 'flk-w-2', x: -18.0, z: 4.5, faceX: -0.92, faceZ: -0.39, kind: 'flank' },
+  { id: 'flk-e-2', x: 18.2, z: 4.5, faceX: 0.92, faceZ: -0.39, kind: 'flank' },
+  { id: 'flk-w-3', x: -9.4, z: -2.4, faceX: 0.0, faceZ: -1.0, kind: 'flank' },
+  { id: 'flk-e-3', x: 9.4, z: -2.4, faceX: 0.0, faceZ: -1.0, kind: 'flank' },
+];
+
+function getSector(x, z) {
+  if (x < -8.0) return 'west';
+  if (x > 8.0) return 'east';
+  if (z >= 14.5) return 'south';
+  return 'north';
+}
+
+function getBarricadeSig(world) {
+  let sig = world.barricades.length * 131;
+  for (let i = 0; i < world.barricades.length; i++) {
+    const b = world.barricades[i];
+    const ok = b.built >= 0.45 && b.hp > 25 ? 1 : 0;
+    sig = ((sig * 31) + Math.round(b.x * 10) + Math.round(b.z * 10) * 7 + ok * 997) | 0;
+  }
+  return sig;
+}
+
+function isSlotSafePosition(world, x, z) {
+  if (Math.abs(x) > 34.0 || z < -32.0 || z > 26.2) return false;
+  if (isInsideBuilding(world, x, z, 0.72)) return false;
+  for (let i = 0; i < world.fires.length; i++) {
+    const f = world.fires[i];
+    if (!Number.isFinite(f.life) && dist2(x, z, f.x, f.z) < (f.radius + 1.8) * (f.radius + 1.8)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function rebuildCoverSlots(world, bb) {
+  const slots = [];
+
+  // 1) Intact barricades
+  for (let i = 0; i < world.barricades.length; i++) {
+    const b = world.barricades[i];
+    if (b.built < 0.45 || b.hp <= 25) continue;
+    const nx = -Math.sin(b.angle);
+    const nz = Math.cos(b.angle);
+    const sideSign = nz >= 0 ? 1 : -1;
+    const sx = b.x + nx * sideSign * 1.38;
+    const sz = b.z + nz * sideSign * 1.38;
+    if (isSlotSafePosition(world, sx, sz)) {
+      slots.push({
+        id: `b-${b.id}`,
+        x: sx,
+        z: sz,
+        anchorX: b.x,
+        anchorZ: b.z,
+        faceX: -nx * sideSign,
+        faceZ: -nz * sideSign,
+        kind: 'barricade',
+        sector: getSector(sx, sz),
+      });
+    }
+    // For roughly vertical barricades, add opposite flank side too.
+    if (Math.abs(nz) < 0.35) {
+      const ox = b.x - nx * sideSign * 1.38;
+      const oz = b.z - nz * sideSign * 1.38;
+      if (isSlotSafePosition(world, ox, oz)) {
+        slots.push({
+          id: `b2-${b.id}`,
+          x: ox,
+          z: oz,
+          anchorX: b.x,
+          anchorZ: b.z,
+          faceX: nx * sideSign,
+          faceZ: nz * sideSign,
+          kind: 'barricade',
+          sector: getSector(ox, oz),
+        });
+      }
+    }
+  }
+
+  // 2) Non-burning vehicles
+  for (let i = 0; i < world.vehicles.length; i++) {
+    const v = world.vehicles[i];
+    if (v.burning) continue;
+    const rad = (v._colRad ?? (v._colRad = (v.w && v.d) ? Math.min(2.35, (v.w + v.d) * 0.25) : 1.65)) + 1.1;
+    const offsets = [
+      { ox: 0, oz: rad, fx: 0, fz: -1, tag: 's' },
+      { ox: -rad, oz: 0.2, fx: 1, fz: -0.2, tag: 'w' },
+      { ox: rad, oz: 0.2, fx: -1, fz: -0.2, tag: 'e' },
+    ];
+    for (let k = 0; k < offsets.length; k++) {
+      const o = offsets[k];
+      const sx = v.x + o.ox;
+      const sz = v.z + o.oz;
+      if (!isSlotSafePosition(world, sx, sz)) continue;
+      // Skip if pushed inside another vehicle
+      let overlapsOther = false;
+      for (let j = 0; j < world.vehicles.length; j++) {
+        if (j === i) continue;
+        const ov = world.vehicles[j];
+        const or = (ov._colRad ?? 1.65) + 0.55;
+        if (dist2(sx, sz, ov.x, ov.z) < or * or) { overlapsOther = true; break; }
+      }
+      if (overlapsOther) continue;
+      const fl = Math.hypot(o.fx, o.fz) || 1;
+      slots.push({
+        id: `v-${v.id}-${o.tag}`,
+        x: sx,
+        z: sz,
+        anchorX: v.x,
+        anchorZ: v.z,
+        faceX: o.fx / fl,
+        faceZ: o.fz / fl,
+        kind: 'vehicle',
+        sector: getSector(sx, sz),
+      });
+    }
+  }
+
+  // 3) Static corners near grates & central choke
+  for (let i = 0; i < STATIC_CORNERS.length; i++) {
+    const c = STATIC_CORNERS[i];
+    if (!isSlotSafePosition(world, c.x, c.z)) continue;
+    slots.push({
+      id: c.id,
+      x: c.x,
+      z: c.z,
+      anchorX: c.x + c.faceX * 2.0,
+      anchorZ: c.z + c.faceZ * 2.0,
+      faceX: c.faceX,
+      faceZ: c.faceZ,
+      kind: 'corner',
+      sector: getSector(c.x, c.z),
+    });
+  }
+
+  // 4) Flank vantage points
+  for (let i = 0; i < STATIC_FLANKS.length; i++) {
+    const f = STATIC_FLANKS[i];
+    if (!isSlotSafePosition(world, f.x, f.z)) continue;
+    slots.push({
+      id: f.id,
+      x: f.x,
+      z: f.z,
+      anchorX: f.x + f.faceX * 2.0,
+      anchorZ: f.z + f.faceZ * 2.0,
+      faceX: f.faceX,
+      faceZ: f.faceZ,
+      kind: 'flank',
+      sector: getSector(f.x, f.z),
+    });
+  }
+
+  bb.coverSlots = slots;
+}
+
+function createBlackboard() {
+  return {
+    lastRefresh: -999,
+    lastTickTime: -999,
+    barricadeSig: -1,
+    lastGlobalBark: -999,
+    claims: {
+      rescueCivs: new Map(),
+      escortCivs: new Map(),
+      coverSlots: new Map(),
+      downed: new Set(),
+      grates: new Set(),
+      turrets: new Set(),
+      barricades: new Set(),
+      escortAllies: new Set(),
+    },
+    incomingDmg: new Map(),
+    zombieById: new Map(),
+    sectorPressure: { north: 0, west: 0, east: 0, south: 0 },
+    sectorCount: { north: 0, west: 0, east: 0, south: 0 },
+    threatX: 0,
+    threatZ: -16,
+    totalThreats: 0,
+    coverSlots: [],
+    activeCivs: [],
+    downedAllies: [],
+    livingMedCount: 0,
+    livingIngCount: 0,
+    livingSgt: null,
+    specialistToEscort: null,
+    sepBuckets: null,
+    SEP_RES: 14,
+    SEP_CELL: 6,
+    SEP_OFFSET: 42,
+    hazmatWarnedAt: -99,
+  };
+}
+
+function refreshClaimsAndSquad(world, bb) {
+  const c = bb.claims;
+  c.rescueCivs.clear();
+  c.escortCivs.clear();
+  c.coverSlots.clear();
+  c.downed.clear();
+  c.grates.clear();
+  c.turrets.clear();
+  c.barricades.clear();
+  c.escortAllies.clear();
+
+  bb.sectorCount.north = 0;
+  bb.sectorCount.west = 0;
+  bb.sectorCount.east = 0;
+  bb.sectorCount.south = 0;
+  bb.downedAllies.length = 0;
+  bb.livingMedCount = 0;
+  bb.livingIngCount = 0;
+  bb.livingSgt = null;
+  bb.specialistToEscort = null;
+
+  for (let i = 0; i < world.soldiers.length; i++) {
+    const s = world.soldiers[i];
+    if (!s.alive) continue;
+    if (s.downed) {
+      if (!s.isElevated) bb.downedAllies.push(s);
+      continue;
+    }
+    if (s.role === 'MED' && !s.isElevated) bb.livingMedCount++;
+    if (s.role === 'ING' && !s.isElevated) bb.livingIngCount++;
+    if (s.role === 'SGT' && !bb.livingSgt) bb.livingSgt = s;
+
+    if (!s.isElevated) {
+      const sec = getSector(s.x, s.z);
+      bb.sectorCount[sec]++;
+    }
+    if (s.coverSlotId) {
+      c.coverSlots.set(s.coverSlotId, s.id);
+    }
+    const o = s.order;
+    if (!o) continue;
+    if (o.type === 'rescueCiv' && o.targetId) c.rescueCivs.set(o.targetId, s.id);
+    else if (o.type === 'escortCiv' && o.targetId) c.escortCivs.set(o.targetId, s.id);
+    else if (o.type === 'revive' && o.targetId) {
+      c.downed.add(o.targetId);
+      if (!bb.specialistToEscort && !s.isElevated) bb.specialistToEscort = s;
+    } else if (o.type === 'weld' && o.targetId) {
+      c.grates.add(o.targetId);
+      if (s.role === 'ING') bb.specialistToEscort = s;
+    } else if (o.type === 'power') {
+      if (!bb.specialistToEscort || s.role === 'ING') bb.specialistToEscort = s;
+    } else if (o.type === 'barricade' && o.targetId) {
+      c.barricades.add(o.targetId);
+    } else if (o.type === 'reloadTurret' && o.targetId) {
+      c.turrets.add(o.targetId);
+    } else if (o.type === 'escortAlly' && o.targetId) {
+      c.escortAllies.add(o.targetId);
+    }
+  }
+
+  bb.activeCivs.length = 0;
+  for (let i = 0; i < world.civilians.length; i++) {
+    const cv = world.civilians[i];
+    if (cv.alive && !cv.saved) bb.activeCivs.push(cv);
+  }
+}
+
+export function buildSquadBlackboard(world, sepBuckets, SEP_RES, SEP_CELL, SEP_OFFSET) {
+  let bb = blackboardCache.get(world);
+  if (!bb) {
+    bb = createBlackboard();
+    blackboardCache.set(world, bb);
+  }
+
+  bb.sepBuckets = sepBuckets;
+  bb.SEP_RES = SEP_RES;
+  bb.SEP_CELL = SEP_CELL;
+  bb.SEP_OFFSET = SEP_OFFSET;
+
+  // Handle level retry / clock reset cleanly
+  if (world.time < bb.lastTickTime) {
+    bb.lastRefresh = -999;
+    bb.lastGlobalBark = -999;
+    bb.hazmatWarnedAt = -99;
+  }
+
+  // Per-tick cheap resets + zombieById index for O(1) target caching
+  if (world.time !== bb.lastTickTime) {
+    bb.lastTickTime = world.time;
+    bb.incomingDmg.clear();
+    bb.zombieById.clear();
+    for (let i = 0; i < world.zombies.length; i++) {
+      const z = world.zombies[i];
+      if (z.alive) bb.zombieById.set(z.id, z);
+    }
+    refreshClaimsAndSquad(world, bb);
+  }
+
+  // Rebuild cover slots only when barricade signature changes
+  const sig = getBarricadeSig(world);
+  if (sig !== bb.barricadeSig || bb.coverSlots.length === 0) {
+    bb.barricadeSig = sig;
+    rebuildCoverSlots(world, bb);
+  }
+
+  // Refresh threat pressure field ~4.5 Hz (every 0.22s)
+  if (world.time - bb.lastRefresh >= 0.22) {
+    bb.lastRefresh = world.time;
+    let north = 0, west = 0, east = 0, south = 0;
+    let sumX = 0, sumZ = 0, total = 0;
+    const totalCells = SEP_RES * SEP_RES;
+    for (let i = 0; i < totalCells; i++) {
+      const cell = sepBuckets[i];
+      const cnt = cell.length;
+      if (cnt === 0) continue;
+      const gx = i % SEP_RES;
+      const gz = (i - gx) / SEP_RES;
+      const cx = (gx + 0.5) * SEP_CELL - SEP_OFFSET;
+      const cz = (gz + 0.5) * SEP_CELL - SEP_OFFSET;
+      sumX += cx * cnt;
+      sumZ += cz * cnt;
+      total += cnt;
+      if (cx < -8.0) west += cnt;
+      else if (cx > 8.0) east += cnt;
+      else if (cz >= 14.5) south += cnt;
+      else north += cnt;
+    }
+    bb.sectorPressure.north = north;
+    bb.sectorPressure.west = west;
+    bb.sectorPressure.east = east;
+    bb.sectorPressure.south = south;
+    bb.totalThreats = total;
+    if (total > 0) {
+      bb.threatX = sumX / total;
+      bb.threatZ = sumZ / total;
+    } else {
+      bb.threatX = 0;
+      bb.threatZ = -16;
+    }
+  }
+
+  return bb;
+}
+
+export function commitIncomingDamage(bb, zm, dmg) {
+  if (!bb || !zm || zm.numId === undefined) return;
+  const prev = bb.incomingDmg.get(zm.numId) || 0;
+  bb.incomingDmg.set(zm.numId, prev + dmg);
+}
+
+export function tryContextualBark(world, s, key, tone, ttl, priority, bb, minGlobalGap = 2.6) {
+  if (!s || !s.alive || s.downed || s.barkCooldown > 0) return false;
+  const lines = BARKS[key];
+  if (!lines || lines.length === 0) return false;
+  const lastG = bb ? bb.lastGlobalBark : -99;
+  if (priority < 4 && (world.time - lastG) < minGlobalGap) return false;
+  pushBubble(world, s, pick(lines), tone, ttl, priority);
+  s.barkCooldown = priority >= 3 ? 6.5 : 8.5;
+  if (bb) bb.lastGlobalBark = world.time;
+  return true;
+}
+
+function queryLocalZombieDanger(x, z, radius, bb) {
+  const { sepBuckets, SEP_RES, SEP_CELL, SEP_OFFSET } = bb;
+  if (!sepBuckets) return { count: 0, minDist2: 9999 };
+  const r2 = radius * radius;
+  const gx0 = clamp(Math.floor((x - radius + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
+  const gx1 = clamp(Math.floor((x + radius + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
+  const gz0 = clamp(Math.floor((z - radius + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
+  const gz1 = clamp(Math.floor((z + radius + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
+  let count = 0;
+  let minDist2 = 9999;
+  for (let gz = gz0; gz <= gz1; gz++) {
+    const row = gz * SEP_RES;
+    for (let gx = gx0; gx <= gx1; gx++) {
+      const cell = sepBuckets[row + gx];
+      for (let i = 0; i < cell.length; i++) {
+        const zm = cell[i];
+        if (!zm.alive) continue;
+        const d2 = dist2(x, z, zm.x, zm.z);
+        if (d2 < r2) {
+          count++;
+          if (d2 < minDist2) minDist2 = d2;
+        }
+      }
+    }
+  }
+  return { count, minDist2 };
+}
+
+function isNearFire(world, x, z, pad = 2.6) {
+  for (let i = 0; i < world.fires.length; i++) {
+    const f = world.fires[i];
+    const r = (f.radius || 2.5) + pad;
+    if (dist2(x, z, f.x, f.z) < r * r) return true;
+  }
+  return false;
+}
+
+function pickBestCoverSlot(world, s, bb, preferRear = false, preferSector = null) {
+  const slots = bb.coverSlots;
+  if (!slots || slots.length === 0) return null;
+
+  const persona = s.persona || { bravery: 0.5, coverPref: 0.5, rescueAffinity: 0.5, flankBias: 0.5 };
+  const tx = bb.threatX;
+  const tz = bb.threatZ;
+  const totalT = Math.max(1, bb.totalThreats);
+
+  let topCount = 0;
+  for (let i = 0; i < TOP_SLOTS; i++) {
+    topSlotRefs[i] = null;
+    topSlotScores[i] = -999;
+  }
+
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[i];
+    const claimedBy = bb.claims.coverSlots.get(slot.id);
+    if (claimedBy && claimedBy !== s.id) continue;
+
+    // Basic danger check (fires & crowding zombies)
+    if (isNearFire(world, slot.x, slot.z, 2.2)) continue;
+    const zCheck = queryLocalZombieDanger(slot.x, slot.z, 5.2, bb);
+    let dangerPen = 0;
+    if (zCheck.count >= 4) dangerPen = 0.55;
+    else if (zCheck.count >= 2) dangerPen = 0.25;
+    else if (zCheck.minDist2 < 3.6 * 3.6) dangerPen = 0.35;
+
+    // Directional protection against threat centroid
+    const dxT = tx - slot.x;
+    const dzT = tz - slot.z;
+    const dT = Math.hypot(dxT, dzT) || 1;
+    const dotProt = (slot.faceX * (dxT / dT)) + (slot.faceZ * (dzT / dT));
+    let score = 0.24 + clamp(dotProt, -0.4, 1.0) * 0.16 - dangerPen;
+
+    // Distance from soldier (prefer responsive short shifts)
+    const dSelf = Math.hypot(slot.x - s.x, slot.z - s.z);
+    score += clamp(1 - dSelf / 30, 0, 1) * 0.16;
+
+    // Sector pressure balance (spread soldiers across active fronts)
+    const secPressure = bb.sectorPressure[slot.sector] / totalT;
+    const secUnits = bb.sectorCount[slot.sector];
+    if (preferSector && slot.sector === preferSector) score += 0.12;
+    else if (s.assignedSector === slot.sector) score += 0.06;
+    score += clamp(secPressure * 0.18 - Math.max(0, secUnits - 2) * 0.055, -0.18, 0.16);
+
+    // Role & persona preferences
+    if (s.role === 'MG') {
+      if (Math.abs(slot.x) < 9.5) score += 0.10;
+      if (slot.kind === 'barricade') score += 0.09;
+      if (slot.kind === 'flank') score -= 0.08;
+    } else if (s.role === 'TAC') {
+      if (slot.kind === 'flank') score += 0.14;
+      else if (slot.kind === 'vehicle') score += 0.06;
+    } else if (s.role === 'SGT') {
+      if (Math.abs(slot.x) < 8.5 && slot.z >= 9.0 && slot.z <= 16.0) score += 0.12;
+    } else if (s.role === 'MED' || s.role === 'ING') {
+      if (slot.z >= 11.5 && slot.z <= 19.0) score += 0.10;
+    } else if (s.role === 'FUS') {
+      if (slot.kind === 'barricade' || slot.kind === 'corner') score += 0.06;
+    }
+
+    if (slot.kind === 'barricade' || slot.kind === 'vehicle') score += (persona.coverPref - 0.5) * 0.12;
+    if (slot.kind === 'flank') score += (persona.flankBias - 0.5) * 0.14;
+
+    // Rearward preference when retreating
+    if (preferRear) {
+      score += clamp((slot.z - s.z) * 0.06, -0.25, 0.35);
+      if (bb.livingSgt && dist2(slot.x, slot.z, bb.livingSgt.x, bb.livingSgt.z) < 12 * 12) {
+        score += 0.14;
+      }
+      if (zCheck.minDist2 > 6.5 * 6.5) score += 0.18;
+    }
+
+    // Small retention bonus for current slot (anti-jitter)
+    if (s.coverSlotId === slot.id) score += 0.11;
+
+    // Insert into top-5 list
+    if (topCount < TOP_SLOTS || score > topSlotScores[TOP_SLOTS - 1]) {
+      let pos = Math.min(topCount, TOP_SLOTS - 1);
+      while (pos > 0 && score > topSlotScores[pos - 1]) {
+        topSlotRefs[pos] = topSlotRefs[pos - 1];
+        topSlotScores[pos] = topSlotScores[pos - 1];
+        pos--;
+      }
+      topSlotRefs[pos] = slot;
+      topSlotScores[pos] = score;
+      if (topCount < TOP_SLOTS) topCount++;
+    }
+  }
+
+  // Only run hasLineOfSight on top-5 candidates
+  let bestSlot = null;
+  let bestFinal = -999;
+  for (let i = 0; i < topCount; i++) {
+    const slot = topSlotRefs[i];
+    if (!slot) continue;
+    let finalScore = topSlotScores[i];
+    if (hasLineOfSight(world, slot.x, slot.z, tx, tz)) {
+      finalScore += preferRear ? 0.06 : 0.16;
+    }
+    if (finalScore > bestFinal) {
+      bestFinal = finalScore;
+      bestSlot = slot;
+    }
+  }
+
+  return bestSlot ? { slot: bestSlot, score: clamp(bestFinal, 0.2, 0.78) } : null;
+}
+
+function mirrorPlayerOrderIntent(s) {
+  const o = s.order;
+  if (!o) return;
+  if (o.type === 'move') {
+    s.intent = 'patrol';
+    s.intentGoalX = o.x ?? null;
+    s.intentGoalZ = o.z ?? null;
+    s.intentTone = 'cover';
+  } else if (o.type === 'revive') {
+    s.intent = 'revive';
+    s.intentGoalX = o.x ?? null;
+    s.intentGoalZ = o.z ?? null;
+    s.intentTone = 'rescue';
+  } else if (o.type === 'weld' || o.type === 'power' || o.type === 'barricade') {
+    s.intent = o.type;
+    s.intentGoalX = o.x ?? null;
+    s.intentGoalZ = o.z ?? null;
+    s.intentTone = 'support';
+  } else if (o.type === 'reloadTurret') {
+    s.intent = 'reload';
+    s.intentGoalX = o.x ?? null;
+    s.intentGoalZ = o.z ?? null;
+    s.intentTone = 'support';
+  } else if (o.type === 'resupplySelf') {
+    s.intent = 'resupply';
+    s.intentGoalX = KEY_LOCATIONS.fobDepot.x;
+    s.intentGoalZ = KEY_LOCATIONS.fobDepot.z;
+    s.intentTone = 'support';
+  }
+}
+
+export function evaluateSoldierBrain(world, s, dt, bb) {
+  s.decisionTimer = Math.max(0, (s.decisionTimer ?? 0) - dt);
+  s.decisionLock = Math.max(0, (s.decisionLock ?? 0) - dt);
+  s.emergencyCooldown = Math.max(0, (s.emergencyCooldown ?? 0) - dt);
+
+  // Elevated snipers hold rooftop posts; only keep targeting/aim metadata fresh
+  if (s.isElevated) {
+    s.intent = 'hold';
+    s.intentGoalX = null;
+    s.intentGoalZ = null;
+    s.intentTone = 'cover';
+    return;
+  }
+
+  // Respect explicit hold stance
+  if (s.stance === 'hold') {
+    s.intent = 'hold';
+    s.intentGoalX = null;
+    s.intentGoalZ = null;
+    s.intentTone = 'cover';
+    return;
+  }
+
+  // Respect player right-click orders until finished or cancelled
+  if (s.order && s.order.source === 'player') {
+    mirrorPlayerOrderIntent(s);
+    return;
+  }
+
+  const nearDanger = queryLocalZombieDanger(s.x, s.z, 6.2, bb);
+  const nearDangerDist = Math.sqrt(nearDanger.minDist2);
+
+  // Critical emergencies bypass decisionTimer & decisionLock (throttled via emergencyCooldown)
+  const isCriticalEmergency = s.emergencyCooldown <= 0 && (
+    (nearDangerDist < 4.2 && s.intent !== 'retreat') ||
+    (s.panic && s.intent !== 'retreat') ||
+    (s.ammo < 12 && s.order?.type !== 'resupplySelf') ||
+    (s.hp < s.maxHp * 0.36 && nearDangerDist < 6.5 && s.intent !== 'retreat') ||
+    (bb.downedAllies.length > 0 && s.role === 'MED' && s.order?.type !== 'revive')
+  );
+
+  if (s.decisionTimer > 0 && !isCriticalEmergency) return;
+  s.decisionTimer = randRange(0.25, 0.38);
+  if (isCriticalEmergency) s.emergencyCooldown = 0.35;
+
+  // Let high-commitment active orders finish unless a critical emergency strikes
+  const curOrder = s.order;
+  if (curOrder && !isCriticalEmergency) {
+    if (
+      curOrder.type === 'reloadTurret' ||
+      curOrder.type === 'revive' ||
+      curOrder.type === 'power' ||
+      curOrder.type === 'weld' ||
+      curOrder.type === 'rescueCiv' ||
+      curOrder.type === 'resupplySelf'
+    ) {
+      // Refresh goal coordinates for tactical overlay
+      if (curOrder.type === 'rescueCiv') {
+        const cv = bb.activeCivs.find((c) => c.id === curOrder.targetId);
+        if (cv) { s.intentGoalX = cv.x; s.intentGoalZ = cv.z; }
+      }
+      return;
+    }
+  }
+
+  const persona = s.persona || { bravery: 0.5, coverPref: 0.5, rescueAffinity: 0.5, flankBias: 0.5 };
+  let bestScore = -1;
+  let bestIntent = 'hold';
+  let bestOrder = null;
+  let bestGoalX = null;
+  let bestGoalZ = null;
+  let bestTone = 'cover';
+  let bestSlotId = s.coverSlotId;
+  let bestBark = null;
+  let currentScore = 0;
+
+  const consider = (intent, score, order, gx, gz, tone, slotId = null, bark = null) => {
+    if (s.intent === intent) currentScore = Math.max(currentScore, score);
+    if (score > bestScore) {
+      bestScore = score;
+      bestIntent = intent;
+      bestOrder = order;
+      bestGoalX = gx;
+      bestGoalZ = gz;
+      bestTone = tone;
+      bestSlotId = slotId;
+      bestBark = bark;
+    }
+  };
+
+  // 1) Survival / Retreat
+  let retreatScore = 0;
+  if (s.panic) {
+    retreatScore = 0.94;
+  } else if (nearDangerDist < 5.5) {
+    retreatScore = 0.58 + (1 - nearDangerDist / 5.5) * 0.32 - persona.bravery * 0.14;
+    if (s.role === 'MG' && s.hp > s.maxHp * 0.5 && nearDangerDist > 4.1) {
+      retreatScore -= 0.14;
+    }
+  }
+  if (s.hp < s.maxHp * 0.40) {
+    retreatScore = Math.max(retreatScore, 0.52) + (nearDangerDist < 9.0 ? 0.24 : 0.10);
+  }
+  if (retreatScore > 0.42) {
+    const rear = pickBestCoverSlot(world, s, bb, true);
+    const rx = rear ? rear.slot.x : clamp(s.homeX, -9, 9);
+    const rz = rear ? rear.slot.z : clamp(Math.max(s.z + 6.5, 16.5), 12, 24.5);
+    const rSlot = rear ? rear.slot.id : null;
+    consider(
+      'retreat',
+      clamp(retreatScore, 0, 0.98),
+      { type: 'retreat', slotId: rSlot, x: rx, z: rz, source: 'ai' },
+      rx,
+      rz,
+      'retreat',
+      rSlot,
+      s.hp < s.maxHp * 0.35 ? { key: 'lowHp', tone: 'red', prio: 3 } : { key: 'retreat', tone: 'amber', prio: 2 }
+    );
+  }
+
+  // 2) Revive downed ally
+  if (bb.downedAllies.length > 0 && (s.role === 'MED' || bb.livingMedCount === 0)) {
+    let bestAlly = null;
+    let bestD2 = Infinity;
+    for (let i = 0; i < bb.downedAllies.length; i++) {
+      const a = bb.downedAllies[i];
+      if (a.id === s.id) continue;
+      const alreadyByOther = bb.claims.downed.has(a.id) && !(curOrder?.type === 'revive' && curOrder.targetId === a.id);
+      if (alreadyByOther) continue;
+      const d2 = dist2(s.x, s.z, a.x, a.z);
+      if (d2 < bestD2) { bestD2 = d2; bestAlly = a; }
+    }
+    if (bestAlly) {
+      const revScore = (s.role === 'MED' ? 0.96 : 0.86) - clamp(Math.sqrt(bestD2) / 140, 0, 0.1);
+      consider(
+        'revive',
+        revScore,
+        { type: 'revive', targetId: bestAlly.id, source: 'ai' },
+        bestAlly.x,
+        bestAlly.z,
+        'rescue',
+        null,
+        null
+      );
+    }
+  }
+
+  // 3) Active civilian rescue & escort
+  if (bb.activeCivs.length > 0 && !s.carryingCrate) {
+    for (let i = 0; i < bb.activeCivs.length; i++) {
+      const cv = bb.activeCivs[i];
+      const dCiv = Math.hypot(cv.x - s.x, cv.z - s.z);
+      if (!cv.escorted) {
+        const claimOwner = bb.claims.rescueCivs.get(cv.id);
+        if (claimOwner && claimOwner !== s.id) continue;
+        // Let ING focus on power/grates when possible
+        if (s.role === 'ING' && (!world.power.online || world.grates.some((g) => g.open))) continue;
+        const civDanger = queryLocalZombieDanger(cv.x, cv.z, 6.0, bb).count;
+        const roleBonus = (s.role === 'FUS' || s.role === 'TAC' || s.role === 'MED') ? 0.10 : (s.role === 'SGT' ? 0.04 : (s.role === 'MG' ? -0.10 : 0));
+        const distScore = clamp(1 - dCiv / 48, 0.12, 1.0);
+        const dangerPen = clamp(civDanger * 0.035 - persona.bravery * 0.06, 0, 0.16);
+        const score = clamp(0.68 + distScore * 0.22 + roleBonus + persona.rescueAffinity * 0.08 - dangerPen, 0, 0.93);
+        consider(
+          'rescue',
+          score,
+          { type: 'rescueCiv', targetId: cv.id, x: cv.x, z: cv.z, source: 'ai' },
+          cv.x,
+          cv.z,
+          'rescue',
+          null,
+          { key: 'rescueCiv', tone: 'cyan', prio: 2 }
+        );
+      } else {
+        const escortOwner = bb.claims.escortCivs.get(cv.id);
+        if (escortOwner && escortOwner !== s.id) continue;
+        if (s.role === 'ING' || s.role === 'MG') continue;
+        if (dCiv > 34) continue;
+        const score = clamp(0.56 + clamp(1 - dCiv / 34, 0, 0.20) + persona.rescueAffinity * 0.06, 0, 0.78);
+        consider(
+          'escort',
+          score,
+          { type: 'escortCiv', targetId: cv.id, source: 'ai' },
+          cv.x,
+          cv.z,
+          'rescue',
+          null,
+          { key: 'escortCiv', tone: 'cyan', prio: 2 }
+        );
+      }
+    }
+  }
+
+  // 4) Engineer duties (power / weld / barricade) + backup power if no living ING
+  if (s.role === 'ING' || (bb.livingIngCount === 0 && !world.power.online && s.role === 'FUS')) {
+    if (!world.power.online) {
+      consider(
+        'power',
+        s.role === 'ING' ? 0.90 : 0.78,
+        { type: 'power', source: 'ai' },
+        KEY_LOCATIONS.generator.x,
+        KEY_LOCATIONS.generator.z,
+        'support',
+        null,
+        null
+      );
+    }
+    if (s.role === 'ING') {
+      for (let i = 0; i < world.grates.length; i++) {
+        const g = world.grates[i];
+        if (!g.open) continue;
+        if (bb.claims.grates.has(g.id) && !(curOrder?.type === 'weld' && curOrder.targetId === g.id)) continue;
+        consider(
+          'weld',
+          0.86,
+          { type: 'weld', targetId: g.id, source: 'ai' },
+          g.x,
+          g.z,
+          'support',
+          null,
+          { key: 'welding', tone: 'white', prio: 2 }
+        );
+        break;
+      }
+      for (let i = 0; i < world.barricades.length; i++) {
+        const b = world.barricades[i];
+        if (b.built >= 1 && b.hp >= b.maxHp * 0.70) continue;
+        if (bb.claims.barricades.has(b.id) && !(curOrder?.type === 'barricade' && curOrder.targetId === b.id)) continue;
+        consider(
+          'barricade',
+          0.66,
+          { type: 'barricade', targetId: b.id, source: 'ai' },
+          b.x,
+          b.z,
+          'support',
+          null,
+          null
+        );
+        break;
+      }
+    }
+  }
+
+  // 5) Reload low-ammo turret (FUS, or backup SGT/TAC if turret completely dry)
+  if (s.role === 'FUS' || s.role === 'SGT' || s.role === 'TAC') {
+    for (let i = 0; i < world.turrets.length; i++) {
+      const tur = world.turrets[i];
+      const threshold = s.role === 'FUS' ? 160 : 1;
+      if (tur.ammo >= threshold) continue;
+      if (tur.reloadingBy && tur.reloadingBy !== s.id) continue;
+      if (world.cratesOnGround.length === 0 && world.fobCrates <= 0) continue;
+      const crate = world.cratesOnGround[0];
+      consider(
+        'reload',
+        tur.ammo <= 0 ? 0.84 : 0.72,
+        { type: 'reloadTurret', targetId: tur.id, crateId: crate ? crate.id : null, source: 'ai' },
+        tur.x,
+        tur.z,
+        'support',
+        null,
+        null
+      );
+      break;
+    }
+  }
+
+  // 6) Resupply self
+  if (s.ammo < 12) {
+    consider(
+      'resupply',
+      0.91,
+      { type: 'resupplySelf', source: 'ai' },
+      KEY_LOCATIONS.fobDepot.x,
+      KEY_LOCATIONS.fobDepot.z,
+      'support',
+      null,
+      { key: 'needAmmo', tone: 'amber', prio: 2 }
+    );
+  } else if (world.phase === 'prep' && s.ammo < 22) {
+    consider(
+      'resupply',
+      0.70,
+      { type: 'resupplySelf', source: 'ai' },
+      KEY_LOCATIONS.fobDepot.x,
+      KEY_LOCATIONS.fobDepot.z,
+      'support',
+      null,
+      null
+    );
+  }
+
+  // 7) Escort working specialist (ING welding / MED reviving)
+  const spec = bb.specialistToEscort;
+  if (spec && spec.id !== s.id && (s.role === 'FUS' || s.role === 'SGT' || s.role === 'TAC')) {
+    const alreadyEscorted = bb.claims.escortAllies.has(spec.id) && !(curOrder?.type === 'escortAlly' && curOrder.targetId === spec.id);
+    if (!alreadyEscorted) {
+      const dSpec = Math.hypot(spec.x - s.x, spec.z - s.z);
+      if (dSpec < 22) {
+        const vx = bb.threatX - spec.x;
+        const vz = bb.threatZ - spec.z;
+        const vl = Math.hypot(vx, vz) || 1;
+        const guardPt = {
+          x: spec.x + (vx / vl) * 3.8,
+          z: spec.z + (vz / vl) * 3.8,
+        };
+        resolveObstaclePush(world, guardPt, 0.5);
+        const esScore = 0.62 + clamp(1 - dSpec / 26, 0, 0.14) - (s.role === 'SGT' ? 0.04 : 0);
+        consider(
+          'escort',
+          esScore,
+          { type: 'escortAlly', targetId: spec.id, x: guardPt.x, z: guardPt.z, source: 'ai' },
+          guardPt.x,
+          guardPt.z,
+          'support',
+          null,
+          { key: 'escortAlly', tone: 'white', prio: 1 }
+        );
+      }
+    }
+  }
+
+  // 8) Tactical Cover / Flank slot
+  const pickSlot = pickBestCoverSlot(world, s, bb, false, world.phase === 'prep' ? s.assignedSector : null);
+  if (pickSlot) {
+    const sl = pickSlot.slot;
+    const isFlank = sl.kind === 'flank';
+    const dSlot = Math.hypot(sl.x - s.x, sl.z - s.z);
+    const intentName = isFlank ? 'flank' : 'cover';
+    const barkKey = isFlank
+      ? (sl.sector === 'west' ? 'flankWest' : (sl.sector === 'east' ? 'flankEast' : 'flank'))
+      : 'coverShift';
+    const orderObj = dSlot <= 0.95
+      ? null
+      : { type: 'cover', slotId: sl.id, x: sl.x, z: sl.z, isFlank, source: 'ai' };
+    consider(
+      intentName,
+      pickSlot.score,
+      orderObj,
+      sl.x,
+      sl.z,
+      isFlank ? 'flank' : 'cover',
+      sl.id,
+      dSlot > 4.5 ? { key: barkKey, tone: 'white', prio: 1 } : null
+    );
+  }
+
+  // 9) Calm / Prep patrol fallback
+  if (world.phase === 'prep' || bb.totalThreats === 0) {
+    const targetSec = s.assignedSector;
+    const patrolX = targetSec === 'west' ? -11.8 : (targetSec === 'east' ? 11.8 : clamp(s.homeX, -8, 8));
+    const patrolZ = targetSec === 'south' ? 15.8 : clamp(s.homeZ, 10.5, 16.0);
+    const dPat = Math.hypot(patrolX - s.x, patrolZ - s.z);
+    consider(
+      'patrol',
+      world.phase === 'prep' ? 0.36 : 0.28,
+      dPat > 1.2 ? { type: 'move', x: patrolX, z: patrolZ, source: 'ai' } : null,
+      patrolX,
+      patrolZ,
+      'cover',
+      s.coverSlotId,
+      null
+    );
+  }
+
+  // Hysteresis check so soldiers don't jitter or flip-flop between similar intents
+  const sameIntent = bestIntent === s.intent;
+  const hasActiveOrder = Boolean(s.order);
+  const switchMargin = s.decisionLock > 0 ? 0.18 : 0.08;
+  const shouldApply =
+    isCriticalEmergency ||
+    !hasActiveOrder ||
+    sameIntent ||
+    bestScore > currentScore + switchMargin;
+
+  if (!shouldApply) return;
+
+  // Release old turret claim if switching away from reloadTurret
+  if (curOrder?.type === 'reloadTurret' && bestOrder?.type !== 'reloadTurret') {
+    for (let i = 0; i < world.turrets.length; i++) {
+      const t = world.turrets[i];
+      if (t.id === curOrder.targetId && t.reloadingBy === s.id) t.reloadingBy = null;
+    }
+    s.carryingCrate = false;
+  }
+
+  // Claim new turret if starting reloadTurret
+  if (bestOrder?.type === 'reloadTurret') {
+    for (let i = 0; i < world.turrets.length; i++) {
+      const t = world.turrets[i];
+      if (t.id === bestOrder.targetId) { t.reloadingBy = s.id; break; }
+    }
+  }
+
+  // Update live claims immediately for subsequent soldiers in this tick
+  if (s.coverSlotId && s.coverSlotId !== bestSlotId) {
+    if (bb.claims.coverSlots.get(s.coverSlotId) === s.id) {
+      bb.claims.coverSlots.delete(s.coverSlotId);
+    }
+  }
+  s.coverSlotId = bestSlotId;
+  if (bestSlotId) bb.claims.coverSlots.set(bestSlotId, s.id);
+  if (bestOrder?.type === 'rescueCiv') bb.claims.rescueCivs.set(bestOrder.targetId, s.id);
+  else if (bestOrder?.type === 'escortCiv') bb.claims.escortCivs.set(bestOrder.targetId, s.id);
+  else if (bestOrder?.type === 'revive') bb.claims.downed.add(bestOrder.targetId);
+  else if (bestOrder?.type === 'weld') bb.claims.grates.add(bestOrder.targetId);
+  else if (bestOrder?.type === 'barricade') bb.claims.barricades.add(bestOrder.targetId);
+  else if (bestOrder?.type === 'escortAlly') bb.claims.escortAllies.add(bestOrder.targetId);
+
+  const intentChanged = bestIntent !== s.intent || (bestOrder?.targetId !== curOrder?.targetId);
+  s.order = bestOrder;
+  s.intent = bestIntent;
+  s.intentGoalX = bestGoalX;
+  s.intentGoalZ = bestGoalZ;
+  s.intentTone = bestTone;
+  if (intentChanged) {
+    s.decisionLock = (bestIntent === 'retreat' || bestIntent === 'revive') ? 0.6 : 1.4;
+    if (bestBark) {
+      tryContextualBark(world, s, bestBark.key, bestBark.tone, 2.4, bestBark.prio, bb, 3.0);
+    }
+  }
+}
+
+function findNextWaypoint(world, sx, sz, tx, tz) {
+  ensureNavGraph(world);
+  const n = NAV_NODES.length;
+
+  let startIdx = -1;
+  let startBest = Infinity;
+  let goalIdx = -1;
+  let goalBest = Infinity;
+
+  for (let i = 0; i < n; i++) {
+    const node = NAV_NODES[i];
+    const ds = dist2(sx, sz, node.x, node.z);
+    if (ds < startBest && hasLineOfSight(world, sx, sz, node.x, node.z)) {
+      startBest = ds;
+      startIdx = i;
+    }
+    const dg = dist2(tx, tz, node.x, node.z);
+    if (dg < goalBest && hasLineOfSight(world, tx, tz, node.x, node.z)) {
+      goalBest = dg;
+      goalIdx = i;
+    }
+  }
+
+  if (startIdx < 0 || goalIdx < 0) return { x: tx, z: tz };
+  if (startIdx === goalIdx) return NAV_NODES[startIdx];
+
+  for (let i = 0; i < n; i++) {
+    DIJK_DIST[i] = 1e9;
+    DIJK_PREV[i] = -1;
+    DIJK_USED[i] = 0;
+  }
+  DIJK_DIST[startIdx] = 0;
+
+  for (let iter = 0; iter < n; iter++) {
+    let u = -1;
+    let bestD = 1e9;
+    for (let i = 0; i < n; i++) {
+      if (!DIJK_USED[i] && DIJK_DIST[i] < bestD) {
+        bestD = DIJK_DIST[i];
+        u = i;
+      }
+    }
+    if (u < 0 || u === goalIdx) break;
+    DIJK_USED[u] = 1;
+    const edges = NAV_ADJ[u];
+    for (let e = 0; e < edges.length; e++) {
+      const { to, cost } = edges[e];
+      if (DIJK_USED[to]) continue;
+      const nd = bestD + cost;
+      if (nd < DIJK_DIST[to]) {
+        DIJK_DIST[to] = nd;
+        DIJK_PREV[to] = u;
+      }
+    }
+  }
+
+  if (DIJK_PREV[goalIdx] < 0) return { x: tx, z: tz };
+  let cur = goalIdx;
+  while (DIJK_PREV[cur] !== -1 && DIJK_PREV[cur] !== startIdx) {
+    cur = DIJK_PREV[cur];
+  }
+  // If already right on top of startIdx, advance to the next hop immediately
+  if (startBest < 2.2 * 2.2) return NAV_NODES[cur];
+  return NAV_NODES[startIdx];
+}
+
+export function steerSoldierTowards(world, s, tx, tz, speed, dt, stopRadius, sepBuckets, SEP_RES, SEP_CELL, SEP_OFFSET) {
+  if (s.isElevated) return false;
+  const dxGoal = tx - s.x;
+  const dzGoal = tz - s.z;
+  const dGoal = Math.hypot(dxGoal, dzGoal);
+  if (!Number.isFinite(dGoal) || dGoal <= stopRadius) return false;
+
+  // Macro urban waypoint when direct line is blocked by buildings or canal edge (cached 0.35s)
+  let wx = tx;
+  let wz = tz;
+  const crossesCanal = (s.z > 25.8 && Math.abs(s.x) > 9.5) || (tz > 26.2 && Math.abs(tx) > 9.5);
+  if (crossesCanal || !hasLineOfSight(world, s.x, s.z, tx, tz)) {
+    let cached = navWpCache.get(s);
+    const goalMoved = !cached || dist2(cached.gx, cached.gz, tx, tz) > 6.25;
+    const reachedWp = cached && dist2(s.x, s.z, cached.wx, cached.wz) < 2.56;
+    if (!cached || world.time >= cached.exp || goalMoved || reachedWp) {
+      const wp = findNextWaypoint(world, s.x, s.z, tx, tz);
+      if (!cached) {
+        cached = { gx: tx, gz: tz, wx: wp.x, wz: wp.z, exp: world.time + 0.35 };
+        navWpCache.set(s, cached);
+      } else {
+        cached.gx = tx;
+        cached.gz = tz;
+        cached.wx = wp.x;
+        cached.wz = wp.z;
+        cached.exp = world.time + 0.35;
+      }
+    }
+    wx = cached.wx;
+    wz = cached.wz;
+  }
+
+  const wdx = wx - s.x;
+  const wdz = wz - s.z;
+  const wd = Math.hypot(wdx, wdz) || 1;
+  const dirX = wdx / wd;
+  const dirZ = wdz / wd;
+  const headX = Math.cos(s.angle);
+  const headZ = Math.sin(s.angle);
+
+  for (let i = 0; i < STEER_DIRS; i++) {
+    const dot = DIR_COS[i] * dirX + DIR_SIN[i] * dirZ;
+    const hDot = DIR_COS[i] * headX + DIR_SIN[i] * headZ;
+    INTEREST[i] = Math.max(0, dot) + Math.max(0, hDot) * 0.1;
+    DANGER[i] = 0;
+  }
+
+  // Danger from nearby fires
+  for (let i = 0; i < world.fires.length; i++) {
+    const f = world.fires[i];
+    const fx = f.x - s.x;
+    const fz = f.z - s.z;
+    const safeR = (f.radius || 2.5) + 2.8;
+    const fd2 = fx * fx + fz * fz;
+    if (fd2 > safeR * safeR || fd2 < 0.001) continue;
+    const fd = Math.sqrt(fd2);
+    const weight = (1 - fd / safeR) * 1.4;
+    const ux = fx / fd;
+    const uz = fz / fd;
+    for (let k = 0; k < STEER_DIRS; k++) {
+      const dot = DIR_COS[k] * ux + DIR_SIN[k] * uz;
+      if (dot > 0.1) DANGER[k] += dot * weight;
+    }
+  }
+
+  // Danger from nearby zombies via sepBuckets (3x3 neighborhood)
+  if (sepBuckets) {
+    const gx0 = clamp(Math.floor((s.x - 5.2 + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
+    const gx1 = clamp(Math.floor((s.x + 5.2 + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
+    const gz0 = clamp(Math.floor((s.z - 5.2 + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
+    const gz1 = clamp(Math.floor((s.z + 5.2 + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
+    const dangerMult = s.intent === 'retreat' ? 0.95 : 0.42;
+    for (let gz = gz0; gz <= gz1; gz++) {
+      const row = gz * SEP_RES;
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const cell = sepBuckets[row + gx];
+        for (let i = 0; i < cell.length; i++) {
+          const zm = cell[i];
+          if (!zm.alive) continue;
+          const zx = zm.x - s.x;
+          const zz = zm.z - s.z;
+          const zd2 = zx * zx + zz * zz;
+          if (zd2 > 5.2 * 5.2 || zd2 < 0.001) continue;
+          const zd = Math.sqrt(zd2);
+          const w = (1 - zd / 5.2) * dangerMult;
+          const ux = zx / zd;
+          const uz = zz / zd;
+          for (let k = 0; k < STEER_DIRS; k++) {
+            const dot = DIR_COS[k] * ux + DIR_SIN[k] * uz;
+            if (dot > 0.25) DANGER[k] += dot * w;
+          }
+        }
+      }
+    }
+  }
+
+  // Danger from buildings, vehicles, south canal, and map boundary
+  for (let k = 0; k < STEER_DIRS; k++) {
+    const px = s.x + DIR_COS[k] * 2.05;
+    const pz = s.z + DIR_SIN[k] * 2.05;
+    if (Math.abs(px) > 35.4 || pz < -34.4 || pz > 36.4 || (pz > 26.4 && Math.abs(px) > 9.8)) {
+      DANGER[k] += 1.6;
+      continue;
+    }
+    if (isInsideBuilding(world, px, pz, 0.58)) {
+      DANGER[k] += 1.5;
+      continue;
+    }
+    const vxProbe = s.x + DIR_COS[k] * 1.65;
+    const vzProbe = s.z + DIR_SIN[k] * 1.65;
+    for (let vIdx = 0; vIdx < world.vehicles.length; vIdx++) {
+      const v = world.vehicles[vIdx];
+      const vr = (v._colRad ?? (v._colRad = (v.w && v.d) ? Math.min(2.35, (v.w + v.d) * 0.25) : 1.65)) + 0.45;
+      if (dist2(vxProbe, vzProbe, v.x, v.z) < vr * vr) {
+        DANGER[k] += 1.05;
+        break;
+      }
+    }
+  }
+
+  // Blend best context-steered vector
+  let steerX = 0;
+  let steerZ = 0;
+  let bestVal = -999;
+  let bestIdx = 0;
+  for (let k = 0; k < STEER_DIRS; k++) {
+    const val = INTEREST[k] - DANGER[k];
+    if (val > bestVal) {
+      bestVal = val;
+      bestIdx = k;
+    }
+    if (val > 0.05) {
+      steerX += DIR_COS[k] * val;
+      steerZ += DIR_SIN[k] * val;
+    }
+  }
+
+  const sLen = Math.hypot(steerX, steerZ);
+  let mx, mz;
+  if (sLen > 0.08) {
+    mx = steerX / sLen;
+    mz = steerZ / sLen;
+  } else {
+    mx = DIR_COS[bestIdx];
+    mz = DIR_SIN[bestIdx];
+  }
+
+  const step = Math.min(dGoal, speed * dt);
+  s.x += mx * step;
+  s.z += mz * step;
+  resolveObstaclePush(world, s, 0.45);
+  s.angle = Math.atan2(mz, mx);
+  return true;
+}
+
+function isHazmatNearAlly(world, zm, bb) {
+  const safeR2 = 5.8 * 5.8;
+  for (let i = 0; i < world.soldiers.length; i++) {
+    const o = world.soldiers[i];
+    if (!o.alive || o.isElevated) continue;
+    if (dist2(zm.x, zm.z, o.x, o.z) < safeR2) return true;
+  }
+  const civs = bb ? bb.activeCivs : world.civilians;
+  for (let i = 0; i < civs.length; i++) {
+    const cv = civs[i];
+    if (!cv.alive || cv.saved) continue;
+    if (dist2(zm.x, zm.z, cv.x, cv.z) < safeR2) return true;
+  }
+  return false;
+}
+
+function scoreZombieCandidate(world, zm, x, z, d2, range, coneCenter, halfArc, role, soldier, bb, cellLen, isSniper, isTac, isMg) {
+  if (!zm.alive || d2 > range * range) return -1;
+  if (coneCenter !== null && halfArc !== null) {
+    let diff = Math.atan2(zm.z - z, zm.x - x) - coneCenter;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    if (Math.abs(diff) > halfArc) return -1;
+  }
+
+  const d = Math.sqrt(d2);
+  let weight = d;
+
+  if (isSniper) {
+    if (zm.type === 'screamer') weight *= 0.38;
+    else if (zm.type === 'spitter') weight *= 0.48;
+    else if (zm.type === 'hazmat') weight *= 0.54;
+    else if (zm.type === 'brute') weight *= 0.60;
+    else if (zm.type === 'runner') weight *= 0.82;
+    else if (zm.type === 'crawler') weight *= 0.88;
+  } else if (isTac) {
+    if (zm.type === 'screamer') weight *= 0.56;
+    else if (zm.type === 'spitter') weight *= 0.64;
+    else if (zm.type === 'brute') weight *= 0.68;
+    else if (zm.type === 'hazmat') weight *= 0.78;
+    else if (zm.type === 'runner') weight *= 0.86;
+  } else {
+    if (zm.type === 'brute') weight *= 0.78;
+    else if (zm.type === 'screamer') weight *= 0.76;
+    else if (zm.type === 'runner') weight *= 0.82;
+    else if (zm.type === 'spitter') weight *= 0.85;
+    else if (zm.type === 'hazmat') weight *= 0.88;
+    else if (zm.type === 'crawler') weight *= 0.93;
+    if (isMg && cellLen > 1) {
+      weight *= clamp(1 - (cellLen - 1) * 0.045, 0.72, 1.0);
+    }
+  }
+
+  // Hazmat safety: strongly avoid blowing up allies or civilians
+  const hazmatUnsafe = zm.type === 'hazmat' && isHazmatNearAlly(world, zm, bb);
+  if (hazmatUnsafe) {
+    weight = d + 28.0;
+    if (soldier && bb && (world.time - bb.hazmatWarnedAt) > 10.0) {
+      bb.hazmatWarnedAt = world.time;
+      tryContextualBark(world, soldier, 'hazmatDanger', 'amber', 2.4, 3, bb, 2.0);
+    }
+  } else {
+    // Threat-defense priorities (skipped for ally-adjacent hazmats)
+    if (soldier && d < 7.0) weight *= 0.58;
+    if (bb) {
+      for (let i = 0; i < bb.activeCivs.length; i++) {
+        const cv = bb.activeCivs[i];
+        if (dist2(zm.x, zm.z, cv.x, cv.z) < 8.0 * 8.0) { weight *= 0.62; break; }
+      }
+      for (let i = 0; i < bb.downedAllies.length; i++) {
+        const da = bb.downedAllies[i];
+        if (dist2(zm.x, zm.z, da.x, da.z) < 8.0 * 8.0) { weight *= 0.66; break; }
+      }
+      const spec = bb.specialistToEscort;
+      if (spec && dist2(zm.x, zm.z, spec.x, spec.z) < 8.0 * 8.0) {
+        weight *= 0.68;
+      }
+    }
+  }
+
+  // Overkill avoidance using incoming damage committed this tick
+  if (bb && zm.numId !== undefined) {
+    const inc = bb.incomingDmg.get(zm.numId) || 0;
+    if (inc > 0 && (zm.hp - inc) <= 0) {
+      weight *= 2.4;
+    }
+  }
+
+  // Stickiness bonus reduces frantic target snapping
+  if (soldier && soldier.targetId === zm.id) {
+    weight *= 0.84;
+  }
+
+  return weight;
+}
+
+export function pickTacticalTarget(world, x, z, range, coneCenter = null, halfArc = null, role = 'FUS', soldier = null, bb = null) {
+  const isSniper = role === 'SNP';
+  const isTac = role === 'TAC';
+  const isMg = role === 'MG';
+  const r2 = range * range;
+
+  let topCount = 0;
+  for (let i = 0; i < TOP_K; i++) {
+    topCands[i] = null;
+    topScores[i] = Infinity;
+  }
+
+  const pushCandidate = (zm, score) => {
+    if (score < 0) return;
+    if (topCount < TOP_K || score < topScores[TOP_K - 1]) {
+      let pos = Math.min(topCount, TOP_K - 1);
+      while (pos > 0 && score < topScores[pos - 1]) {
+        topCands[pos] = topCands[pos - 1];
+        topScores[pos] = topScores[pos - 1];
+        pos--;
+      }
+      topCands[pos] = zm;
+      topScores[pos] = score;
+      if (topCount < TOP_K) topCount++;
+    }
+  };
+
+  if (bb && bb.sepBuckets && range < 28) {
+    const { sepBuckets, SEP_RES, SEP_CELL, SEP_OFFSET } = bb;
+    const gx0 = clamp(Math.floor((x - range + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
+    const gx1 = clamp(Math.floor((x + range + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
+    const gz0 = clamp(Math.floor((z - range + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
+    const gz1 = clamp(Math.floor((z + range + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
+    for (let gz = gz0; gz <= gz1; gz++) {
+      const row = gz * SEP_RES;
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const cell = sepBuckets[row + gx];
+        const len = cell.length;
+        for (let i = 0; i < len; i++) {
+          const zm = cell[i];
+          const d2 = dist2(x, z, zm.x, zm.z);
+          if (d2 > r2) continue;
+          const sc = scoreZombieCandidate(world, zm, x, z, d2, range, coneCenter, halfArc, role, soldier, bb, len, isSniper, isTac, isMg);
+          pushCandidate(zm, sc);
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < world.zombies.length; i++) {
+      const zm = world.zombies[i];
+      if (!zm.alive) continue;
+      const d2 = dist2(x, z, zm.x, zm.z);
+      if (d2 > r2) continue;
+      const sc = scoreZombieCandidate(world, zm, x, z, d2, range, coneCenter, halfArc, role, soldier, bb, 1, isSniper, isTac, isMg);
+      pushCandidate(zm, sc);
+    }
+  }
+
+  // Only run hasLineOfSight on the top-K candidates
+  for (let i = 0; i < topCount; i++) {
+    const zm = topCands[i];
+    if (zm && hasLineOfSight(world, x, z, zm.x, zm.z)) {
+      return zm;
+    }
+  }
+  return null;
+}

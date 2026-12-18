@@ -85,8 +85,11 @@ export class ZoomAudioEngine {
     this._lastHeli = null;
     this._playing = false;
     this._fastForward = false;
+    this.breathSrc = null;
     this.breathGain = null;
     this.breathFilter = null;
+    this._breathConnected = false;
+    this._breathDisconnectAt = 0;
     this.pinkNoiseBuffer = null;
 
     this.buffers = new Map();
@@ -164,11 +167,11 @@ export class ZoomAudioEngine {
     this.reverb.connect(revFilter);
     revFilter.connect(this.compressor);
 
-    // Respiración de tensión en modo primera persona
+    // Respiración de tensión en modo primera persona (se conecta solo al entrar en FPV)
     this.pinkNoiseBuffer = this._createPinkNoiseBuffer(2.0);
-    const breathSrc = this.ctx.createBufferSource();
-    breathSrc.buffer = this.pinkNoiseBuffer;
-    breathSrc.loop = true;
+    this.breathSrc = this.ctx.createBufferSource();
+    this.breathSrc.buffer = this.pinkNoiseBuffer;
+    this.breathSrc.loop = true;
 
     this.breathFilter = this.ctx.createBiquadFilter();
     this.breathFilter.type = 'bandpass';
@@ -177,10 +180,10 @@ export class ZoomAudioEngine {
 
     this.breathGain = this.ctx.createGain();
     this.breathGain.gain.value = 0.0001;
-    breathSrc.connect(this.breathFilter);
     this.breathFilter.connect(this.breathGain);
-    this.breathGain.connect(this.compressor);
-    breathSrc.start();
+    this._breathConnected = false;
+    this._breathDisconnectAt = 0;
+    this.breathSrc.start();
 
     this.initialized = true;
     document.addEventListener('visibilitychange', () => {
@@ -349,14 +352,17 @@ export class ZoomAudioEngine {
     g.gain.value = finalVol;
 
     let tail = src;
+    let filt = null;
+    let panner = null;
+    let send = null;
     if (spatial && sp.lpf < 16000) {
-      const filt = this.ctx.createBiquadFilter();
+      filt = this.ctx.createBiquadFilter();
       filt.type = 'lowpass';
       filt.frequency.value = Math.min(maxCutoff, sp.lpf);
       tail.connect(filt);
       tail = filt;
     } else if (maxCutoff < 18000) {
-      const filt = this.ctx.createBiquadFilter();
+      filt = this.ctx.createBiquadFilter();
       filt.type = 'lowpass';
       filt.frequency.value = maxCutoff;
       tail.connect(filt);
@@ -366,7 +372,7 @@ export class ZoomAudioEngine {
     tail.connect(g);
 
     if (spatial && typeof this.ctx.createStereoPanner === 'function') {
-      const panner = this.ctx.createStereoPanner();
+      panner = this.ctx.createStereoPanner();
       panner.pan.value = sp.pan;
       g.connect(panner);
       panner.connect(target || this.compressor);
@@ -375,26 +381,53 @@ export class ZoomAudioEngine {
     }
 
     if (reverb > 0.01 && this.reverbSend) {
-      const send = this.ctx.createGain();
+      send = this.ctx.createGain();
       send.gain.value = reverb * (0.45 + 0.55 * sp.atten);
       g.connect(send);
       send.connect(this.reverbSend);
     }
 
     this._oneshots.add(src);
-    this._activeVoices++;
+    this._activeVoices = this._oneshots.size;
     src.onended = () => {
       this._oneshots.delete(src);
       this._activeVoices = this._oneshots.size;
-      try {
-        src.disconnect();
-        g.disconnect();
-      } catch {}
+      try { src.disconnect(); } catch {}
+      if (filt) try { filt.disconnect(); } catch {}
+      try { g.disconnect(); } catch {}
+      if (panner) try { panner.disconnect(); } catch {}
+      if (send) try { send.disconnect(); } catch {}
     };
 
     const when = this.ctx.currentTime + Math.max(0, delay);
     src.start(when);
     return true;
+  }
+
+  _connectBreath() {
+    if (!this.breathSrc || !this.breathFilter || !this.breathGain || !this.compressor) return;
+    this._breathDisconnectAt = 0;
+    if (!this._breathConnected) {
+      this.breathSrc.connect(this.breathFilter);
+      this.breathGain.connect(this.compressor);
+      this._breathConnected = true;
+    }
+  }
+
+  _disconnectBreath(immediate = false) {
+    if (!this.breathSrc || !this.breathFilter || !this.breathGain || !this.compressor || !this._breathConnected) return;
+    const now = this.ctx.currentTime;
+    if (immediate) {
+      this.breathGain.gain.cancelScheduledValues(now);
+      this.breathGain.gain.setValueAtTime(0.0001, now);
+      try { this.breathSrc.disconnect(this.breathFilter); } catch {}
+      try { this.breathGain.disconnect(this.compressor); } catch {}
+      this._breathConnected = false;
+      this._breathDisconnectAt = 0;
+    } else if (this._breathDisconnectAt === 0) {
+      this.breathGain.gain.setTargetAtTime(0.0001, now, 0.06);
+      this._breathDisconnectAt = now + 0.3;
+    }
   }
 
   _applyMix() {
@@ -404,11 +437,13 @@ export class ZoomAudioEngine {
       this.microGain.gain.setTargetAtTime(1.16, now, 0.08);
       this.macroGain.gain.setTargetAtTime(0.32, now, 0.08);
       this.combatShelf.gain.setTargetAtTime(5.5, now, 0.09);
+      this._breathDisconnectAt = 0;
+      if (this._playing) this._connectBreath();
     } else {
       this.microGain.gain.setTargetAtTime(1.06 - this.zoomT * 0.34, now, 0.08);
       this.macroGain.gain.setTargetAtTime(0.45 + this.zoomT * 0.55, now, 0.08);
       this.combatShelf.gain.setTargetAtTime(1.5 * (1 - this.zoomT), now, 0.09);
-      if (this.breathGain) this.breathGain.gain.setTargetAtTime(0.0001, now, 0.12);
+      this._disconnectBreath(false);
     }
   }
 
@@ -454,8 +489,10 @@ export class ZoomAudioEngine {
     this.ambience.stop();
     this._pending.clear();
     this._cooldowns.clear();
-    this.breathGain?.gain.setTargetAtTime(0, this.ctx.currentTime, 0.025);
-    for (const source of this._oneshots) source.stop();
+    this._disconnectBreath(true);
+    for (const source of this._oneshots) {
+      try { source.stop(); } catch {}
+    }
     this._oneshots.clear();
     this._activeVoices = 0;
     this._playing = false;
@@ -476,6 +513,7 @@ export class ZoomAudioEngine {
     this._nextBreath = now + 0.04;
     if (this.breathGain && this.breathFilter) {
       if (this.fpvMode) {
+        this._connectBreath();
         const cycle = 3.8;
         const p = (((t % cycle) + cycle) % cycle) / cycle;
         let level = 0.0001;
@@ -491,8 +529,12 @@ export class ZoomAudioEngine {
         }
         this.breathFilter.frequency.setTargetAtTime(freq, now, 0.06);
         this.breathGain.gain.setTargetAtTime(level, now, 0.06);
-      } else {
-        this.breathGain.gain.setTargetAtTime(0.0001, now, 0.12);
+      } else if (this._breathConnected) {
+        if (this._breathDisconnectAt > 0 && now >= this._breathDisconnectAt) {
+          this._disconnectBreath(true);
+        } else if (this._breathDisconnectAt === 0) {
+          this._disconnectBreath(false);
+        }
       }
     }
   }
@@ -517,7 +559,7 @@ export class ZoomAudioEngine {
         break;
       case 'end':
         this.ambience.stop();
-        this.breathGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
+        this._disconnectBreath(true);
         if (ev.victory) this.playLevelUp();
         break;
       case 'sniper':
@@ -737,7 +779,7 @@ export class ZoomAudioEngine {
   }
 
   playPing(count) {
-    if (!this._canPlay('ping', 0.46)) return;
+    if (!this._canPlay('ping', 0.46) || this._activeVoices >= this._maxVoices) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'sine';
@@ -747,6 +789,14 @@ export class ZoomAudioEngine {
     gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.12);
     osc.connect(gain);
     gain.connect(this.macroGain);
+    this._oneshots.add(osc);
+    this._activeVoices = this._oneshots.size;
+    osc.onended = () => {
+      this._oneshots.delete(osc);
+      this._activeVoices = this._oneshots.size;
+      try { osc.disconnect(); } catch {}
+      try { gain.disconnect(); } catch {}
+    };
     osc.start(now);
     osc.stop(now + 0.14);
   }

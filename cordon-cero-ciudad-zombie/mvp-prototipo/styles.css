@@ -82,7 +82,9 @@ body.fpv-active #hud-top {
 
 .bubble {
   position: absolute;
-  transform: translate(-50%, -100%);
+  left: 0;
+  top: 0;
+  will-change: transform;
   max-width: 210px;
   padding: 4px 8px;
   border-radius: 3px;
@@ -128,7 +130,9 @@ body.fpv-active #hud-top {
 
 .world-tag {
   position: absolute;
-  transform: translate(-50%, -100%);
+  left: 0;
+  top: 0;
+  will-change: transform;
   padding: 2px 6px;
   border-radius: 2px;
   background: rgba(14, 19, 16, 0.88);
@@ -191,8 +195,8 @@ body.fpv-active #hud-top {
 }
 
 @keyframes pause-glow {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(242, 180, 65, 0.45); }
-  50% { box-shadow: 0 0 12px 1px rgba(242, 180, 65, 0.65); }
+  0%, 100% { border-color: var(--amber); opacity: 1; }
+  50% { border-color: #fff2c2; opacity: 0.82; }
 }
 
 @keyframes fpv-kick {
@@ -201,7 +205,19 @@ body.fpv-active #hud-top {
   100% { transform: translate(-50%, -50%) scale(1.0); }
 }
 
+@keyframes fpv-kick-alt {
+  0% { transform: translate(-50%, -50%) scale(1.0); }
+  25% { transform: translate(-50%, -58%) scale(1.22); }
+  100% { transform: translate(-50%, -50%) scale(1.0); }
+}
+
 @keyframes scope-kick {
+  0% { transform: scale(1.0) translateY(0); }
+  22% { transform: scale(1.035) translateY(-10px); }
+  100% { transform: scale(1.0) translateY(0); }
+}
+
+@keyframes scope-kick-alt {
   0% { transform: scale(1.0) translateY(0); }
   22% { transform: scale(1.035) translateY(-10px); }
   100% { transform: scale(1.0) translateY(0); }
@@ -676,13 +692,16 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
   height: 5px;
   background: #0d110e;
   border: 1px solid var(--panel-line);
+  overflow: hidden;
 }
 
 #noise-fill {
   height: 100%;
-  width: 10%;
+  width: 100%;
+  transform: scaleX(0.1);
+  transform-origin: left center;
   background: var(--amber);
-  transition: width 0.2s ease;
+  transition: transform 0.2s ease;
 }
 
 /* ================= HUD INFERIOR: 6x2 ESCUADRA + DOCK COMPACTO ================= */
@@ -897,7 +916,7 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
   background: #0b0f0c;
   overflow: hidden;
 }
-.bar-mini > div { height: 100%; transition: width 0.12s linear; }
+.bar-mini > div { height: 100%; width: 100%; transform-origin: left center; transition: transform 0.12s linear; }
 .bar-hp > div { background: var(--phosphor); }
 .bar-ammo > div { background: var(--amber); }
 
@@ -1019,8 +1038,7 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
 .fpv-vignette {
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at 50% 50%, transparent 46%, rgba(4, 9, 7, 0.56) 90%, rgba(2, 5, 4, 0.85) 100%);
-  box-shadow: inset 0 0 80px rgba(0, 0, 0, 0.55);
+  background: radial-gradient(circle at 50% 50%, transparent 40%, rgba(4, 9, 7, 0.58) 84%, rgba(2, 5, 4, 0.92) 100%);
 }
 
 .fpv-bracket {
@@ -1052,8 +1070,12 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
   height: 46px;
   transform: translate(-50%, -50%);
 }
-.fpv-reticle.recoiling {
+.fpv-reticle.recoiling,
+.fpv-reticle.recoiling-a {
   animation: fpv-kick 0.14s ease-out;
+}
+.fpv-reticle.recoiling-b {
+  animation: fpv-kick-alt 0.14s ease-out;
 }
 
 .ret-tick {
@@ -1104,7 +1126,7 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
 .scope-mask {
   position: fixed;
   inset: 0;
-  background: radial-gradient(circle at 50% 50%, transparent min(39vh, 39vw), rgba(5, 7, 6, 0.94) min(41.5vh, 41.5vw), #020303 min(47vh, 47vw));
+  background: radial-gradient(circle at 50% 50%, transparent min(34vh, 34vw), rgba(0, 0, 0, 0.28) min(39vh, 39vw), rgba(5, 7, 6, 0.96) min(41.5vh, 41.5vw), #020303 min(47vh, 47vw));
 }
 
 .scope-tube {
@@ -1114,14 +1136,17 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
   align-items: center;
   justify-content: center;
 }
-.scope-tube.recoiling {
+.scope-tube.recoiling,
+.scope-tube.recoiling-a {
   animation: scope-kick 0.22s ease-out;
+}
+.scope-tube.recoiling-b {
+  animation: scope-kick-alt 0.22s ease-out;
 }
 
 #scope-svg {
   width: min(92vh, 92vw);
   height: min(92vh, 92vw);
-  filter: drop-shadow(0 0 18px rgba(0, 0, 0, 0.9));
 }
 
 .scope-hm {

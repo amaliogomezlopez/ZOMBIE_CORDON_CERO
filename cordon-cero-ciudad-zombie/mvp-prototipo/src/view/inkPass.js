@@ -6,9 +6,21 @@ import * as THREE from '../../vendor/three.module.js';
 export class InkPass {
   constructor(renderer) {
     this.renderer=renderer;
+    let maxSamples=Math.min(2,renderer.capabilities.maxSamples || 0);
+    if(typeof window!=='undefined' && window.devicePixelRatio>=1.25) {
+      maxSamples=0;
+    } else if(maxSamples>0) {
+      const gl=renderer.getContext?.();
+      if(gl) {
+        const dbg=gl.getExtension('WEBGL_debug_renderer_info');
+        const name=dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : String(gl.getParameter(gl.RENDERER) || '');
+        if(/SwiftShader|llvmpipe|Intel.*HD|Intel.*UHD|Mali|Adreno/i.test(name)) maxSamples=0;
+      }
+    }
+    this.maxSamples=maxSamples;
     this.target=new THREE.WebGLRenderTarget(1,1,{
       colorSpace:THREE.SRGBColorSpace,
-      samples:Math.min(2,renderer.capabilities.maxSamples || 0),
+      samples:this.maxSamples,
       depthTexture:new THREE.DepthTexture(1,1,THREE.UnsignedIntType),
     });
     this.scene=new THREE.Scene();
@@ -53,7 +65,8 @@ export class InkPass {
           vec3 hue=max(vec3(.0),mix(vec3(luma),col,1.19));
           float l=sqrt(luma);
           float bands=(floor(l*9.)+smoothstep(.26,.76,fract(l*9.)))/9.;
-          hue*=mix(1.,pow((bands+.1)/(l+.1),2.),.31);
+          float q=(bands+.1)/(l+.1);
+          hue*=mix(1.,q*q,.31);
           col=hue*vec3(1.1,1.04,1.085)+vec3(.006,.008,.018)*(1.-luma);
           float fade=1.-smoothstep(68.,145.,d)*.52;
           float outside=smoothstep(.1,2.,max(max(-gap.x,-gap.y),max(-gap.z,-gap.w)));
@@ -80,13 +93,17 @@ export class InkPass {
     this.slowTime=0;
     this.fastTime=0;
     this.last=0;
+    this.warmupFrames=3;
   }
-  render(scene,camera) {
+  render(scene,camera,adaptEnabled=true) {
     const r=this.renderer;
-    const now=performance.now(), elapsed=now-this.last;
+    const now=performance.now(), rawElapsed=now-this.last;
     this.last=now;
     // Hysteresis prevents repeated reallocations on a single late frame.
-    if(elapsed>0 && elapsed<500 && document.visibilityState==='visible') {
+    if(this.warmupFrames>0) {
+      this.warmupFrames--;
+    } else if(adaptEnabled && rawElapsed>0 && rawElapsed<500 && document.visibilityState==='visible') {
+      const elapsed=Math.min(rawElapsed,100);
       this.frameMs+=(elapsed-this.frameMs)*.07;
       this.slowTime=this.frameMs>21?this.slowTime+elapsed:0;
       this.fastTime=this.frameMs<17.5?this.fastTime+elapsed:0;
@@ -98,7 +115,7 @@ export class InkPass {
     }
     const size=r.getDrawingBufferSize(this.size);
     // Drop multisampling before reducing pixel count on slow GPUs.
-    const samples=this.scale===1?Math.min(2,r.capabilities.maxSamples || 0):0;
+    const samples=this.scale===1?this.maxSamples:0;
     if (samples!==this.target.samples) {
       this.target.dispose();
       this.target.samples=samples;

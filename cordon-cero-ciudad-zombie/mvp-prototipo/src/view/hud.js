@@ -26,7 +26,17 @@ const shortState = {
   'Fortificando':'Refuerza', 'Por munición':'A por caja', 'Recogiendo caja':'Recoge',
   'Llevando caja':'Transporte', 'Reponiendo balas':'Repone', 'A extracción':'Evacúa',
   '¡SIN MUNICIÓN!':'¡Sin balas!', 'Recargando':'Recarga',
+  'Rescatando civil':'Rescate', 'Escoltando civil':'Escolta', 'Repliegue':'Repliegue',
+  'Tomando cobertura':'Cobertura', 'Cubriendo aliado':'Cubriendo', 'Cubriendo flanco':'Flanco',
+  'Flanqueando':'Flanqueo', 'Vigilando sector':'Vigilando', 'Reagrupando':'Reagrupa',
+  'A rescate civil':'A civil', 'A cobertura':'Cobertura', 'Supresión':'Supresión',
 };
+
+function createEcgBuffer(size, fillVal) {
+  const data = new Float32Array(size);
+  data.fill(fillVal);
+  return { data, size, head: 0, frameTime: -1 };
+}
 
 const COMPASS_DIRS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
 
@@ -104,14 +114,29 @@ export class TacticalHUD {
 
     this.cardRefs = new Map();
     this.ecgHistories = new Map();
-    this.fpvEcgHistory = new Array(48).fill(12);
+    this.fpvEcgCtx = this.el.fpvEcg ? this.el.fpvEcg.getContext('2d', { alpha: false }) : null;
+    this.fpvEcgHistory = createEcgBuffer(48, 12);
+    this.speedBtns = [...document.querySelectorAll('.speed-btn')].map((btn) => ({
+      btn,
+      speed: Number(btn.dataset.speed),
+    }));
+    this.tags = [];
+    this.tagState = [];
     this.aarInterval = null;
     this.levelBannerTimer = null;
     this.recoilTimer = null;
+    this.recoilParity = 0;
     this.hitTimer = null;
     this.lastRadioSig = '';
-    this.lastSquadSig = '';
+    this.lastSquadIds = [];
+    this.lastNoisePct = -1;
+    this.lastPaused = null;
+    this.lastShowPauseBanner = null;
     this.lastWaveIndex = -1;
+    this.lastFpvHpPct = -1;
+    this.lastFpvHpBg = '';
+    this.lastFpvAmmoPct = -1;
+    this.lastFpvAmmoBg = '';
     this.activeCamMode = 'tactical';
     this.activeFpvId = null;
 
@@ -164,9 +189,9 @@ export class TacticalHUD {
     this.el.btnAuto.addEventListener('click', () => this.cb.onSetStance('auto'));
     this.el.btnHold.addEventListener('click', () => this.cb.onSetStance('hold'));
 
-    document.querySelectorAll('.speed-btn').forEach((btn) => {
-      btn.addEventListener('click', () => this.cb.onSetSpeed(Number(btn.dataset.speed)));
-    });
+    for (const { btn, speed } of this.speedBtns) {
+      btn.addEventListener('click', () => this.cb.onSetSpeed(speed));
+    }
 
     document.querySelectorAll('[data-cam]').forEach((btn) => {
       btn.addEventListener('click', () => this.cb.onSetCameraMode(btn.dataset.cam));
@@ -214,7 +239,7 @@ export class TacticalHUD {
     this.el.squadStrip.innerHTML = '';
     this.cardRefs.clear();
     this.ecgHistories.clear();
-    this.lastSquadSig = soldiers.map((s) => s.id).join(',');
+    this.lastSquadIds = soldiers.map((s) => s.id);
 
     for (const s of soldiers) {
       const roleCls = `role-${String(s.role || 'fus').toLowerCase()}`;
@@ -260,15 +285,30 @@ export class TacticalHUD {
       });
 
       this.el.squadStrip.appendChild(card);
+      const ecg = card.querySelector('.unit-ecg');
       this.cardRefs.set(s.id, {
         card,
-        ecg: card.querySelector('.unit-ecg'),
+        ecg,
+        ecgCtx: ecg ? ecg.getContext('2d', { alpha: false }) : null,
         bpm: card.querySelector('.unit-bpm'),
         hpBar: card.querySelector('.bar-hp > div'),
         ammoBar: card.querySelector('.bar-ammo > div'),
         state: card.querySelector('.unit-state'),
+        lastSelected: null,
+        lastFpvTarget: null,
+        lastDowned: null,
+        lastAlive: null,
+        lastPanic: null,
+        lastElevated: null,
+        lastBpmInt: null,
+        lastBpmCls: null,
+        lastHpPct: null,
+        lastHpBg: null,
+        lastAmmoPct: null,
+        lastAmmoBg: null,
+        lastStateText: null,
       });
-      this.ecgHistories.set(s.id, new Array(28).fill(7));
+      this.ecgHistories.set(s.id, createEcgBuffer(28, 7));
     }
   }
 
@@ -300,6 +340,9 @@ export class TacticalHUD {
   }
 
   setPauseState(paused, showBanner = true) {
+    if (this.lastPaused === paused && this.lastShowPauseBanner === showBanner) return;
+    this.lastPaused = paused;
+    this.lastShowPauseBanner = showBanner;
     this.el.btnPause.classList.toggle('paused', paused);
     setText(this.el.btnPause, paused ? 'REANUDAR' : 'PAUSA');
     this.el.pauseBanner.classList.toggle('hidden', !(paused && showBanner));
@@ -337,9 +380,9 @@ export class TacticalHUD {
   triggerFpvRecoil(isSniper, hitInfo = null) {
     const targetEl = isSniper ? this.el.scopeTube : this.el.fpvReticle;
     if (targetEl) {
-      targetEl.classList.remove('recoiling');
-      void targetEl.offsetWidth;
-      targetEl.classList.add('recoiling');
+      const useA = (this.recoilParity++ & 1) === 0;
+      targetEl.classList.remove(useA ? 'recoiling-b' : 'recoiling-a', 'recoiling');
+      targetEl.classList.add(useA ? 'recoiling-a' : 'recoiling-b');
     }
     if (this.el.fpvMuzzleFlash) {
       this.el.fpvMuzzleFlash.classList.add('flash');
@@ -388,27 +431,38 @@ export class TacticalHUD {
 
     const hordeCount = this.getHordeCount(world);
     setText(this.el.horde, hordeCount);
-    this.el.horde.className = `mono ${hordeCount > 80 ? 'danger-text' : (hordeCount > 0 ? 'amber' : 'ok')}`;
+    const hordeCls = `mono ${hordeCount > 80 ? 'danger-text' : (hordeCount > 0 ? 'amber' : 'ok')}`;
+    if (this.el.horde.className !== hordeCls) this.el.horde.className = hordeCls;
 
     const tSec = Math.max(0, Math.ceil(world.phaseTimer));
     setText(this.el.timer, `${String(Math.floor(tSec / 60)).padStart(2, '0')}:${String(tSec % 60).padStart(2, '0')}`);
-    this.el.btnSendNow.disabled = world.phase !== 'prep';
-    this.el.btnSendNow.style.opacity = world.phase === 'prep' ? '1' : '0.45';
+    const isPrep = world.phase === 'prep';
+    if (this.el.btnSendNow.disabled !== !isPrep) {
+      this.el.btnSendNow.disabled = !isPrep;
+      this.el.btnSendNow.style.opacity = isPrep ? '1' : '0.45';
+    }
 
     const bp = Math.round(world.bridgeHp);
     setText(this.el.bridge, `${bp}%`);
-    this.el.bridge.className = `mono ${bp > 55 ? 'ok' : (bp > 25 ? 'amber' : 'danger-text')}`;
+    const bridgeCls = `mono ${bp > 55 ? 'ok' : (bp > 25 ? 'amber' : 'danger-text')}`;
+    if (this.el.bridge.className !== bridgeCls) this.el.bridge.className = bridgeCls;
 
     setText(this.el.power, world.power.online ? 'RED OK' : 'APAGÓN');
-    this.el.power.className = `mono ${world.power.online ? 'ok' : 'danger-text'}`;
+    const powerCls = `mono ${world.power.online ? 'ok' : 'danger-text'}`;
+    if (this.el.power.className !== powerCls) this.el.power.className = powerCls;
 
     setText(this.el.supplies, Math.floor(world.supplies));
     setText(this.el.civs, `${world.civsSaved} / ${Math.max(world.civsTotal, 6)}`);
     setText(this.el.kills, world.kills);
     setText(this.el.clock, formatClock(world.clockHour));
     setText(this.el.radarStatus, `ECO: ${world.radarEchoes}`);
-    this.el.noiseFill.style.width = `${Math.round(Math.min(1, world.noisePeak || 0) * 100)}%`;
-    setText(this.el.zoomReadout, scene.cameraMode === 'fpv'
+    const noisePct = Math.round(Math.min(1, Math.max(0, world.noisePeak || 0)) * 100) / 100;
+    if (noisePct !== this.lastNoisePct) {
+      this.lastNoisePct = noisePct;
+      this.el.noiseFill.style.transform = `scaleX(${noisePct})`;
+    }
+    const inFpv = scene.cameraMode === 'fpv';
+    setText(this.el.zoomReadout, inFpv
         ? 'FPV ACTIVO'
         : (scene.cameraMode === 'free' ? 'CAM LIBRE' : `ZOOM ${Math.round((1 - zoomT) * 100)}%`));
     this.el.btnTac.classList.toggle('active', world.tacView);
@@ -416,9 +470,9 @@ export class TacticalHUD {
     // Pausa y velocidad
     const isPaused = world.speed === 0;
     this.setPauseState(isPaused, world.started && !world.ended);
-    document.querySelectorAll('.speed-btn').forEach((btn) => {
-      btn.classList.toggle('active', Number(btn.dataset.speed) === world.speed);
-    });
+    for (const { btn, speed } of this.speedBtns) {
+      btn.classList.toggle('active', speed === world.speed);
+    }
 
     // Postura de selección
     const sel = world.soldiers.filter((s) => s.alive && s.selected);
@@ -427,7 +481,8 @@ export class TacticalHUD {
     this.el.btnHold.classList.toggle('active', !anyAuto);
 
     // Radio VHF
-    const sig = world.radioLog.map((r) => r.id).join(',');
+    const topRadio = world.radioLog[0];
+    const sig = topRadio ? `${topRadio.id}:${world.radioLog.length}` : '';
     if (sig !== this.lastRadioSig) {
       this.lastRadioSig = sig;
       this.el.radioLog.innerHTML = world.radioLog
@@ -436,40 +491,104 @@ export class TacticalHUD {
         .join('');
     }
 
-    // Reconstruir tarjetas si reclutaron soldados o cambiaron IDs
-    const squadSig = world.soldiers.map((s) => s.id).join(',');
-    if (squadSig !== this.lastSquadSig) {
-      this.buildSquadCards(world.soldiers);
-    }
+    // Tarjetas de escuadra + ECG en vivo (omitidas en FPV donde #hud-bottom está oculto)
+    if (!inFpv) {
+      const soldiers = world.soldiers;
+      let squadChanged = soldiers.length !== this.lastSquadIds.length;
+      if (!squadChanged) {
+        for (let i = 0; i < soldiers.length; i++) {
+          if (soldiers[i].id !== this.lastSquadIds[i]) {
+            squadChanged = true;
+            break;
+          }
+        }
+      }
+      if (squadChanged) {
+        this.buildSquadCards(soldiers);
+      }
 
-    // Tarjetas de escuadra + ECG en vivo
-    for (const s of world.soldiers) {
-      const ref = this.cardRefs.get(s.id);
-      if (!ref) continue;
-      ref.card.classList.toggle('selected', s.selected);
-      ref.card.classList.toggle('fpv-target', scene.cameraMode === 'fpv' && s.id === fpvSoldierId);
-      ref.card.classList.toggle('downed', s.alive && s.downed);
-      ref.card.classList.toggle('dead', !s.alive);
-      ref.card.classList.toggle('panic', s.alive && s.panic);
-      ref.card.classList.toggle('elevated', Boolean(s.isElevated));
+      const drawMiniEcg = window.innerWidth > 1290;
+      for (const s of soldiers) {
+        const ref = this.cardRefs.get(s.id);
+        if (!ref) continue;
+        const isSelected = Boolean(s.selected);
+        if (ref.lastSelected !== isSelected) {
+          ref.lastSelected = isSelected;
+          ref.card.classList.toggle('selected', isSelected);
+        }
+        if (ref.lastFpvTarget !== false) {
+          ref.lastFpvTarget = false;
+          ref.card.classList.toggle('fpv-target', false);
+        }
+        const isDowned = Boolean(s.alive && s.downed);
+        if (ref.lastDowned !== isDowned) {
+          ref.lastDowned = isDowned;
+          ref.card.classList.toggle('downed', isDowned);
+        }
+        const isAlive = Boolean(s.alive);
+        if (ref.lastAlive !== isAlive) {
+          ref.lastAlive = isAlive;
+          ref.card.classList.toggle('dead', !isAlive);
+        }
+        const isPanic = Boolean(s.alive && s.panic);
+        if (ref.lastPanic !== isPanic) {
+          ref.lastPanic = isPanic;
+          ref.card.classList.toggle('panic', isPanic);
+        }
+        const isElevated = Boolean(s.isElevated);
+        if (ref.lastElevated !== isElevated) {
+          ref.lastElevated = isElevated;
+          ref.card.classList.toggle('elevated', isElevated);
+        }
 
-      const bpmInt = Math.round(s.bpm);
-      setText(ref.bpm, s.alive ? `${bpmInt}` : '---');
-      ref.bpm.className = `unit-bpm ${bpmInt >= 145 ? 'crit' : (bpmInt >= 112 ? 'high' : '')}`;
+        const bpmInt = isAlive ? Math.round(s.bpm) : -1;
+        if (ref.lastBpmInt !== bpmInt) {
+          ref.lastBpmInt = bpmInt;
+          setText(ref.bpm, isAlive ? `${bpmInt}` : '---');
+        }
+        const rawBpm = Math.round(s.bpm);
+        const bpmCls = `unit-bpm ${rawBpm >= 145 ? 'crit' : (rawBpm >= 112 ? 'high' : '')}`;
+        if (ref.lastBpmCls !== bpmCls) {
+          ref.lastBpmCls = bpmCls;
+          ref.bpm.className = bpmCls;
+        }
 
-      const hpPct = Math.max(0, Math.round((s.hp / s.maxHp) * 100));
-      ref.hpBar.style.width = `${hpPct}%`;
-      ref.hpBar.style.background = hpPct > 55 ? 'var(--phosphor)' : (hpPct > 28 ? 'var(--amber)' : 'var(--red)');
-      const ammoPct = Math.max(0, Math.round((s.ammo / s.maxAmmo) * 100));
-      ref.ammoBar.style.width = `${ammoPct}%`;
-      ref.ammoBar.style.background = ammoPct > 25 ? 'var(--amber)' : 'var(--red)';
-      setText(ref.state, !s.alive ? 'KIA' : (s.downed ? 'CAÍDO' : (shortState[s.state] || s.state)));
+        const hpPct = Math.min(100, Math.max(0, Math.round((s.hp / s.maxHp) * 100)));
+        if (ref.lastHpPct !== hpPct) {
+          ref.lastHpPct = hpPct;
+          ref.hpBar.style.transform = `scaleX(${hpPct / 100})`;
+        }
+        const hpBg = hpPct > 55 ? 'var(--phosphor)' : (hpPct > 28 ? 'var(--amber)' : 'var(--red)');
+        if (ref.lastHpBg !== hpBg) {
+          ref.lastHpBg = hpBg;
+          ref.hpBar.style.background = hpBg;
+        }
 
-      this.drawECG(ref.ecg, s, world.time, this.ecgHistories.get(s.id), 28);
+        const ammoPct = Math.min(100, Math.max(0, Math.round((s.ammo / s.maxAmmo) * 100)));
+        if (ref.lastAmmoPct !== ammoPct) {
+          ref.lastAmmoPct = ammoPct;
+          ref.ammoBar.style.transform = `scaleX(${ammoPct / 100})`;
+        }
+        const ammoBg = ammoPct > 25 ? 'var(--amber)' : 'var(--red)';
+        if (ref.lastAmmoBg !== ammoBg) {
+          ref.lastAmmoBg = ammoBg;
+          ref.ammoBar.style.background = ammoBg;
+        }
+
+        const stateText = !isAlive ? 'KIA' : (s.downed ? 'CAÍDO' : (shortState[s.state] || s.state));
+        if (ref.lastStateText !== stateText) {
+          ref.lastStateText = stateText;
+          setText(ref.state, stateText);
+        }
+
+        if (drawMiniEcg) {
+          this.drawECG(ref.ecg, s, world.time, this.ecgHistories.get(s.id), ref.ecgCtx);
+        }
+      }
     }
 
     // Overlay FPV
-    if (scene.cameraMode === 'fpv' && fpvSoldierId) {
+    if (inFpv && fpvSoldierId) {
       const activeSoldier = world.soldiers.find((s) => s.id === fpvSoldierId);
       if (activeSoldier) this.updateFpvHud(world, scene, activeSoldier);
     }
@@ -523,30 +642,47 @@ export class TacticalHUD {
 
     const bpmInt = Math.round(s.bpm);
     setText(this.el.fpvBpm, s.alive ? `${bpmInt} BPM` : 'KIA');
-    this.el.fpvBpm.className = `unit-bpm ${bpmInt >= 145 ? 'crit' : (bpmInt >= 112 ? 'high' : '')}`;
+    const fpvBpmCls = `unit-bpm ${bpmInt >= 145 ? 'crit' : (bpmInt >= 112 ? 'high' : '')}`;
+    if (this.el.fpvBpm.className !== fpvBpmCls) this.el.fpvBpm.className = fpvBpmCls;
 
-    const hpPct = Math.max(0, Math.round((s.hp / s.maxHp) * 100));
+    const hpPct = Math.min(100, Math.max(0, Math.round((s.hp / s.maxHp) * 100)));
     setText(this.el.fpvHpVal, `${Math.max(0, Math.round(s.hp))} / ${s.maxHp}`);
-    this.el.fpvHpBar.style.width = `${hpPct}%`;
-    this.el.fpvHpBar.style.background = hpPct > 55 ? 'var(--phosphor)' : (hpPct > 28 ? 'var(--amber)' : 'var(--red)');
+    if (this.lastFpvHpPct !== hpPct) {
+      this.lastFpvHpPct = hpPct;
+      this.el.fpvHpBar.style.transform = `scaleX(${hpPct / 100})`;
+    }
+    const fpvHpBg = hpPct > 55 ? 'var(--phosphor)' : (hpPct > 28 ? 'var(--amber)' : 'var(--red)');
+    if (this.lastFpvHpBg !== fpvHpBg) {
+      this.lastFpvHpBg = fpvHpBg;
+      this.el.fpvHpBar.style.background = fpvHpBg;
+    }
     setText(this.el.fpvState, !s.alive ? 'CAÍDO (KIA)' : (s.downed ? 'HERIDO GRAVE · ESPERANDO MÉDICO' : `${s.state}${s.panic ? ' · PÁNICO' : ''}`));
 
     setText(this.el.fpvWeaponLabel, WEAPON_LABELS[s.role] || 'CARABINA TÁCTICA');
     setText(this.el.fpvKillsBadge, `${s.range ?? 20}M · ${s.damage ?? 20} DMG`);
-    const ammoPct = Math.max(0, Math.round((s.ammo / s.maxAmmo) * 100));
+    const ammoPct = Math.min(100, Math.max(0, Math.round((s.ammo / s.maxAmmo) * 100)));
     setText(this.el.fpvAmmoVal, String(Math.max(0, Math.round(s.ammo))).padStart(3, '0'));
-    this.el.fpvAmmoVal.className = `mono ${ammoPct > 25 ? 'amber' : 'danger-text'}`;
+    const fpvAmmoCls = `mono ${ammoPct > 25 ? 'amber' : 'danger-text'}`;
+    if (this.el.fpvAmmoVal.className !== fpvAmmoCls) this.el.fpvAmmoVal.className = fpvAmmoCls;
     setText(this.el.fpvAmmoMax, `/ ${s.maxAmmo}`);
-    this.el.fpvAmmoBar.style.width = `${ammoPct}%`;
-    this.el.fpvAmmoBar.style.background = ammoPct > 25 ? 'var(--amber)' : 'var(--red)';
+    if (this.lastFpvAmmoPct !== ammoPct) {
+      this.lastFpvAmmoPct = ammoPct;
+      this.el.fpvAmmoBar.style.transform = `scaleX(${ammoPct / 100})`;
+    }
+    const fpvAmmoBg = ammoPct > 25 ? 'var(--amber)' : 'var(--red)';
+    if (this.lastFpvAmmoBg !== fpvAmmoBg) {
+      this.lastFpvAmmoBg = fpvAmmoBg;
+      this.el.fpvAmmoBar.style.background = fpvAmmoBg;
+    }
 
-    this.drawECG(this.el.fpvEcg, s, world.time, this.fpvEcgHistory, 48);
+    this.drawECG(this.el.fpvEcg, s, world.time, this.fpvEcgHistory, this.fpvEcgCtx);
   }
 
-  drawECG(canvas, s, time, hist, maxLen = 32) {
+  drawECG(canvas, s, time, hist, ctxArg = null) {
     if (!canvas || !hist || hist.frameTime === time) return;
     hist.frameTime = time;
-    const ctx = canvas.getContext('2d',{alpha:false});
+    const ctx = ctxArg || canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
     const w = canvas.width;
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
@@ -567,36 +703,57 @@ export class TacticalHUD {
     if (phase < 0.35) y = h * 0.14;
     else if (phase < 0.6) y = h * 0.88;
     else if (phase < 0.9) y = h * 0.36;
-    hist.push(y);
-    if (hist.length > maxLen) hist.shift();
+
+    const { data, size } = hist;
+    let head = hist.head;
+    data[head] = y;
+    head = (head + 1) % size;
+    hist.head = head;
 
     ctx.strokeStyle = s.downed || s.panic ? '#eb4d3d' : (s.bpm >= 115 ? '#f2b441' : '#58e38c');
     ctx.lineWidth = 1.3;
     ctx.beginPath();
-    for (let i = 0; i < hist.length; i++) {
-      const px = (i / Math.max(1, hist.length - 1)) * w;
-      if (i === 0) ctx.moveTo(px, hist[i]);
-      else ctx.lineTo(px, hist[i]);
+    const denom = Math.max(1, size - 1);
+    for (let i = 0; i < size; i++) {
+      const px = (i / denom) * w;
+      const py = data[(head + i) % size];
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
     }
     ctx.stroke();
   }
 
   renderWorldOverlay(world, scene) {
-    const tags = this.tags ??= [];
+    const tags = this.tags;
+    const tagState = this.tagState;
     let used = 0;
     const add = (pt, cls, text) => {
       let node = tags[used];
+      let st = tagState[used];
       if (!node) {
         node = document.createElement('div');
         this.el.worldOverlay.appendChild(node);
         tags.push(node);
+        st = { cls: '', x: NaN, y: NaN, hidden: false };
+        tagState.push(st);
       }
       used++;
-      if (node.className !== cls) node.className = cls;
-      setText(node,text);
-      node.hidden = false;
-      node.style.left = Math.round(pt.x)+'px';
-      node.style.top = Math.round(pt.y)+'px';
+      if (st.cls !== cls) {
+        node.className = cls;
+        st.cls = cls;
+      }
+      setText(node, text);
+      if (st.hidden) {
+        node.hidden = false;
+        st.hidden = false;
+      }
+      const x = Math.round(pt.x);
+      const y = Math.round(pt.y);
+      if (st.x !== x || st.y !== y) {
+        node.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -100%)`;
+        st.x = x;
+        st.y = y;
+      }
     };
 
     for (const b of world.bubbles) {
@@ -635,7 +792,13 @@ export class TacticalHUD {
       add(pt,`world-tag civ`,`${c.escorted ? 'EVACUANDO' : 'CIVIL · RESCATE'}`);
     }
 
-    for (let i=used; i<tags.length; i++) tags[i].hidden=true;
+    for (let i = used; i < tags.length; i++) {
+      const st = tagState[i];
+      if (!st.hidden) {
+        tags[i].hidden = true;
+        st.hidden = true;
+      }
+    }
   }
 
   showAAR(world) {

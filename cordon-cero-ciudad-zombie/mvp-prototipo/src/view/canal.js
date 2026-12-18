@@ -153,8 +153,11 @@ export function detailBridge(view) {
   boat.name='Canal · lancha de rescate';
   boat.position.set(-18,.156,38.127);
   boat.rotation.y=.076;
+  let lastBoatTime=NaN;
   boat.onBeforeRender=()=>{
     const t=view.world.time;
+    if(t===lastBoatTime) return;
+    lastBoatTime=t;
     boat.position.y=.156+.047*Math.sin(1.7*t);
     boat.rotation.x=.037*Math.sin(t*1.35);
     boat.rotation.z=.019*Math.cos(t*1.71);

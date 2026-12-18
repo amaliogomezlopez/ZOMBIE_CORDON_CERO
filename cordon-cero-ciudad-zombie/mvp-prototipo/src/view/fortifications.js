@@ -4,7 +4,16 @@ import { ink, steel, rim, yellow, assembly } from './arsenalStyle.js';
 import { createCanvasTexture } from './textures.js';
 
 const canvasTints = [0xddbd85, 0xaca56f, 0xc3ac77, 0xe7d29a, 0xc3b27e];
-let cloth;
+let cloth, intactMat, damagedMat;
+
+function barricadeMats() {
+  if (!intactMat) {
+    const map = canvasMap();
+    intactMat = new THREE.MeshLambertMaterial({vertexColors:true, map, color:0xffffff});
+    damagedMat = new THREE.MeshLambertMaterial({vertexColors:true, map, color:0x9c6044});
+  }
+  return { intactMat, damagedMat };
+}
 
 // Two continuous strips wrap the sacks. The darkest marks are kept chunky
 // enough to survive the mip levels used by the overhead camera.
@@ -153,17 +162,26 @@ export function buildBarricade(b) {
   for (let i=seam; i<k.uv.length; i+=2) {
     k.uv[i] = .009; k.uv[i+1] = .98;
   }
-  const mat = new THREE.MeshLambertMaterial({vertexColors:true, map:canvasMap()});
-  const bags = k.mesh(mat, false);
+  const { intactMat, damagedMat } = barricadeMats();
+  let damaged = false;
+  const bags = k.mesh(intactMat, false);
   const wire = razorWire(width);
   bags.position.y = .46;
   wire.position.y = .92;
   grp.add(bags, wire);
   grp.position.set(b.x, 0, b.z);
   grp.rotation.y = -b.angle;
-  return { grp, bags, wire, dispose() {
-    bags.geometry.dispose();
-    mat.dispose();
-    wire.geometry.dispose();
-  }};
+  return {
+    grp, bags, wire,
+    setDamaged(isDamaged) {
+      const flag = Boolean(isDamaged);
+      if (flag === damaged) return;
+      damaged = flag;
+      bags.material = flag ? damagedMat : intactMat;
+    },
+    dispose() {
+      bags.geometry.dispose();
+      wire.geometry.dispose();
+    }
+  };
 }

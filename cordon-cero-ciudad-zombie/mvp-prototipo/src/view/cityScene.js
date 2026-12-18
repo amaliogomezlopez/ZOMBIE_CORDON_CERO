@@ -72,6 +72,24 @@ const MAX_DEBRIS_INSTANCES = 240;
 const MAX_ACID_POOL = 48;
 const MAX_SCREAM_POOL = 24;
 
+function markAttrRange(attr, itemCount, itemSize) {
+  if (!attr || itemCount <= 0) return;
+  if (typeof attr.clearUpdateRanges === 'function') {
+    attr.clearUpdateRanges();
+    attr.addUpdateRange(0, itemCount * itemSize);
+  }
+  attr.needsUpdate = true;
+}
+
+function disposeFallbackGeos(obj) {
+  if (!obj) return;
+  obj.traverse((child) => {
+    if (child.geometry && typeof child.geometry.dispose === 'function') {
+      child.geometry.dispose();
+    }
+  });
+}
+
 export class CityScene {
   constructor(container, world) {
     this.container = container;
@@ -192,6 +210,34 @@ export class CityScene {
     this.sharedFlarePoolGeo = new THREE.PlaneGeometry(14, 14);
     this.sharedCivRingGeo = new THREE.RingGeometry(0.55, 0.74, 18);
     this.sharedCivRingMat = new THREE.MeshBasicMaterial({ color: 0x59c8e8, side: THREE.DoubleSide, transparent: true, opacity: 0.88 });
+    this.sharedFlashMatOn = new THREE.MeshBasicMaterial({
+      map: this.flashBeamTex,
+      transparent: true,
+      opacity: 0.2,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    this.sharedFlashMatOff = new THREE.MeshBasicMaterial({
+      map: this.flashBeamTex,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    this.sharedSelRingMat = new THREE.MeshBasicMaterial({ color: 0xf2b441, side: THREE.DoubleSide, transparent: true, opacity: 0.92 });
+    this._activeSet = new Set();
+    this._raycaster = new THREE.Raycaster();
+    this._ndc = new THREE.Vector2();
+    this._groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    this._rayHit = new THREE.Vector3();
+    this._domRect = null;
+    this._tacNextUpdate = 0;
+    this._lastTacSimTime = -1;
+    this._lastTacTurrets = -1;
+    this._prevPowerOnline = null;
+    this._prevEmergencyBlink = null;
 
     // Dynamic mesh maps
     this.soldierMeshes = new Map();
@@ -314,6 +360,7 @@ export class CityScene {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this._domRect = this.renderer.domElement.getBoundingClientRect();
   }
 
   // ==================== CAMERA MODES & FPV ====================
@@ -593,31 +640,22 @@ export class CityScene {
     this.emergencyLight.position.set(0, 8, 8);
     this.scene.add(this.emergencyLight);
 
-    // Muzzle flash dynamic lights (kept lean for smooth FPS across all GPUs)
-    for (let i = 0; i < 2; i++) {
-      const pl = new THREE.PointLight(0xffcb6e, 0, 20, 1.7);
-      pl.position.set(0, -10, 0);
-      this.scene.add(pl);
-      this.flashPool.push(pl);
-    }
+    // Muzzle flash dynamic light (1 shared light for brightest active muzzle flash)
+    const muzzleLight = new THREE.PointLight(0xffcb6e, 0, 22, 1.65);
+    muzzleLight.position.set(0, -10, 0);
+    this.scene.add(muzzleLight);
+    this.flashPool.push(muzzleLight);
 
-    // Warm amber explosion flash lights (controlled so closeups never wash out to white)
-    for (let i = 0; i < 2; i++) {
-      const pl = new THREE.PointLight(0xffab4a, 0, 32, 1.45);
-      pl.position.set(0, -10, 0);
-      this.scene.add(pl);
-      this.explosionFlashPool.push(pl);
-    }
+    // Warm amber explosion flash light (1 shared light for strongest active blast)
+    const blastLight = new THREE.PointLight(0xffab4a, 0, 34, 1.45);
+    blastLight.position.set(0, -10, 0);
+    this.scene.add(blastLight);
+    this.explosionFlashPool.push(blastLight);
 
     // Burning SUV glow
     this.burnLight = new THREE.PointLight(0xff7724, 11, 24, 1.45);
     this.burnLight.position.set(-20.5, 2.5, -2.2);
     this.scene.add(this.burnLight);
-
-    // Helipad / south bridge cyan guide glow
-    this.bridgeGlow = new THREE.PointLight(0x52c8ff, 4.5, 26, 1.4);
-    this.bridgeGlow.position.set(0, 4.8, 30.2);
-    this.scene.add(this.bridgeGlow);
   }
 
   // ==================== ENVIRONMENT & SNIPER PLATFORMS ====================
@@ -900,8 +938,8 @@ export class CityScene {
       this.scene.add(bulb);
       this.lampBulbs.push(bulb);
       let light = null;
-      if (Math.abs(lp.z) < 12) {
-        light = new THREE.PointLight(0xffaa4b, 19, 24, 1.32);
+      if ((lp.x < 0 && lp.z === -9.5) || (lp.x > 0 && lp.z === 9.5)) {
+        light = new THREE.PointLight(0xffaa4b, 22, 30, 1.25);
         light.position.set(bulb.position.x, 5.53, lp.z);
         this.scene.add(light);
       }
@@ -1012,9 +1050,13 @@ export class CityScene {
     const fobBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 8), new THREE.MeshBasicMaterial({ color: 0x52ff9a }));
     fobBeacon.position.set(fob.x + 3.2, 9.6, fob.z + 2.8);
     this.scene.add(fobBeacon);
-    this.fobLight = new THREE.PointLight(0x78e8a2, 6.5, 18, 1.5);
-    this.fobLight.position.set(fob.x, 3.8, fob.z);
-    this.scene.add(this.fobLight);
+    const fobPool = new THREE.Mesh(
+      new THREE.PlaneGeometry(11, 11),
+      new THREE.MeshBasicMaterial({ map: this.glowGreen, transparent: true, opacity: 0.18, depthWrite: false, blending: THREE.AdditiveBlending })
+    );
+    fobPool.rotation.x = -Math.PI / 2;
+    fobPool.position.set(fob.x, 0.045, fob.z);
+    this.scene.add(fobPool);
 
     // Medical cross + FirstAidKit.glb slots at FOB medZone
     const crossMat = new THREE.MeshBasicMaterial({ color: 0xe84a3c });
@@ -1055,9 +1097,17 @@ export class CityScene {
       coil.position.set(gen.x + i * 1.0, 2.25, gen.z);
       this.scene.add(coil);
     }
-    this.genLight = new THREE.PointLight(0x45e8ff, 8.5, 17, 1.5);
-    this.genLight.position.set(gen.x, 3.2, gen.z);
-    this.scene.add(this.genLight);
+    this.genPoolMat = new THREE.MeshBasicMaterial({
+      map: this.glowCyan,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const genPool = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), this.genPoolMat);
+    genPool.rotation.x = -Math.PI / 2;
+    genPool.position.set(gen.x, 0.05, gen.z);
+    this.scene.add(genPool);
 
     // Metro grates (weldable)
     for (const g of this.world.grates) {
@@ -1142,19 +1192,13 @@ export class CityScene {
       const barB = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.2, 0.26), new THREE.MeshBasicMaterial({ color: colB }));
       barB.position.set(0.34, barY, barZ);
       grp.add(barB);
-      // Real PointLight only on the central intersection cop-1 & firetruck; others use additive pools for lean FPS
-      let pLight = null;
-      if (v.id === 'cop-1' || v.id === 'fire-1') {
-        pLight = new THREE.PointLight(colB, 7.5, 18, 1.5);
-        pLight.position.set(0, barY + 0.7, barZ);
-        grp.add(pLight);
-      }
+      // Emergency vehicles use additive asphalt light pools to keep the PointLight budget lean
       const pPool = new THREE.Mesh(
         new THREE.PlaneGeometry(12, 12),
         new THREE.MeshBasicMaterial({
           map: v.type === 'police' ? this.glowBlue : this.glowRed,
           transparent: true,
-          opacity: 0.24,
+          opacity: 0.26,
           depthWrite: false,
           blending: THREE.AdditiveBlending,
         })
@@ -1164,9 +1208,10 @@ export class CityScene {
       grp.add(pPool);
       emergencyRig = {
         type: v.type,
-        barA, barB, pLight, pPool,
+        barA, barB, pPool,
         colA, colB,
         phase: Math.random() * Math.PI * 2,
+        lastAOn: null,
       };
       this.emergencyBars.push(emergencyRig);
     }
@@ -1252,8 +1297,6 @@ export class CityScene {
       beam.position.set(sx, 0.16, -8.2);
       grp.add(beam);
     }
-    this.truckLight = new THREE.PointLight(0xffe09c, 0, 22, 1.5);
-    this.scene.add(this.truckLight);
     grp.visible = false;
     this.scene.add(grp);
     this.truckMesh = grp;
@@ -1272,14 +1315,12 @@ export class CityScene {
       const vis = this.models.createVehicleVisual(entry.v.type);
       if (vis && vis.root && vis.isGLB) {
         entry.modelWrap.remove(entry.fallback);
+        disposeFallbackGeos(entry.fallback);
         entry.modelWrap.add(vis.root);
         entry.upgraded = true;
         if (entry.emergencyRig && vis.size && vis.size.y > 0.5) {
           entry.emergencyRig.barA.position.y = vis.size.y + 0.08;
           entry.emergencyRig.barB.position.y = vis.size.y + 0.08;
-          if (entry.emergencyRig.pLight) {
-            entry.emergencyRig.pLight.position.y = vis.size.y + 0.65;
-          }
         }
       }
     }
@@ -1288,6 +1329,7 @@ export class CityScene {
     const truckVis = this.models.createVehicleVisual('truck');
     if (truckVis && truckVis.root && truckVis.isGLB) {
       this.truckModelWrap.remove(this.truckFallback);
+      disposeFallbackGeos(this.truckFallback);
       this.truckModelWrap.add(truckVis.root);
     }
 
@@ -1298,6 +1340,7 @@ export class CityScene {
       if (vis && vis.root && vis.isGLB) {
         vis.root.rotation.y = -Math.PI / 2;
         tl.grp.remove(tl.fallback);
+        disposeFallbackGeos(tl.fallback);
         tl.grp.add(vis.root);
         if (vis.size && vis.size.y > 2) {
           const top = vis.size.y;
@@ -1314,6 +1357,7 @@ export class CityScene {
       const vis = this.models.createPropVisual('stop');
       if (vis && vis.root && vis.isGLB) {
         item.slot.remove(item.fallback);
+        disposeFallbackGeos(item.fallback);
         item.slot.add(vis.root);
       }
     }
@@ -1321,6 +1365,7 @@ export class CityScene {
       const vis = this.models.createPropVisual('propane');
       if (vis && vis.root && vis.isGLB) {
         item.slot.remove(item.fallback);
+        disposeFallbackGeos(item.fallback);
         item.slot.add(vis.root);
       }
     }
@@ -1328,6 +1373,7 @@ export class CityScene {
       const vis = this.models.createPropVisual('firstaid');
       if (vis && vis.root && vis.isGLB) {
         item.slot.remove(item.fallback);
+        disposeFallbackGeos(item.fallback);
         item.slot.add(vis.root);
       }
     }
@@ -1336,6 +1382,7 @@ export class CityScene {
       if (vis && vis.root && vis.isGLB) {
         vis.root.rotation.y = item.rot;
         item.slot.remove(item.fallback);
+        disposeFallbackGeos(item.fallback);
         item.slot.add(vis.root);
       }
     }
@@ -1388,6 +1435,7 @@ export class CityScene {
     this.tacCanvas = document.createElement('canvas');
     this.tacCanvas.width = 256;
     this.tacCanvas.height = 256;
+    this.tacCtx = this.tacCanvas.getContext('2d');
     this.tacTex = new THREE.CanvasTexture(this.tacCanvas);
     this.tacPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE),
@@ -1447,7 +1495,7 @@ export class CityScene {
     // Sistema balístico 3D instanciado: proyectiles físicos viajando uno detrás de otro,
     // estela cónica translúcida, casquillos de latón, anillos Mach y estelas de francotirador.
     this.activeBullets = [];
-    this.seenTracerIds = new Set();
+    this.lastSeenTracerId = 0;
     this.activeCasings = [];
     this.activeVapors = [];
     this.activeContrails = [];
@@ -1516,25 +1564,24 @@ export class CityScene {
     this.casingMesh.count = 0;
     this.scene.add(this.casingMesh);
 
-    // 4. Anillos de condensación Mach (exclusivos de francotirador)
+    // 4. Anillos de condensación Mach (instanciado en 1 draw call)
     const vaporGeo = new THREE.TorusGeometry(0.42, 0.045, 5, 14);
-    this.vaporPool = [];
-    for (let i = 0; i < MAX_VAPORS; i++) {
-      const ring = new THREE.Mesh(
-        vaporGeo,
-        new THREE.MeshBasicMaterial({
-          color: 0xd9f9ff,
-          transparent: true,
-          opacity: 0,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-          toneMapped: false,
-        })
-      );
-      ring.visible = false;
-      this.scene.add(ring);
-      this.vaporPool.push(ring);
-    }
+    const vaporMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 1,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.vaporMesh = new THREE.InstancedMesh(vaporGeo, vaporMat, MAX_VAPORS);
+    this.vaporMesh.count = 0;
+    this.vaporMesh.visible = false;
+    this.vaporMesh.frustumCulled = false;
+    this.vaporMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.vaporMesh.setColorAt(0, new THREE.Color(0xd9f9ff));
+    this.vaporMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    this.fx.add(this.vaporMesh);
 
     // 5. Estelas de vapor muy finas y efímeras para disparos de francotirador
     const cPos = new Float32Array(MAX_CONTRAILS * 6);
@@ -1640,20 +1687,13 @@ export class CityScene {
   }
 
   updateBallisticVfx(w, dt) {
-    // 1. Ingerir disparos nuevos emitidos por la simulación
+    // 1. Ingerir disparos nuevos emitidos por la simulación (monotonic integer ID, zero Set churn)
     const trList = w.tracers || [];
     for (let i = 0; i < trList.length; i++) {
       const tr = trList[i];
-      const key = tr.id !== undefined ? tr.id : `${tr.x1.toFixed(2)}_${tr.z1.toFixed(2)}_${tr.x2.toFixed(2)}_${tr.z2.toFixed(2)}`;
-      if (this.seenTracerIds.has(key)) continue;
-      this.seenTracerIds.add(key);
-      if (this.seenTracerIds.size > 1600) {
-        const it = this.seenTracerIds.values();
-        for (let k = 0; k < 400; k++) {
-          const nxt = it.next();
-          if (nxt.done) break;
-          this.seenTracerIds.delete(nxt.value);
-        }
+      if (tr.id !== undefined) {
+        if (tr.id <= this.lastSeenTracerId) continue;
+        this.lastSeenTracerId = tr.id;
       }
       this._spawnBallisticTracer(tr);
     }
@@ -1723,11 +1763,15 @@ export class CityScene {
     }
     this.activeBullets.length = wWrite;
     this.bulletMesh.count = bCount;
-    this.bulletMesh.instanceMatrix.needsUpdate = true;
-    if (this.bulletMesh.instanceColor) this.bulletMesh.instanceColor.needsUpdate = true;
+    this.bulletMesh.visible = bCount > 0;
     this.bulletWakeMesh.count = bCount;
-    this.bulletWakeMesh.instanceMatrix.needsUpdate = true;
-    if (this.bulletWakeMesh.instanceColor) this.bulletWakeMesh.instanceColor.needsUpdate = true;
+    this.bulletWakeMesh.visible = bCount > 0;
+    if (bCount > 0) {
+      markAttrRange(this.bulletMesh.instanceMatrix, bCount, 16);
+      if (this.bulletMesh.instanceColor) markAttrRange(this.bulletMesh.instanceColor, bCount, 3);
+      markAttrRange(this.bulletWakeMesh.instanceMatrix, bCount, 16);
+      if (this.bulletWakeMesh.instanceColor) markAttrRange(this.bulletWakeMesh.instanceColor, bCount, 3);
+    }
 
     // 3. Actualizar casquillos de latón rebotando en el asfalto mojado
     let cCount = 0;
@@ -1767,30 +1811,39 @@ export class CityScene {
     }
     this.activeCasings.length = cWrite;
     this.casingMesh.count = cCount;
-    this.casingMesh.instanceMatrix.needsUpdate = true;
+    this.casingMesh.visible = cCount > 0;
+    if (cCount > 0) markAttrRange(this.casingMesh.instanceMatrix, cCount, 16);
 
-    // 4. Anillos de vapor Mach de francotirador
+    // 4. Anillos de vapor Mach de francotirador (InstancedMesh)
     let vWrite = 0;
     for (let i = 0; i < this.activeVapors.length; i++) {
       const v = this.activeVapors[i];
       v.age += dt;
       if (v.age >= v.maxAge) continue;
       this.activeVapors[vWrite++] = v;
+      if (vWrite <= MAX_VAPORS) {
+        const u = v.age / v.maxAge;
+        const idx = vWrite - 1;
+        dummy.position.set(v.x, v.y, v.z);
+        this._tmpDir.set(v.nx, v.ny, v.nz);
+        this._tmpQuat.setFromUnitVectors(this._tmpUp, this._tmpDir);
+        dummy.quaternion.copy(this._tmpQuat);
+        const sc = v.startScale + (v.endScale - v.startScale) * u;
+        dummy.scale.set(sc, sc, 1);
+        dummy.updateMatrix();
+        this.vaporMesh.setMatrixAt(idx, dummy.matrix);
+        const alpha = (1 - u) * (1 - u) * 0.42;
+        this._tmpColor.setRGB(0.85 * alpha, 0.97 * alpha, 1.0 * alpha);
+        this.vaporMesh.setColorAt(idx, this._tmpColor);
+      }
     }
     this.activeVapors.length = vWrite;
-    for (let i = 0; i < MAX_VAPORS; i++) {
-      const ring = this.vaporPool[i];
-      const v = this.activeVapors[i];
-      if (!v) { ring.visible = false; continue; }
-      const u = v.age / v.maxAge;
-      ring.visible = true;
-      ring.position.set(v.x, v.y, v.z);
-      this._tmpDir.set(v.nx, v.ny, v.nz);
-      this._tmpQuat.setFromUnitVectors(this._tmpUp, this._tmpDir);
-      ring.quaternion.copy(this._tmpQuat);
-      const sc = v.startScale + (v.endScale - v.startScale) * u;
-      ring.scale.set(sc, sc, 1);
-      ring.material.opacity = (1 - u) * (1 - u) * 0.42;
+    const vCount = Math.min(MAX_VAPORS, vWrite);
+    this.vaporMesh.count = vCount;
+    this.vaporMesh.visible = vCount > 0;
+    if (vCount > 0) {
+      markAttrRange(this.vaporMesh.instanceMatrix, vCount, 16);
+      if (this.vaporMesh.instanceColor) markAttrRange(this.vaporMesh.instanceColor, vCount, 3);
     }
 
     // 5. Estelas vaporosas efímeras de francotirador (se disipan con el viento)
@@ -1817,34 +1870,48 @@ export class CityScene {
       ctCol[o + 3] = 0.18 * fade; ctCol[o + 4] = 0.48 * fade; ctCol[o + 5] = 0.62 * fade;
     }
     this.activeContrails.length = ctWrite;
-    this.contrailLines.geometry.attributes.position.needsUpdate = true;
-    this.contrailLines.geometry.attributes.color.needsUpdate = true;
+    this.contrailLines.visible = ctWrite > 0;
     this.contrailLines.geometry.setDrawRange(0, ctWrite * 2);
+    if (ctWrite > 0) {
+      markAttrRange(this.contrailLines.geometry.attributes.position, ctWrite * 2, 3);
+      markAttrRange(this.contrailLines.geometry.attributes.color, ctWrite * 2, 3);
+    }
   }
 
   buildExplosionPool() {
-    this.explosionPool = [];
-    this.explosionSeenSet = new Set();
-    for (let i = 0; i < MAX_EXPLOSION_POOL; i++) {
-      const grp = new THREE.Group();
-      const ring = new THREE.Mesh(
-        this.sharedRingGeo,
-        new THREE.MeshBasicMaterial({ color: 0xffb854, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false })
-      );
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.22;
-      grp.add(ring);
+    this.lastSeenExplosionId = 0;
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 1,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.explosionRingMesh = new THREE.InstancedMesh(this.sharedRingGeo, ringMat, MAX_EXPLOSION_POOL);
+    this.explosionRingMesh.count = 0;
+    this.explosionRingMesh.visible = false;
+    this.explosionRingMesh.frustumCulled = false;
+    this.explosionRingMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.explosionRingMesh.setColorAt(0, new THREE.Color(0xffb854));
+    this.explosionRingMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    this.fx.add(this.explosionRingMesh);
 
-      const core = new THREE.Sprite(
-        new THREE.SpriteMaterial({ map: this.glowWhite, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })
-      );
-      grp.add(core);
-
-
-      grp.visible = false;
-      this.scene.add(grp);
-      this.explosionPool.push({ grp, ring, core });
-    }
+    const coreMat = new THREE.MeshBasicMaterial({
+      map: this.glowWhite,
+      transparent: true,
+      opacity: 1,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.explosionCoreMesh = new THREE.InstancedMesh(this.sharedDecalPlaneGeo, coreMat, MAX_EXPLOSION_POOL);
+    this.explosionCoreMesh.count = 0;
+    this.explosionCoreMesh.visible = false;
+    this.explosionCoreMesh.frustumCulled = false;
+    this.explosionCoreMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.explosionCoreMesh.setColorAt(0, new THREE.Color(0xffffff));
+    this.explosionCoreMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    this.fx.add(this.explosionCoreMesh);
   }
 
   buildDebrisPool() {
@@ -1865,45 +1932,45 @@ export class CityScene {
   }
 
   buildAcidPool() {
-    this.acidPool = [];
-    const haloMatBase = new THREE.SpriteMaterial({
+    this.acidOrbMesh = new THREE.InstancedMesh(this.sharedAcidGeo, this.sharedAcidMat, MAX_ACID_POOL);
+    this.acidOrbMesh.count = 0;
+    this.acidOrbMesh.visible = false;
+    this.acidOrbMesh.frustumCulled = false;
+    this.acidOrbMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.fx.add(this.acidOrbMesh);
+
+    const haloMat = new THREE.MeshBasicMaterial({
       map: this.acidTex,
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       opacity: 0.46,
     });
-    for (let i = 0; i < MAX_ACID_POOL; i++) {
-      const grp = new THREE.Group();
-      const orb = new THREE.Mesh(this.sharedAcidGeo, this.sharedAcidMat);
-      grp.add(orb);
-      const halo = new THREE.Sprite(haloMatBase);
-      halo.scale.set(0.36, 0.36, 1);
-      grp.add(halo);
-      grp.visible = false;
-      this.scene.add(grp);
-      this.acidPool.push(grp);
-    }
+    this.acidHaloMesh = new THREE.InstancedMesh(this.sharedDecalPlaneGeo, haloMat, MAX_ACID_POOL);
+    this.acidHaloMesh.count = 0;
+    this.acidHaloMesh.visible = false;
+    this.acidHaloMesh.frustumCulled = false;
+    this.acidHaloMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.fx.add(this.acidHaloMesh);
   }
 
   buildScreamPool() {
-    this.screamPool = [];
-    for (let i = 0; i < MAX_SCREAM_POOL; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xff3b5c,
-        transparent: true,
-        opacity: 0.75,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      });
-      const ring = new THREE.Mesh(this.sharedScreamRingGeo, mat);
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.26;
-      ring.visible = false;
-      this.scene.add(ring);
-      this.screamPool.push(ring);
-    }
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 1,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.screamMesh = new THREE.InstancedMesh(this.sharedScreamRingGeo, mat, MAX_SCREAM_POOL);
+    this.screamMesh.count = 0;
+    this.screamMesh.visible = false;
+    this.screamMesh.frustumCulled = false;
+    this.screamMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.screamMesh.setColorAt(0, new THREE.Color(0xff3b5c));
+    this.screamMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    this.fx.add(this.screamMesh);
   }
 
   spawnParticle(x,y,z,map,scale,vy,life,opts) {
@@ -1920,18 +1987,8 @@ export class CityScene {
     contact.position.y=.025;
     grp.add(visual.root,contact);
 
-    // Soft tactical flashlight beam on ground (+X local)
-    const flash = new THREE.Mesh(
-      this.sharedFlashPlaneGeo,
-      new THREE.MeshBasicMaterial({
-        map: this.flashBeamTex,
-        transparent: true,
-        opacity: 0.3,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        side: THREE.DoubleSide,
-      })
-    );
+    // Soft tactical flashlight beam on ground (+X local) — shared material
+    const flash = new THREE.Mesh(this.sharedFlashPlaneGeo, this.sharedFlashMatOn);
     flash.rotation.x = -Math.PI / 2;
     flash.position.set(4.5, 0.14, 0.1);
     grp.add(flash);
@@ -1942,11 +1999,8 @@ export class CityScene {
     crate.visible = false;
     grp.add(crate);
 
-    // Selection ring
-    const selRing = new THREE.Mesh(
-      this.sharedSelRingGeo,
-      new THREE.MeshBasicMaterial({ color: 0xf2b441, side: THREE.DoubleSide, transparent: true, opacity: 0.92 })
-    );
+    // Selection ring — shared material
+    const selRing = new THREE.Mesh(this.sharedSelRingGeo, this.sharedSelRingMat);
     selRing.rotation.x = -Math.PI / 2;
     selRing.position.y = 0.08;
     selRing.visible = false;
@@ -1990,9 +2044,7 @@ export class CityScene {
     return { grp, visual, flash, crate, selRing, flashSprite, sniperLaser, laserDot, muzzle: visual.muzzleOffset,
       dispose() {
         visual.dispose();
-        flash.material.dispose();
         flashSprite.material.dispose();
-        selRing.material.dispose();
         laserDot?.material.dispose();
       }
     };
@@ -2047,19 +2099,24 @@ export class CityScene {
     );
     this.scene.fog.color.copy(this.scene.background);
 
-    // Sodium streetlamps
+    // Sodium streetlamps (update bulbs/pools cleanly without per-frame hex churn)
+    const powerChanged = this._prevPowerOnline !== w.power.online;
+    this._prevPowerOnline = w.power.online;
     for (let i = 0; i < this.lampLights.length; i++) {
       const flicker = w.power.online ? 1 : (Math.sin(w.time * 18 + i) > 0.7 ? 0.28 : 0.0);
       if (this.lampLights[i]) {
-        this.lampLights[i].intensity = 18.5 * powerFactor + flicker * 3.5;
+        this.lampLights[i].intensity = 22 * powerFactor + flicker * 3.5;
       }
-      this.lampBulbs[i].material.color.setHex(w.power.online ? 0xffc872 : 0x2c1d13);
+      if (powerChanged) {
+        this.lampBulbs[i].material.color.setHex(w.power.online ? 0xffc872 : 0x2c1d13);
+      }
       if (this.lampPools[i]) this.lampPools[i].material.opacity = w.power.online ? 0.24 : flicker * 0.08;
     }
 
     // Traffic lights cycling (R/A/G; flashing amber on blackout; hide halo when viewed from behind!)
     const cycle = w.time % 14;
     const camPosTL = this.camera.position;
+    const blinkGlobal = Math.sin(w.time * 4.5) > 0;
     for (const tl of this.trafficLightEntries) {
       const fwdX = Math.sin(tl.rot || 0);
       const fwdZ = Math.cos(tl.rot || 0);
@@ -2067,79 +2124,101 @@ export class CityScene {
       const toCamZ = camPosTL.z - tl.grp.position.z;
       const facingFront = (fwdX * toCamX + fwdZ * toCamZ) > -0.2;
       if (!w.power.online) {
-        const blink = Math.sin(w.time * 4.5) > 0;
-        tl.redMat.color.setHex(0x220808);
-        tl.amberMat.color.setHex(blink ? 0xffb336 : 0x261a08);
-        tl.greenMat.color.setHex(0x081e10);
-        if (tl.halo) {
-          tl.halo.visible = blink && facingFront;
-          tl.halo.material.map = this.glowAmber;
-          tl.halo.position.y = tl.bulbs[1].position.y;
+        const key = blinkGlobal ? 'off1' : 'off0';
+        if (tl.lastKey !== key) {
+          tl.lastKey = key;
+          tl.redMat.color.setHex(0x220808);
+          tl.amberMat.color.setHex(blinkGlobal ? 0xffb336 : 0x261a08);
+          tl.greenMat.color.setHex(0x081e10);
+          if (tl.halo) {
+            tl.halo.material.map = this.glowAmber;
+            tl.halo.position.y = tl.bulbs[1].position.y;
+          }
         }
+        if (tl.halo) tl.halo.visible = blinkGlobal && facingFront;
       } else {
         const localT = (cycle + tl.phase * 7) % 14;
         const isGreen = localT < 5.2;
         const isAmber = localT >= 5.2 && localT < 7.0;
-        const isRed = localT >= 7.0;
-        tl.redMat.color.setHex(isRed ? 0xff3b2f : 0x2a0a0a);
-        tl.amberMat.color.setHex(isAmber ? 0xffbe3a : 0x2a1c08);
-        tl.greenMat.color.setHex(isGreen ? 0x36f082 : 0x0a2614);
-        if (tl.halo) {
-          tl.halo.visible = facingFront;
-          tl.halo.material.map = isRed ? this.glowRed : (isAmber ? this.glowAmber : this.glowGreen);
-          tl.halo.position.y = isRed ? tl.bulbs[0].position.y : (isAmber ? tl.bulbs[1].position.y : tl.bulbs[2].position.y);
+        const key = isGreen ? 'g' : (isAmber ? 'a' : 'r');
+        if (tl.lastKey !== key) {
+          tl.lastKey = key;
+          const isRed = key === 'r';
+          tl.redMat.color.setHex(isRed ? 0xff3b2f : 0x2a0a0a);
+          tl.amberMat.color.setHex(isAmber ? 0xffbe3a : 0x2a1c08);
+          tl.greenMat.color.setHex(isGreen ? 0x36f082 : 0x0a2614);
+          if (tl.halo) {
+            tl.halo.material.map = isRed ? this.glowRed : (isAmber ? this.glowAmber : this.glowGreen);
+            tl.halo.position.y = isRed ? tl.bulbs[0].position.y : (isAmber ? tl.bulbs[1].position.y : tl.bulbs[2].position.y);
+          }
         }
+        if (tl.halo) tl.halo.visible = facingFront;
       }
     }
 
     // Neon signs & aviation beacons
-    for (let i = 0; i < this.neonLights.length; i++) {
-      const nl = this.neonLights[i];
-      const flick = w.power.online ? 1 : (Math.sin(w.time * 24 + i * 1.9) > 0.65 ? 0.35 : 0.08);
-      if (nl.washMat) nl.washMat.opacity = nl.baseOpacity * flick;
-      nl.mat.color.setRGB(flick * 0.95 + 0.05, flick * 0.95 + 0.05, flick * 0.95 + 0.05);
+    if (powerChanged || !w.power.online) {
+      for (let i = 0; i < this.neonLights.length; i++) {
+        const nl = this.neonLights[i];
+        const flick = w.power.online ? 1 : (Math.sin(w.time * 24 + i * 1.9) > 0.65 ? 0.35 : 0.08);
+        if (nl.washMat) nl.washMat.opacity = nl.baseOpacity * flick;
+        nl.mat.color.setRGB(flick * 0.95 + 0.05, flick * 0.95 + 0.05, flick * 0.95 + 0.05);
+      }
     }
     const avPulse = Math.sin(w.time * 3.1) > 0.35;
-    for (const ab of this.aviationBeacons) ab.visible = avPulse;
+    if (this._prevAvPulse !== avPulse) {
+      this._prevAvPulse = avPulse;
+      for (const ab of this.aviationBeacons) ab.visible = avPulse;
+    }
     const platPulse = Math.sin(w.time * 4.2) * 0.5 + 0.5;
     for (const pb of this.platformBeacons) {
       pb.material.color.setRGB(0.2 + platPulse * 0.3, 0.75 + platPulse * 0.25, 0.45 + platPulse * 0.2);
     }
 
-    // Blackout emergency light & generator coils
+    // Blackout emergency light & generator coils/pool
     this.emergencyLight.intensity = w.power.online ? 0 : (Math.sin(w.time * 5.2) * 0.5 + 0.5) * 18;
-    this.genCoilMat.color.setHex(w.power.online ? 0x45e8ff : 0xff4236);
-    this.genLight.color.setHex(w.power.online ? 0x45e8ff : 0xff4236);
-    this.genLight.intensity = w.power.online ? 8.5 : (Math.sin(w.time * 8) * 0.5 + 0.5) * 10;
+    if (powerChanged) {
+      this.genCoilMat.color.setHex(w.power.online ? 0x45e8ff : 0xff4236);
+      this.genPoolMat.map = w.power.online ? this.glowCyan : this.glowRed;
+    }
+    this.genPoolMat.opacity = w.power.online ? 0.24 : (Math.sin(w.time * 8) * 0.5 + 0.5) * 0.34;
 
     // Emergency vehicle rotators (police, ambulance, firetruck)
     for (const eb of this.emergencyBars) {
       const spd = eb.type === 'police' ? 11.5 : 8.5;
       const aOn = Math.sin(w.time * spd + eb.phase) > 0;
-      eb.barA.material.color.setHex(aOn ? eb.colA : 0x260c0b);
-      eb.barB.material.color.setHex(!aOn ? eb.colB : 0x0c1926);
-      if (eb.pLight) eb.pLight.color.setHex(aOn ? eb.colA : eb.colB);
-      if (eb.pPool) eb.pPool.material.map = aOn ? this.glowRed : (eb.type === 'police' ? this.glowBlue : (eb.type === 'ambulance' ? this.glowCyan : this.glowAmber));
+      if (eb.lastAOn !== aOn) {
+        eb.lastAOn = aOn;
+        eb.barA.material.color.setHex(aOn ? eb.colA : 0x260c0b);
+        eb.barB.material.color.setHex(!aOn ? eb.colB : 0x0c1926);
+        if (eb.pPool) eb.pPool.material.map = aOn ? this.glowRed : (eb.type === 'police' ? this.glowBlue : (eb.type === 'ambulance' ? this.glowCyan : this.glowAmber));
+      }
     }
 
     // Burning SUV light
     this.burnLight.intensity = 10.0 + Math.sin(w.time * 16) * 2.8 + Math.sin(w.time * 24.2);
 
-    // Muzzle flash PointLights (supports elevated sniper muzzle y!)
-    for (let i = 0; i < this.flashPool.length; i++) {
-      const mf = w.muzzleFlashes[i];
-      const pl = this.flashPool[i];
-      if (mf) {
-        pl.position.set(mf.x, mf.y !== undefined ? mf.y : 1.5, mf.z);
-        pl.intensity = mf.power * 7.5;
+    // Muzzle flash PointLight (single shared light picks brightest active flash)
+    const muzzleLight = this.flashPool[0];
+    if (muzzleLight) {
+      let bestMf = null;
+      for (let i = 0; i < w.muzzleFlashes.length; i++) {
+        const mf = w.muzzleFlashes[i];
+        if (!bestMf || mf.power > bestMf.power) bestMf = mf;
+      }
+      if (bestMf) {
+        muzzleLight.position.set(bestMf.x, bestMf.y !== undefined ? bestMf.y : 1.5, bestMf.z);
+        muzzleLight.intensity = bestMf.power * 8.2;
       } else {
-        pl.intensity = 0;
+        muzzleLight.intensity = 0;
       }
     }
     if (this.fpvRecoil > 0) this.fpvRecoil = Math.max(0, this.fpvRecoil - dt * 5.2);
 
     // 2. Sync Soldiers (including elevated snipers at y=4.5 & FPV hiding!)
-    const activeS = new Set();
+    const activeS = this._activeSet;
+    activeS.clear();
+    const flashMat = w.power.online ? this.sharedFlashMatOn : this.sharedFlashMatOff;
     for (const s of w.soldiers) {
       activeS.add(s.id);
       let m = this.soldierMeshes.get(s.id);
@@ -2162,45 +2241,26 @@ export class CityScene {
       m.selRing.visible = s.selected && !isFpvSelf;
       m.crate.visible = Boolean(s.carryingCrate);
       m.flash.visible = !s.downed && !s.isElevated && sy < 0.5;
-      m.flash.material.opacity = w.power.online ? 0.2 : 0.42;
+      if (m.flash.material !== flashMat) m.flash.material = flashMat;
       m.flashSprite.visible = (s.muzzleTimer || 0) > 0;
       if (m.flashSprite.visible) m.flashSprite.material.rotation = s.ammo * 2.14;
 
       if (m.visual) {
-        const moving = Math.hypot(s.vx || 0, s.vz || 0) > 0.2;
-        m.visual.updateAnim?.(moving, Math.hypot(s.vx || 0, s.vz || 0), s.downed, dt, pose.walkPhase);
+        const spd = Math.hypot(s.vx || 0, s.vz || 0);
+        m.visual.updateAnim?.(spd > 0.2, spd, s.downed, dt, pose.walkPhase);
         m.visual.setHitFlash?.(s.hitFlash || 0, s.panic);
         m.visual.setWeaponRecoil?.(s.recoil || 0);
       }
 
-      // Sniper designation laser (long crisp beam locking onto zombies along aim cone!)
+      // Sniper designation laser (reads s.aimTarget* written by AI — zero per-frame horde scan!)
       if (m.sniperLaser) {
         const showLaser = s.alive && !s.downed && !isFpvSelf;
         m.sniperLaser.visible = showLaser;
         if (showLaser) {
-          let tx = s.aimTargetX;
-          let ty = s.aimTargetY !== undefined ? s.aimTargetY : 1.05;
-          let tz = s.aimTargetZ;
-          if (tx === undefined || tz === undefined) {
-            const ax = Math.cos(s.angle);
-            const az = Math.sin(s.angle);
-            let bestDist = 38;
-            for (const zmb of w.zombies) {
-              if (!zmb.alive) continue;
-              const dx = zmb.x - s.x;
-              const dz = zmb.z - s.z;
-              const proj = dx * ax + dz * az;
-              if (proj < 2 || proj > bestDist) continue;
-              const perp = Math.abs(dx * -az + dz * ax);
-              if (perp < 1.15) {
-                bestDist = proj;
-                tx = zmb.x;
-                tz = zmb.z;
-                ty = zmb.lowProfile ? 0.45 : 1.15;
-              }
-            }
-          }
-          let laserLen = 36;
+          const tx = s.aimTargetX;
+          const ty = s.aimTargetY !== undefined ? s.aimTargetY : 1.05;
+          const tz = s.aimTargetZ;
+          let laserLen = 28;
           let slope = -Math.atan2(sy + m.muzzle.y - 1.0, 22);
           if (tx !== undefined && tz !== undefined) {
             const dx = tx - s.x;
@@ -2235,7 +2295,8 @@ export class CityScene {
     this.horde.update(w.zombies, this.camera, this.motion);
 
     // Staggered sandbags and coiled razor wire.
-    const activeB = new Set();
+    const activeB = this._activeSet;
+    activeB.clear();
     for (const b of w.barricades) {
       activeB.add(b.id);
       let mesh = this.barricadeMeshes.get(b.id);
@@ -2249,7 +2310,8 @@ export class CityScene {
       mesh.bags.position.y = 0.46 * hScale;
       mesh.wire.position.y = .92 * hScale;
       mesh.wire.visible = b.built >= 0.7;
-      mesh.bags.material.color.setHex(b.hp < 50 ? 0x9c6044 : 0xffffff);
+      if (mesh.setDamaged) mesh.setDamaged(b.hp < 50);
+      else mesh.bags.material.color.setHex(b.hp < 50 ? 0x9c6044 : 0xffffff);
     }
     for (const [id, m] of this.barricadeMeshes) {
       if (!activeB.has(id)) {
@@ -2260,7 +2322,8 @@ export class CityScene {
     }
 
     // 5. Turrets
-    const activeT = new Set();
+    const activeT = this._activeSet;
+    activeT.clear();
     for (const t of w.turrets) {
       activeT.add(t.id);
       let m = this.turretMeshes.get(t.id);
@@ -2280,7 +2343,8 @@ export class CityScene {
     }
 
     // 6. Flares
-    const activeF = new Set();
+    const activeF = this._activeSet;
+    activeF.clear();
     this.flareLight.intensity = 0;
     for (const f of w.flares) {
       activeF.add(f.id);
@@ -2331,7 +2395,8 @@ export class CityScene {
       if (m) m.visible = br.alive;
     }
 
-    const activeCr = new Set();
+    const activeCr = this._activeSet;
+    activeCr.clear();
     for (const c of w.cratesOnGround) {
       activeCr.add(c.id);
       let m = this.crateMeshes.get(c.id);
@@ -2359,7 +2424,8 @@ export class CityScene {
     }
 
     // 9. Civilians
-    const activeCiv = new Set();
+    const activeCiv = this._activeSet;
+    activeCiv.clear();
     for (const c of w.civilians) {
       if (!c.alive || c.saved) continue;
       activeCiv.add(c.id);
@@ -2382,10 +2448,8 @@ export class CityScene {
 
     // 10. Supply truck & helicopter ÁGUILA-1 (+ downwash ring!)
     this.truckMesh.visible = Boolean(w.truck && w.truck.active);
-    this.truckLight.intensity = this.truckMesh.visible ? 9.5 : 0;
     if (this.truckMesh.visible) {
       this.truckMesh.position.set(w.truck.x, 0, w.truck.z);
-      this.truckLight.position.set(w.truck.x,1.6,w.truck.z-5.2);
     }
     updateHelicopter(this,w,dt);
     this.syncDecals(w.craters, this.craters, 0.045, 3.2);
@@ -2394,46 +2458,70 @@ export class CityScene {
     // 13. Proyectiles balísticos 3D, estelas cortas, casquillos y vapor de francotirador
     this.updateBallisticVfx(w, dt);
 
-    // 14. Multi-phase Explosions (pooled meshes + dynamic lights + heavy smoke burst!)
+    // 14. Multi-phase Explosions (InstancedMesh rings + cores + 1 shared blast PointLight)
     const exList = w.explosions || [];
-    for (let i = 0; i < this.explosionFlashPool.length; i++) {
-      const pl = this.explosionFlashPool[i];
-      const ex = exList[i];
-      if (ex && ex.age < ex.maxAge * 0.55) {
-        const f = 1 - ex.age / (ex.maxAge * 0.55);
-        pl.position.set(ex.x, 3.0, ex.z);
-        pl.intensity = f * f * 18;
+    const blastLight = this.explosionFlashPool[0];
+    if (blastLight) {
+      let bestEx = null;
+      let bestI = 0;
+      for (let i = 0; i < exList.length; i++) {
+        const ex = exList[i];
+        const cap = (ex.maxAge || 0.7) * 0.55;
+        if (ex.age < cap) {
+          const f = 1 - ex.age / cap;
+          const intensity = f * f * 20;
+          if (intensity > bestI) { bestI = intensity; bestEx = ex; }
+        }
+      }
+      if (bestEx) {
+        blastLight.position.set(bestEx.x, 3.0, bestEx.z);
+        blastLight.intensity = bestI;
       } else {
-        pl.intensity = 0;
+        blastLight.intensity = 0;
       }
     }
-    for (let i = 0; i < MAX_EXPLOSION_POOL; i++) {
-      const slot = this.explosionPool[i];
+    const exCount = Math.min(MAX_EXPLOSION_POOL, exList.length);
+    const dummy = this._dummyObj;
+    const camQuat = this.camera.quaternion;
+    for (let i = 0; i < exCount; i++) {
       const ex = exList[i];
-      if (!ex) {
-        slot.grp.visible = false;
-        continue;
-      }
-      slot.grp.visible = true;
       const p = THREE.MathUtils.clamp(ex.age / (ex.maxAge || 0.7), 0, 1);
       const rad = ex.radius || 6.5;
 
-      slot.grp.position.set(ex.x, 0, ex.z);
-      const rr = 0.8 + (1 - (1-p)**3) * rad;
-      slot.ring.scale.set(rr, rr, 1);
-      slot.ring.material.opacity = (1 - p)**3 * 0.48;
+      const rr = 0.8 + (1 - (1 - p) ** 3) * rad;
+      dummy.position.set(ex.x, 0.22, ex.z);
+      dummy.rotation.set(-Math.PI / 2, 0, 0);
+      dummy.scale.set(rr, rr, 1);
+      dummy.updateMatrix();
+      this.explosionRingMesh.setMatrixAt(i, dummy.matrix);
+      const rAlpha = (1 - p) ** 3 * 0.48;
+      this._tmpColor.setRGB(1.0 * rAlpha, 0.72 * rAlpha, 0.33 * rAlpha);
+      this.explosionRingMesh.setColorAt(i, this._tmpColor);
 
-      slot.core.position.set(0, 1.3 + p * 1.1, 0);
       const cs = Math.max(0.2, rad * (0.42 - p * 0.22));
-      slot.core.scale.set(cs, cs, 1);
-      slot.core.material.opacity = Math.max(0, 0.55 - p * 1.9);
+      dummy.position.set(ex.x, 1.3 + p * 1.1, ex.z);
+      dummy.quaternion.copy(camQuat);
+      dummy.scale.set(cs, cs, 1);
+      dummy.updateMatrix();
+      this.explosionCoreMesh.setMatrixAt(i, dummy.matrix);
+      const cAlpha = Math.max(0, 0.55 - p * 1.9);
+      this._tmpColor.setRGB(cAlpha, cAlpha, cAlpha);
+      this.explosionCoreMesh.setColorAt(i, this._tmpColor);
 
-
-      if (!this.explosionSeenSet.has(ex.id)) {
-        if(this.explosionSeenSet.size>=128) this.explosionSeenSet.clear();
-        this.explosionSeenSet.add(ex.id);
+      if (ex.id > this.lastSeenExplosionId) {
+        this.lastSeenExplosionId = ex.id;
         this.burst.explode(ex);
       }
+    }
+    this.explosionRingMesh.count = exCount;
+    this.explosionRingMesh.visible = exCount > 0;
+    this.explosionCoreMesh.count = exCount;
+    this.explosionCoreMesh.visible = exCount > 0;
+    if (exCount > 0) {
+      markAttrRange(this.explosionRingMesh.instanceMatrix, exCount, 16);
+      if (this.explosionRingMesh.instanceColor) markAttrRange(this.explosionRingMesh.instanceColor, exCount, 3);
+      markAttrRange(this.explosionCoreMesh.instanceMatrix, exCount, 16);
+      if (this.explosionCoreMesh.instanceColor) markAttrRange(this.explosionCoreMesh.instanceColor, exCount, 3);
     }
 
     // 15. Physical Flying Debris (world.debris via InstancedMesh!)
@@ -2441,48 +2529,68 @@ export class CityScene {
     const debCount = Math.min(MAX_DEBRIS_INSTANCES, debList.length);
     for (let i = 0; i < debCount; i++) {
       const db = debList[i];
-      this._dummyObj.position.set(db.x, Math.max(0.06, db.y || 0.4), db.z);
+      dummy.position.set(db.x, Math.max(0.06, db.y || 0.4), db.z);
       const rot = (db.life || 1) * 7 + i;
-      this._dummyObj.rotation.set(rot, rot * 0.7, rot * 0.5);
+      dummy.rotation.set(rot, rot * 0.7, rot * 0.5);
       const sc = db.size || (0.65 + (i % 4) * 0.28);
-      this._dummyObj.scale.setScalar(sc);
-      this._dummyObj.updateMatrix();
-      this.debrisMesh.setMatrixAt(i, this._dummyObj.matrix);
+      dummy.scale.setScalar(sc);
+      dummy.updateMatrix();
+      this.debrisMesh.setMatrixAt(i, dummy.matrix);
     }
     this.debrisMesh.count = debCount;
-    this.debrisMesh.instanceMatrix.needsUpdate = true;
+    this.debrisMesh.visible = debCount > 0;
+    if (debCount > 0) markAttrRange(this.debrisMesh.instanceMatrix, debCount, 16);
 
-    // 16. Acid Projectiles (world.acidProjectiles)
+    // 16. Acid Projectiles (world.acidProjectiles via InstancedMesh!)
     const acidList = w.acidProjectiles || [];
-    for (let i = 0; i < MAX_ACID_POOL; i++) {
-      const mesh = this.acidPool[i];
+    const acidCount = Math.min(MAX_ACID_POOL, acidList.length);
+    for (let i = 0; i < acidCount; i++) {
       const ap = acidList[i];
-      if (!ap) {
-        mesh.visible = false;
-        continue;
-      }
-      mesh.visible = true;
-      mesh.position.set(ap.x, ap.y !== undefined ? ap.y : 1.15, ap.z);
-      if (Math.random() < dt*18) {
-        this.spawnParticle(ap.x, mesh.position.y, ap.z, this.acidTex, 0.43, -0.25, 0.28, { opacity: 0.91, grow: 0.2 });
+      const ay = ap.y !== undefined ? ap.y : 1.15;
+      dummy.position.set(ap.x, ay, ap.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      this.acidOrbMesh.setMatrixAt(i, dummy.matrix);
+
+      dummy.quaternion.copy(camQuat);
+      dummy.scale.set(0.36, 0.36, 1);
+      dummy.updateMatrix();
+      this.acidHaloMesh.setMatrixAt(i, dummy.matrix);
+      if (Math.random() < dt * 18) {
+        this.spawnParticle(ap.x, ay, ap.z, this.acidTex, 0.43, -0.25, 0.28, { opacity: 0.91, grow: 0.2 });
       }
     }
+    this.acidOrbMesh.count = acidCount;
+    this.acidOrbMesh.visible = acidCount > 0;
+    this.acidHaloMesh.count = acidCount;
+    this.acidHaloMesh.visible = acidCount > 0;
+    if (acidCount > 0) {
+      markAttrRange(this.acidOrbMesh.instanceMatrix, acidCount, 16);
+      markAttrRange(this.acidHaloMesh.instanceMatrix, acidCount, 16);
+    }
 
-    // 17. Screamer Acoustic Shock Rings (world.screams — thin, translucent, capped at 3 visible!)
+    // 17. Screamer Acoustic Shock Rings (InstancedMesh, capped at 3 visible)
     const scList = w.screams || [];
-    for (let i = 0; i < MAX_SCREAM_POOL; i++) {
-      const ring = this.screamPool[i];
-      const sc = i < 3 ? scList[scList.length - 1 - i] : null;
-      if (!sc) {
-        ring.visible = false;
-        continue;
-      }
-      ring.visible = true;
+    const scCount = Math.min(3, scList.length);
+    for (let i = 0; i < scCount; i++) {
+      const sc = scList[scList.length - 1 - i];
       const p = THREE.MathUtils.clamp((sc.age !== undefined ? sc.age / (sc.maxAge || 1.1) : 1 - (sc.life || 0) / (sc.maxLife || 1.1)), 0, 1);
       const rad = 1.0 + p * (sc.radius || 11);
-      ring.position.set(sc.x, 0.28, sc.z);
-      ring.scale.set(rad, rad, 1);
-      ring.material.opacity = (1 - p) * 0.34;
+      dummy.position.set(sc.x, 0.28, sc.z);
+      dummy.rotation.set(-Math.PI / 2, 0, 0);
+      dummy.scale.set(rad, rad, 1);
+      dummy.updateMatrix();
+      this.screamMesh.setMatrixAt(i, dummy.matrix);
+      const sAlpha = (1 - p) * 0.34;
+      this._tmpColor.setRGB(1.0 * sAlpha, 0.23 * sAlpha, 0.36 * sAlpha);
+      this.screamMesh.setColorAt(i, this._tmpColor);
+    }
+    this.screamMesh.count = scCount;
+    this.screamMesh.visible = scCount > 0;
+    if (scCount > 0) {
+      markAttrRange(this.screamMesh.instanceMatrix, scCount, 16);
+      if (this.screamMesh.instanceColor) markAttrRange(this.screamMesh.instanceColor, scCount, 3);
     }
 
     // Emit in simulation time so higher refresh rates and tactical pause
@@ -2519,11 +2627,17 @@ export class CityScene {
       this.rainInitialized = true;
     }
 
-    // 20. Tactical overlay (TAB)
+    // 20. Tactical overlay (TAB) — throttled to sim rate
     this.tacPlane.visible = w.tacView && this.cameraMode !== 'fpv';
-    if (this.tacPlane.visible) this.renderTacOverlay();
+    if (this.tacPlane.visible) {
+      if (w.time !== this._lastTacSimTime || w.turrets.length !== this._lastTacTurrets) {
+        this._lastTacSimTime = w.time;
+        this._lastTacTurrets = w.turrets.length;
+        this.renderTacOverlay();
+      }
+    }
 
-    this.ink.render(this.scene,this.camera);
+    this.ink.render(this.scene, this.camera, Boolean(w.started && !w.ended && w.speed > 0));
   }
 
   buildDecals(capacity, material) {
@@ -2551,7 +2665,7 @@ export class CityScene {
       pose.updateMatrix();
       batch.setMatrixAt(i,pose.matrix);
     }
-    batch.instanceMatrix.needsUpdate = true;
+    markAttrRange(batch.instanceMatrix, count, 16);
   }
 
   updateRain(dt) {
@@ -2566,8 +2680,9 @@ export class CityScene {
       if (h && h.active) {
         const hx = r.x - h.x;
         const hz = r.z - h.z;
-        const hd = Math.hypot(hx, hz);
-        if (hd < 17 && hd > 0.2) {
+        const hd2 = hx * hx + hz * hz;
+        if (hd2 < 289 && hd2 > 0.04) {
+          const hd = Math.sqrt(hd2);
           const force = (1 - hd / 17) * 15 * (h.downwash || 0.7);
           dx += (hx / hd) * force;
           dz += (hz / hd) * force;
@@ -2593,7 +2708,7 @@ export class CityScene {
   }
 
   renderTacOverlay() {
-    const ctx = this.tacCanvas.getContext('2d');
+    const ctx = this.tacCtx || (this.tacCtx = this.tacCanvas.getContext('2d'));
     const w = this.tacCanvas.width;
     const h = this.tacCanvas.height;
     ctx.clearRect(0, 0, w, h);
@@ -2650,7 +2765,40 @@ export class CityScene {
     ctx.arc(toPx(KEY_LOCATIONS.generator.x), toPx(KEY_LOCATIONS.generator.z), 46, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Upload updated NoiseGrid + turret cones to GPU!
+    // Autonomous AI soldier intention lines (color-coded by tactical role/intent)
+    const intentColors = {
+      rescue: 'rgba(89, 224, 246, 0.88)',
+      escort: 'rgba(89, 224, 246, 0.72)',
+      revive: 'rgba(255, 92, 92, 0.9)',
+      retreat: 'rgba(255, 184, 72, 0.85)',
+      reload: 'rgba(255, 198, 86, 0.78)',
+      resupply: 'rgba(255, 198, 86, 0.78)',
+      weld: 'rgba(110, 190, 255, 0.85)',
+      power: 'rgba(110, 190, 255, 0.85)',
+      barricade: 'rgba(160, 210, 255, 0.75)',
+      flank: 'rgba(104, 242, 152, 0.72)',
+      cover: 'rgba(88, 227, 140, 0.56)',
+      patrol: 'rgba(130, 220, 170, 0.45)',
+    };
+    ctx.lineWidth = 1.4;
+    for (const s of this.world.soldiers) {
+      if (!s.alive || s.downed || s.isElevated) continue;
+      if (s.intentGoalX === null || s.intentGoalX === undefined || s.intentGoalZ === null || s.intentGoalZ === undefined) continue;
+      const dx = s.intentGoalX - s.x;
+      const dz = s.intentGoalZ - s.z;
+      if (dx * dx + dz * dz < 1.2) continue;
+      ctx.strokeStyle = intentColors[s.intent] || 'rgba(88, 227, 140, 0.55)';
+      ctx.beginPath();
+      ctx.moveTo(toPx(s.x), toPx(s.z));
+      ctx.lineTo(toPx(s.intentGoalX), toPx(s.intentGoalZ));
+      ctx.stroke();
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.beginPath();
+      ctx.arc(toPx(s.intentGoalX), toPx(s.intentGoalZ), 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Upload updated NoiseGrid + turret cones + AI intents to GPU!
     this.tacTex.needsUpdate = true;
   }
 
@@ -2665,19 +2813,16 @@ export class CityScene {
   }
 
   raycastGround(clientX, clientY) {
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
+    const rect = this._domRect || (this._domRect = this.renderer.domElement.getBoundingClientRect());
+    this._ndc.set(
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1
     );
-    const ray = new THREE.Raycaster();
-    ray.setFromCamera(ndc, this.camera);
-    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-    const hit = new THREE.Vector3();
-    if (!ray.ray.intersectPlane(plane, hit)) return null;
+    this._raycaster.setFromCamera(this._ndc, this.camera);
+    if (!this._raycaster.ray.intersectPlane(this._groundPlane, this._rayHit)) return null;
     // Clamp extreme horizon intersections when camera is nearly horizontal (free ground level)
-    if (Math.abs(hit.x) > 80 || Math.abs(hit.z) > 80) return null;
-    return hit;
+    if (Math.abs(this._rayHit.x) > 80 || Math.abs(this._rayHit.z) > 80) return null;
+    return this._rayHit;
   }
 
   resetDynamic(nextWorld = null) {
@@ -2729,27 +2874,38 @@ export class CityScene {
     this.civMeshes.clear();
 
     // Reset pooled VFX
-    this.explosionSeenSet.clear();
-    for (const slot of this.explosionPool) slot.grp.visible = false;
+    this.lastSeenExplosionId = 0;
+    this.explosionRingMesh.count = 0;
+    this.explosionRingMesh.visible = false;
+    this.explosionCoreMesh.count = 0;
+    this.explosionCoreMesh.visible = false;
     for (const pl of this.explosionFlashPool) pl.intensity = 0;
     for (const pl of this.flashPool) pl.intensity = 0;
-    for (const ap of this.acidPool) ap.visible = false;
-    for (const sc of this.screamPool) sc.visible = false;
+    this.acidOrbMesh.count = 0;
+    this.acidOrbMesh.visible = false;
+    this.acidHaloMesh.count = 0;
+    this.acidHaloMesh.visible = false;
+    this.screamMesh.count = 0;
+    this.screamMesh.visible = false;
     this.debrisMesh.count = 0;
-    this.debrisMesh.instanceMatrix.needsUpdate = true;
+    this.debrisMesh.visible = false;
     this.activeBullets.length = 0;
-    this.seenTracerIds.clear();
+    this.lastSeenTracerId = 0;
     this.activeCasings.length = 0;
     this.activeVapors.length = 0;
     this.activeContrails.length = 0;
     this.bulletMesh.count = 0;
-    this.bulletMesh.instanceMatrix.needsUpdate = true;
+    this.bulletMesh.visible = false;
     this.bulletWakeMesh.count = 0;
-    this.bulletWakeMesh.instanceMatrix.needsUpdate = true;
+    this.bulletWakeMesh.visible = false;
     this.casingMesh.count = 0;
-    this.casingMesh.instanceMatrix.needsUpdate = true;
-    for (const ring of this.vaporPool) ring.visible = false;
+    this.casingMesh.visible = false;
+    this.vaporMesh.count = 0;
+    this.vaporMesh.visible = false;
+    this.contrailLines.visible = false;
     this.contrailLines.geometry.setDrawRange(0, 0);
+    this._lastTacSimTime = -1;
+    this._prevPowerOnline = null;
 
     this.burst.reset();
 

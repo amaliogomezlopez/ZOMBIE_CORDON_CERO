@@ -15,8 +15,7 @@ const colors={
   SNP:[0x63785c,0x303f40,0x364438,0x77c8fc,0xfd6552],
 };
 const models=new Map();
-const surface=new THREE.MeshLambertMaterial({vertexColors:true});
-surface.onBeforeCompile=shader=>{
+function compileComicCel(shader) {
   shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
     float facing=clamp(dot(normal,normalize(vViewPosition)),0.,1.);
     float light=dot(normal,normalize(vec3(-.2,.82,.39)));
@@ -25,7 +24,15 @@ surface.onBeforeCompile=shader=>{
     outgoingLight+=vec3(.035,.07,.095)*(1.-smoothstep(.12,.22,facing));
     #include <opaque_fragment>
   `);
-};
+}
+function makeUnitMaterial(emissive=0) {
+  const mat=new THREE.MeshLambertMaterial({vertexColors:true,emissive});
+  mat.onBeforeCompile=compileComicCel;
+  return mat;
+}
+const normalMat=makeUnitMaterial(0);
+const hitMat=makeUnitMaterial(0x992812);
+const panicMat=makeUnitMaterial(0x3b0f06);
 function torso(role) {
   const [coat,vest,helmet,mark,lens]=colors[role];
   const medic=role==='MED', gunner=role==='MG', scout=role==='SNP';
@@ -159,14 +166,13 @@ export function makeSpecialist(role) {
   const [suit,rifle]=models.get(role);
   const root=new THREE.Group(), pivot=new THREE.Group();
   root.add(pivot);
-  const mat=surface.clone();
-  mat.onBeforeCompile=surface.onBeforeCompile;
-  const body=new THREE.Mesh(suit,mat);
-  const arms=new THREE.Mesh(rifle,mat);
+  let currentMat=normalMat;
+  const body=new THREE.Mesh(suit,currentMat);
+  const arms=new THREE.Mesh(rifle,currentMat);
   body.add(arms);
   pivot.add(body);
   const limbs=[-1,1].map(s=>{
-    const thigh=new THREE.Mesh(legs[0],mat), shin=new THREE.Mesh(legs[1],mat);
+    const thigh=new THREE.Mesh(legs[0],currentMat), shin=new THREE.Mesh(legs[1],currentMat);
     thigh.position.set(s*.061,.805,s*.123);
     thigh.add(shin); shin.position.y=-.372;
     pivot.add(thigh);
@@ -190,12 +196,16 @@ export function makeSpecialist(role) {
       }
     },
     setHitFlash(hit,panic) {
-      mat.emissive.setHex(hit>0?0x992812:panic?0x3b0f06:0);
+      const next=hit>0?hitMat:panic?panicMat:normalMat;
+      if(next===currentMat) return;
+      currentMat=next;
+      body.material=arms.material=next;
+      for(const {thigh,shin} of limbs) thigh.material=shin.material=next;
     },
     setWeaponRecoil(kick) {
       arms.position.x=-.063*kick;
       arms.rotation.z=.03*kick;
     },
-    dispose(){mat.dispose();}
+    dispose(){}
   };
 }

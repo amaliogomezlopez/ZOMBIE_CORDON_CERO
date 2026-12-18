@@ -7,6 +7,7 @@ import { seeded } from './meshKit.js';
 const frames = 32, stride = frames+1, bones = 11;
 const types = Object.keys(strains);
 const TAU=Math.PI*2;
+const MAX_NEAR=24;
 
 // Bake each joint's local-to-model transform once. One row per pose, three RGBA
 // texels per bone. The extra row makes interpolation across the loop seamless.
@@ -136,6 +137,14 @@ export class Horde {
     this.shadow=instances(new THREE.PlaneGeometry(1,1).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({map:contact,transparent:true,opacity:.83,depthWrite:false}));
     scene.add(this.shadow);
     this.batches.push(this.shadow);
+    this.visZ=new Array(MAX_ZOMBIES);
+    this.visX=new Float32Array(MAX_ZOMBIES);
+    this.visZCoord=new Float32Array(MAX_ZOMBIES);
+    this.visAngle=new Float32Array(MAX_ZOMBIES);
+    this.visPhase=new Float32Array(MAX_ZOMBIES);
+    this.nearFlag=new Uint8Array(MAX_ZOMBIES);
+    this.topDist=new Float32Array(MAX_NEAR);
+    this.topSlot=new Int32Array(MAX_NEAR);
   }
 
   update(list,camera,motion) {
@@ -143,41 +152,79 @@ export class Horde {
     camera.updateMatrixWorld();
     this.frustum.setFromProjectionMatrix(m.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
     for (const mesh of this.batches) mesh.count=0;
-    const threshold=24*camera.projectionMatrix.elements[5]/2.45;
+    const threshold=15*camera.projectionMatrix.elements[5]/2.45;
+    const threshSq=threshold*threshold;
+    let visCount=0, topCount=0, maxIdx=0, maxDist=-1;
     for(const z of list) {
       if(!z.alive) continue;
+      if(visCount>=MAX_ZOMBIES) break;
       const pose=motion ? motion.sample(z) : z;
       const pos=this.bounds.center.set(pose.x,.94,pose.z);
       if(!this.frustum.intersectsSphere(this.bounds)) continue;
+      const s=visCount++;
+      this.visZ[s]=z;
+      this.visX[s]=pose.x;
+      this.visZCoord[s]=pose.z;
+      this.visAngle[s]=pose.angle;
+      this.visPhase[s]=pose.walkPhase;
+      this.nearFlag[s]=0;
       const distSq=camera.position.distanceToSquared(pos);
-      const near=distSq<threshold*threshold;
-      const {mesh,anim,base} = (this.byType[z.type] || this.byType.walker)[near?1:0];
-      const id=parseInt(z.id.slice(2),10)||0;
+      if(distSq<threshSq) {
+        if(topCount<MAX_NEAR) {
+          this.topDist[topCount]=distSq;
+          this.topSlot[topCount]=s;
+          if(distSq>maxDist) { maxDist=distSq; maxIdx=topCount; }
+          topCount++;
+        } else if(distSq<maxDist) {
+          this.topDist[maxIdx]=distSq;
+          this.topSlot[maxIdx]=s;
+          maxDist=this.topDist[0];
+          maxIdx=0;
+          for(let k=1;k<MAX_NEAR;k++) {
+            if(this.topDist[k]>maxDist) { maxDist=this.topDist[k]; maxIdx=k; }
+          }
+        }
+      }
+    }
+    for(let k=0;k<topCount;k++) this.nearFlag[this.topSlot[k]]=1;
+    for(let s=0;s<visCount;s++) {
+      const z=this.visZ[s];
+      this.visZ[s]=null;
+      const x=this.visX[s], zz=this.visZCoord[s], angle=this.visAngle[s];
+      const {mesh,anim,base} = (this.byType[z.type] || this.byType.walker)[this.nearFlag[s]];
+      const id=z.numId!==undefined ? z.numId : (parseInt(z.id.slice(2),10)||0);
       const v=(id*.61803398875)%1;
       const sc=z.scale*(.94+.115*v);
       const index=mesh.count++;
-      const phase=(pose.walkPhase/TAU)%1;
+      const phase=(this.visPhase[s]/TAU)%1;
       anim.setXYZW(index,base+phase*frames,Math.min(1,z.hitFlash*8),v,Math.min(1,z.attackTimer*1.35));
-      m.makeRotationY(-pose.angle);
+      m.makeRotationY(-angle);
       m.multiplyScalar(sc);
       m.elements[15]=1;
-      m.setPosition(pose.x,0,pose.z);
+      m.setPosition(x,0,zz);
       mesh.setMatrixAt(index,m);
-      m.makeRotationY(-pose.angle);
+      m.makeRotationY(-angle);
       m.scale(this.shadowScale.set((z.lowProfile?2.6:1.55)*sc,1,sc));
-      m.setPosition(pose.x+.08,.024,pose.z-.07);
+      m.setPosition(x+.08,.024,zz-.07);
       this.shadow.setMatrixAt(this.shadow.count++,m);
     }
     for(const mesh of this.batches) {
       mesh.visible=mesh.count>0;
       if(!mesh.visible) continue;
+      mesh.instanceMatrix.clearUpdateRanges();
+      mesh.instanceMatrix.addUpdateRange(0,mesh.count*16);
       mesh.instanceMatrix.needsUpdate=true;
       const attr=mesh.geometry.attributes.anim;
-      if(attr) attr.needsUpdate=true;
+      if(attr) {
+        attr.clearUpdateRanges();
+        attr.addUpdateRange(0,mesh.count*4);
+        attr.needsUpdate=true;
+      }
     }
   }
 
   dispose() {
+    this.visZ.fill(null);
     this.material.dispose();
     this.shadow.material.map.dispose();
     this.shadow.material.dispose();

@@ -239,6 +239,7 @@ function detail(entry,paint,metal,variant) {
 export function dressVehicles(view) {
   const body=new MeshKit(),trim=new MeshKit();
   let palette;
+  const packedWraps=[];
   for(const [i,entry] of view.vehicleEntries.entries()) {
     if(!entry.upgraded) continue;
     if(!palette) entry.modelWrap.traverse(o=>{ palette ??= o.material?.map?.image; });
@@ -252,9 +253,14 @@ export function dressVehicles(view) {
     trim.add(extras,0xffffff,x,0,z,1,1,1,[0,rot,0]);
     model.dispose(); extras.dispose();
     entry.modelWrap.visible=false;
+    packedWraps.push(entry.modelWrap);
   }
   if(!palette) return;
   const material=new THREE.MeshStandardMaterial({map:makeAtlas(palette),vertexColors:true,roughness:.48,metalness:.18});
+  for(const wrap of packedWraps) {
+    wrap.clear();
+    wrap.removeFromParent();
+  }
   const cars=body.mesh(material);
   cars.name='Vehículos abandonados';
   view.scene.add(cars);
@@ -265,6 +271,8 @@ export function dressVehicles(view) {
     const truck=new MeshKit();
     packModel(view.truckModelWrap,truck,1);
     view.truckModelWrap.visible=false;
+    view.truckModelWrap.clear();
+    view.truckModelWrap.removeFromParent();
     view.truckMesh.add(truck.mesh(material));
   }
 }

@@ -41,6 +41,72 @@ export function dist(ax, az, bx, bz) {
   return Math.hypot(bx - ax, bz - az);
 }
 
+const SPILL_DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const MAX_FIRES = 16;
+
+function hashString(str) {
+  let h = 2166136261 >>> 0;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function computeSoldierPersona(id, role) {
+  const h = hashString(id);
+  const u0 = ((h & 0xff) / 255);
+  const u1 = (((h >>> 8) & 0xff) / 255);
+  const u2 = (((h >>> 16) & 0xff) / 255);
+  const u3 = (((h >>> 24) & 0xff) / 255);
+
+  const bravery = clamp(
+    0.35 + u0 * 0.45 + (role === 'SGT' ? 0.18 : role === 'MG' ? 0.1 : role === 'MED' ? -0.05 : 0),
+    0.15,
+    0.98
+  );
+  const coverPref = clamp(
+    0.35 + u1 * 0.45 + (role === 'MG' || role === 'SNP' ? 0.15 : role === 'TAC' ? -0.08 : 0),
+    0.15,
+    0.98
+  );
+  const rescueAffinity = clamp(
+    0.3 + u2 * 0.45 + (role === 'MED' ? 0.25 : role === 'FUS' || role === 'TAC' ? 0.12 : role === 'MG' ? -0.15 : 0),
+    0.1,
+    0.98
+  );
+  const flankBias = clamp(
+    0.25 + u3 * 0.5 + (role === 'TAC' ? 0.25 : role === 'FUS' ? 0.08 : role === 'MG' || role === 'SGT' ? -0.18 : 0),
+    0.05,
+    0.98
+  );
+  return { bravery, coverPref, rescueAffinity, flankBias };
+}
+
+function computeAssignedSector(spec) {
+  if (spec.x < -7.5) return 'west';
+  if (spec.x > 7.5) return 'east';
+  if (spec.z >= 14.5) return 'south';
+  return 'north';
+}
+
+function pushCappedFire(world, fire) {
+  if (world.fires.length >= MAX_FIRES && Number.isFinite(fire.life)) {
+    let evictIdx = -1;
+    for (let i = 0; i < world.fires.length; i++) {
+      if (Number.isFinite(world.fires[i].life)) {
+        evictIdx = i;
+        break;
+      }
+    }
+    if (evictIdx >= 0) {
+      world.fires.splice(evictIdx, 1);
+    }
+  }
+  world.fires.push(fire);
+}
+
 function makeSeedId(prefix, counter) {
   return `${prefix}-${counter}`;
 }
@@ -56,12 +122,25 @@ function buildSoldierObject(spec, id) {
     homeZ: spec.z,
     isElevated: Boolean(spec.isElevated),
     postId: spec.postId || null,
+    persona: computeSoldierPersona(id, spec.role),
+    assignedSector: computeAssignedSector(spec),
+    decisionTimer: randRange(0, 0.25),
+    decisionLock: 0,
+    coverSlotId: null,
+    targetId: null,
+    aimTargetX: undefined,
+    aimTargetY: undefined,
+    aimTargetZ: undefined,
+    intent: spec.isElevated ? 'hold' : 'patrol',
+    intentGoalX: null,
+    intentGoalZ: null,
+    intentTone: 'cover',
     vx: 0,
     vz: 0,
     angle: -Math.PI / 2, // mirando al norte (-Z)
     stance: spec.stance || 'auto', // 'auto' | 'hold'
     selected: false,
-    order: null, // { type: 'move'|'weld'|'power'|'barricade'|'revive'|'reloadTurret'|'resupplySelf', x, z, targetId }
+    order: null, // { type: 'move'|'weld'|'power'|'barricade'|'revive'|'reloadTurret'|'resupplySelf'|'rescueCiv'|'escortCiv'|'escortAlly'|'cover'|'retreat', x, z, targetId, source }
     state: spec.isElevated ? 'Nido elevado' : 'Cobertura',
     fireCooldown: 0,
     reloadTimer: 0,
@@ -106,7 +185,8 @@ function cloneForCheckpoint(world) {
     power: { ...world.power },
     soldiers: world.soldiers.map((s) => ({
       ...s,
-      order: s.order ? { ...s.order } : null,
+      persona: s.persona ? { ...s.persona } : computeSoldierPersona(s.id, s.role),
+      order: s.order ? { ...s.order, ...(s.order.source ? { source: s.order.source } : {}) } : null,
       selected: false,
     })),
     barricades: world.barricades.map((b) => ({ ...b })),
@@ -335,8 +415,21 @@ export function restartCurrentLevel(world) {
   };
 
   // Restaurar pelotón limpio (vivos, munición llena, salud limpia, en sus puestos)
-  world.soldiers = cp.soldiers.map((s) => ({
+  world.soldiers = cp.soldiers.map((s, idx) => ({
     ...s,
+    persona: s.persona ? { ...s.persona } : computeSoldierPersona(s.id, s.role),
+    assignedSector: s.assignedSector || computeAssignedSector({ x: s.homeX, z: s.homeZ }),
+    decisionTimer: (idx * 0.025) % 0.25,
+    decisionLock: 0,
+    coverSlotId: null,
+    targetId: null,
+    aimTargetX: undefined,
+    aimTargetY: undefined,
+    aimTargetZ: undefined,
+    intent: s.isElevated ? 'hold' : 'patrol',
+    intentGoalX: null,
+    intentGoalZ: null,
+    intentTone: 'cover',
     x: s.homeX,
     y: s.isElevated ? (s.homeY ?? 4.5) : 0,
     z: s.homeZ,
@@ -462,10 +555,9 @@ export function addNoise(world, x, z, amount) {
   const idx = gz * NOISE_RES + gx;
   world.noiseGrid[idx] = Math.min(1.0, world.noiseGrid[idx] + amount);
   const spill = amount * 0.35;
-  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-  for (const [dx, dz] of dirs) {
-    const nx = gx + dx;
-    const nz = gz + dz;
+  for (let i = 0; i < SPILL_DIRS.length; i++) {
+    const nx = gx + SPILL_DIRS[i][0];
+    const nz = gz + SPILL_DIRS[i][1];
     if (nx >= 0 && nx < NOISE_RES && nz >= 0 && nz < NOISE_RES) {
       const ni = nz * NOISE_RES + nx;
       world.noiseGrid[ni] = Math.min(1.0, world.noiseGrid[ni] + spill);
@@ -961,7 +1053,7 @@ export function callAirstrike(world, x, z) {
   triggerExplosion(world, x, z, 9.2, 260, true, 'airstrike');
   triggerExplosion(world, x + 3.2, z - 2.0, 6.8, 175, true);
   triggerExplosion(world, x - 3.0, z + 1.8, 6.8, 175, true);
-  world.fires.push({ x, z, intensity: 1.35, life: 16, radius: 5.5 });
+  pushCappedFire(world, { x, z, intensity: 1.35, life: 16, radius: 5.5 });
   pushRadio(world, '¡Impacto de napalm confirmado en la intersección!', 'amber');
   const sgt = world.soldiers.find((s) => s.alive && !s.downed);
   if (sgt) pushBubble(world, sgt, pick(BARKS.airstrike), 'amber', 2.8, 3);
@@ -989,7 +1081,7 @@ export function triggerExplosion(world, x, z, radius, damage, fire = false, even
   );
 
   if (fire) {
-    world.fires.push({ x, z, intensity: 1.0, life: 11, radius: radius * 0.45 });
+    pushCappedFire(world, { x, z, intensity: 1.0, life: 11, radius: radius * 0.45 });
   }
 
   for (const zmb of world.zombies) {
@@ -1043,8 +1135,10 @@ export function spawnCrate(world, x, z) {
 export function spawnZombie(world, type, x, z) {
   if (world.zombies.length >= MAX_ZOMBIES) return;
   const spec = ZOMBIE_TYPES[type] || ZOMBIE_TYPES.walker;
+  const numId = world.nextId++;
   world.zombies.push({
-    id: makeSeedId('z', world.nextId++),
+    id: makeSeedId('z', numId),
+    numId,
     type,
     x,
     z,
@@ -1142,7 +1236,7 @@ export function resolveObstaclePush(world, entity, radius = 0.5) {
 
   // Vehículos abandonados como cobertura sólida (radio ajustado a ambulancia / bomberos)
   for (const v of world.vehicles) {
-    const vRad = (v.w && v.d) ? Math.min(2.35, (v.w + v.d) * 0.25) : 1.65;
+    const vRad = v._colRad ?? (v._colRad = (v.w && v.d) ? Math.min(2.35, (v.w + v.d) * 0.25) : 1.65);
     const r = vRad + radius * 0.5;
     const dx = entity.x - v.x;
     const dz = entity.z - v.z;
