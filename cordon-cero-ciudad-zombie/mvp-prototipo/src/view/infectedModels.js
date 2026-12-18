@@ -9,6 +9,9 @@ export const strains = {
   spitter:  {skin:0xa6b573, coat:0x4d6350, leg:0x343e38, eye:0xb8ff33, lean:.57, reach:.57, width:1.08, gait:.46},
   crawler:  {skin:0xb29283, coat:0x9a6547, leg:0x463d3c, eye:0xff9858, lean:1.31, reach:.63, width:1.04, gait:.22},
   screamer: {skin:0xc2a2a4, coat:0x86263e, leg:0x332732, eye:0xff2657, lean:.09, reach:.12, width:.9, gait:.52},
+  charger:  {skin:0x8f5b4e, coat:0x5c2b22, leg:0x2f252b, eye:0xff5a26, lean:.72, reach:.56, width:1.56, gait:.62},
+  hurler:   {skin:0x8c9e5c, coat:0x4b5732, leg:0x2f3629, eye:0xd9ff66, lean:.44, reach:.25, width:1.18, gait:.42},
+  amalgam:  {skin:0x8c5674, coat:0x4d1d3c, leg:0x2c1b29, eye:0xff2f6d, lean:.28, reach:.42, width:1.72, gait:.30},
 };
 
 const black=0x171821, blood=0x72151b, scab=0x40161a, bone=0xe6dbad, rubber=0x292831;
@@ -16,6 +19,7 @@ export function infectedGeometry(type,close) {
   const {skin,coat,leg,eye,width:w}=strains[type];
   const brute=type==='brute', runner=type==='runner', suit=type==='hazmat', acid=type==='spitter';
   const howl=type==='screamer', crawl=type==='crawler';
+  const charger=type==='charger', hurler=type==='hurler', amalgam=type==='amalgam';
   const k=new MeshKit(), rand=seeded(1914+type.length);
   const N=close?8:5, A=close?6:4;
   const R=close?5:3, S=close?4:3;
@@ -23,7 +27,7 @@ export function infectedGeometry(type,close) {
     if(j===0) p.y-=.036*(i%3);
     return .67+rand()*.45;
   };
-  const bicep=brute?1.57:suit?1.24:1;
+  const bicep=amalgam?1.62:charger?1.52:brute?1.57:suit?1.24:1;
   const luminous=(color,x,y,z,rx,ry,rz,gain=2)=>{
     k.glow=gain; k.oval(color,x,y,z,rx,ry,rz,null,close?6:4); k.glow=0;
   };
@@ -33,20 +37,20 @@ export function infectedGeometry(type,close) {
   k.loft(leg,close?[[-.105,.105,.142*w],[.04,.13,.171*w],[.135,.112,.14*w]]:[[-.105,.105,.142*w],[.135,.124,.158*w]],N);
   k.bone=1;
   k.fabric=1;
-  const top = brute ? skin : coat;
+  const top = (brute || amalgam) ? skin : coat;
   k.loft(top,close?[
     [.025,.139,.174*w,0,0,.7],[.17,.116,.147*w],[.32,.14,.181*w,.003],
-    [.46,brute?.198:.153,.218*w,.01],[.553,.121,.22*w,0,0,1.18],[.612,.083,.089,.024,0,.7],
+    [.46,(brute||charger||amalgam)?.202:.153,.222*w,.01],[.553,.121,.22*w,0,0,1.18],[.612,.083,.089,.024,0,.7],
   ]:[
     [.025,.139,.174*w,0,0,.7],[.24,.128,.164*w,.002],
-    [.46,brute?.198:.153,.218*w,.01],[.612,.083,.089,.024,0,.7],
+    [.46,(brute||charger||amalgam)?.202:.153,.222*w,.01],[.612,.083,.089,.024,0,.7],
   ],N,null,[0,0,0],stain);
   k.fabric=0;
   k.loft(skin,close?[[.54,.087,.084],[.69,.073,.069,.069],[.74,.07,.07,.074]]:[[.54,.087,.084],[.74,.07,.07,.074]],A);
   if(close) {
     k.loft(suit?rubber:0x393334,[[-.001,.139,.177*w],[.049,.14,.178*w]],N);
     k.box(0x88785e,.141,.02,0,.021,.048,.077);
-    if(!brute && !suit) {
+    if(!brute && !suit && !charger && !amalgam) {
       // Split collar, torn opening and dried blood at the sternum.
       for(const s of [-1,1]) {
         k.rod(coat,[.103,.595,.091*s],[.159,.402,.022*s],.041,4,.25);
@@ -77,6 +81,63 @@ export function infectedGeometry(type,close) {
         k.rod(bone,[-.06,.632,-.37+i*.08],[-.1,.765+rand()*.09,-.4+i*.08],.04,4,.04);
       }
       for(let i=0;i<3;i++) k.box(0x5d5e51,.118,.074,.054+i*.067,.085,.131,.058);
+    }
+  } else if(charger) {
+    // Wide sloped crimson-brown armoured shoulders and a spiked forward battering hump.
+    k.oval(0x4a1f19,-.06,.59,0,.22,.18,.31,[0,0,.38],close?6:4);
+    k.box(0x3a1c1a,.12,.49,0,.17,.16,.34,[0,0,.32]);
+    for(const s of [-1,1]) {
+      k.oval(0x632d22,.02,.54,s*.29,.19,.13,.16,[.22*s,0,-.28],close?6:4);
+      k.rod(bone,[.09,.62,s*.26],[.26,.74,s*.31],.044,R,.08);
+      if(close) {
+        k.oval(skin,.11,.42,s*.16,.09,.095,.15,null,4);
+        k.rod(0x2c1c20,[.16,.58,s*.34],[-.08,.56,s*.39],.026,4);
+        k.rod(bone,[-.05,.70,s*.14],[.07,.86,s*.18],.034,4,.05);
+        k.rod(bone,[-.14,.62,s*.11],[-.16,.79,s*.14],.03,4,.05);
+        luminous(eye,.16,.52,s*.14,.02,.018,.045,1.4);
+      }
+    }
+    luminous(eye,.19,.56,0,.028,.025,.09,1.2);
+    if(close) {
+      k.rod(bone,[-.02,.76,0],[.14,.92,0],.038,4,.04);
+      for(let i=-1;i<=1;i++) k.box(0x2c1b1d,.18,.32,i*.1,.04,.16,.06,[0,0,.14]);
+    }
+  } else if(hurler) {
+    // Asymmetric bulky olive mutant with a swollen toxic throwing sac on the right shoulder.
+    k.oval(0x6b7c37,.02,.54,.24,.175,.16,.18,null,close?6:4);
+    luminous(eye,.05,.62,.29,.088,.078,.092,1.2);
+    k.oval(0x55642e,-.14,.44,.14,.16,.17,.17,null,close?6:4);
+    luminous(eye,-.19,.49,.21,.068,.062,.07,1.0);
+    if(close) {
+      k.oval(0x51602a,.08,.48,-.16,.095,.09,.1,null,4);
+      k.rod(0x9fc843,[.11,.52,.17],[.16,.34,.04],.024,4,.4);
+      k.rod(0x9fc843,[-.06,.59,.22],[.11,.66,.12],.02,4,.5);
+      k.oval(0xd9ff66,-.11,.55,.29,.03,.028,.032,null,4);
+      k.oval(0xd9ff66,.14,.56,.32,.026,.024,.028,null,4);
+    }
+  } else if(amalgam) {
+    // Towering fused colossus with extra shoulder torsos/heads, rib spikes, and glowing core veins.
+    for(const s of [-1,1]) {
+      k.oval(0x63284d,-.02,.54,s*.29,.17,.15,.16,[.22*s,0,0],close?6:4);
+      // Fused extra head perched on each shoulder.
+      k.oval(skin,.08,.71,s*.31,.095,.09,.088,[.18*s,s*.22,0],close?6:4);
+      luminous(eye,.16,.72,s*.29,.016,.016,.03,2.2);
+      if(close) {
+        k.oval(blood,.14,.65,s*.31,.025,.032,.042,null,4);
+        luminous(eye,.16,.72,s*.36,.013,.014,.022,2.2);
+        k.rod(bone,[.06,.48,s*.16],[.23,.44,s*.28],.028,4,.15);
+        k.rod(bone,[.05,.36,s*.15],[.22,.33,s*.26],.026,4,.15);
+        k.rod(bone,[-.11,.60,s*.19],[-.21,.81,s*.27],.034,4,.06);
+      }
+    }
+    // Rib-like dorsal spikes & glowing magenta core veins.
+    k.rod(bone,[-.12,.58,0],[-.24,.84,0],.038,R,.05);
+    luminous(eye,.19,.41,0,.042,.15,.046,1.6);
+    if(close) {
+      k.rod(eye,[.19,.52,0],[.21,.22,0],.022,4,.5);
+      k.rod(eye,[.18,.44,.04],[.19,.31,.16],.017,4,.35);
+      k.rod(eye,[.18,.44,-.04],[.19,.31,-.16],.017,4,.35);
+      k.oval(0x3a142d,-.14,.42,0,.17,.22,.23,null,5);
     }
   } else if(suit) {
     k.box(black,-.163,.347,0,.134,.4,.325);
@@ -179,19 +240,34 @@ export function infectedGeometry(type,close) {
     } else if(brute) {
       k.oval(0x374151,-.015,.082,0,.15,.113,.139,null,A);
       k.box(0x171e29,.116,.066,0,.097,.022,.223);
+    } else if(charger) {
+      // Sloped horned battering helmet.
+      k.oval(0x47231e,.01,.085,0,.148,.112,.146,[0,0,.22],A);
+      k.box(0x281414,.13,.042,0,.095,.058,.205,[0,0,.26]);
+      for(const s of [-1,1]) k.rod(bone,[.07,.09,s*.11],[.24,.18,s*.17],.032,R,.08);
+    } else if(hurler) {
+      k.oval(0x52612b,-.03,.085,0,.122,.092,.118,null,A);
+      luminous(eye,.12,-.075,.04,.024,.032,.03,1.2);
+    } else if(amalgam) {
+      // Fused twin crown & jagged bone crest.
+      k.oval(0x532240,-.02,.095,0,.14,.105,.155,null,A);
+      luminous(eye,.11,.085,0,.028,.02,.042,2.2);
+      for(const s of [-1,1]) k.rod(bone,[.02,.13,s*.08],[-.09,.25,s*.13],.026,R,.06);
     } else if(acid) luminous(eye,.151,-.099,0,.018,.032,.036,1);
   }
 
   for(const s of [-1,1]) {
     const side=s===1?0:1;
     const glove=suit?rubber:skin;
+    const armScale=(hurler && s===1)?1.62:(hurler && s===-1)?0.86:(amalgam && s===1)?1.32:(amalgam && s===-1)?1.10:1;
+    const ab=bicep*armScale;
     k.bone=3+side*2;
     k.fabric=1;
     k.loft(leg,close?[[-.445,.072,.076,0,0,.6],[-.331,.092,.087],[-.14,.113,.096],[.049,.105,.096]]:[[-.445,.072,.076,0,0,.6],[-.18,.109,.094],[.049,.105,.096]],A);
     k.fabric=0;
     k.bone++;
     k.loft(leg,close?[[-.397,.062,.059],[-.28,.074,.072],[-.118,.083,.084,-.014],[.037,.075,.075]]:[[-.397,.062,.059],[-.15,.081,.081,-.01],[.037,.075,.075]],A);
-    k.oval(suit?black:brute?rubber:scab,.062,-.01,0,.033,.075,.062,null,A);
+    k.oval(suit?black:brute||charger?rubber:amalgam?0x3a182e:scab,.062,-.01,0,.033,.075,.062,null,A);
     const boot=runner?0x853028:rubber;
     k.loft(boot,close?[[-.46,.144,.069,.054],[-.39,.135,.071,.05],[-.342,.081,.069],[-.282,.079,.075]]:[[-.46,.144,.069,.054],[-.38,.121,.07,.044],[-.282,.079,.075]],A);
     if(close) {
@@ -201,35 +277,58 @@ export function infectedGeometry(type,close) {
     }
 
     k.bone=7+side*2;
-    const cloth=suit || (!brute && !acid && (s===1 || runner || howl));
+    const cloth=suit || (!brute && !acid && !charger && !amalgam && !(hurler && s===1) && (s===1 || runner || howl));
     const armColor=cloth?coat:skin;
     k.fabric=cloth?1:0;
     k.loft(armColor,close?[
-      [-.319,.061*bicep,.055*bicep,0,0,.68],[-.166,.081*bicep,.072*bicep],
-      [-.031,.094*bicep,.086*bicep],[.061,.059*bicep,.059*bicep],
+      [-.319,.061*ab,.055*ab,0,0,.68],[-.166,.081*ab,.072*ab],
+      [-.031,.094*ab,.086*ab],[.061,.059*ab,.059*ab],
     ]:[
-      [-.319,.061*bicep,.055*bicep,0,0,.68],[-.11,.089*bicep,.08*bicep],[.061,.059*bicep,.059*bicep],
+      [-.319,.061*ab,.055*ab,0,0,.68],[-.11,.089*ab,.08*ab],[.061,.059*ab,.059*ab],
     ],A,null,[0,0,0],(p,j,i)=>{ if(!j && !suit) p.y+=i%2*.039; return .73+rand()*.46; });
     k.fabric=0;
     if(cloth && !suit) k.cylinder(0xa95a44,0,-.273,0,.067,.053,null,close?A:3);
-    if(suit || runner) k.cylinder(suit?rubber:0xf3d7ab,0,-.157,0,.085*bicep,.047,null,close?A:3);
+    if(suit || runner) k.cylinder(suit?rubber:0xf3d7ab,0,-.157,0,.085*ab,.047,null,close?A:3);
     k.bone++;
-    k.loft(suit?coat:skin,close?[
-      [-.309,.045*bicep,.04*bicep,0,0,.65],[-.17,.063*bicep,.055*bicep],
-      [-.078,.073*bicep,.068*bicep],[.057,.05*bicep,.054*bicep],
+    k.loft(suit?coat:(hurler && s===1)?0x8ba842:skin,close?[
+      [-.309,.045*ab,.04*ab,0,0,.65],[-.17,.063*ab,.055*ab],
+      [-.078,.073*ab,.068*ab],[.057,.05*ab,.054*ab],
     ]:[
-      [-.309,.045*bicep,.04*bicep,0,0,.65],[-.11,.069*bicep,.063*bicep],[.057,.05*bicep,.054*bicep],
+      [-.309,.045*ab,.04*ab,0,0,.65],[-.11,.069*ab,.063*ab],[.057,.05*ab,.054*ab],
     ],A);
-    if(brute || suit || close) {
-      k.cylinder(brute || suit ? rubber : blood,0,-.241,0,.059*bicep,brute?.126:.043,null,close?A:3);
+    if(brute || charger || amalgam || suit || close) {
+      k.cylinder(brute || suit ? rubber : charger ? 0x3b1e1c : amalgam ? 0x3c162e : blood,0,-.241,0,.059*ab,(brute||charger||amalgam)?.135:.043,null,close?A:3);
     }
-    k.oval(glove,.006,-.332,0,.046*bicep,.086*bicep,.056*bicep,null,A);
+    if(charger) {
+      // Heavy armoured ramming vambrace plate.
+      k.box(0x4c241d,.06,-.18,s*.04,.07,.24,.15);
+      if(close) {
+        k.box(0x281515,.09,-.19,s*.04,.03,.19,.12);
+        k.rod(bone,[.08,-.12,s*.05],[.17,-.06,s*.08],.022,4,.08);
+      }
+    }
+    if(hurler && s===1) {
+      // Glowing toxic veins + jagged rock/chunk held in right hand.
+      luminous(eye,.05,-.17,0,.042,.085,.046,1.3);
+      k.oval(0x63665d,.04,-.39,0,.155,.142,.132,[.4,.2,.3],close?6:4);
+      k.box(0x4b4f47,.09,-.44,.04,.13,.11,.12,[.3,.6,.2]);
+      if(close) luminous(eye,.09,-.37,.08,.045,.04,.042,1.1);
+    }
+    if(amalgam && s===1) {
+      // Massive spiked club fist.
+      k.oval(0x521d3d,.02,-.35,0,.115*ab,.13*ab,.105*ab,null,close?6:4);
+      if(close) {
+        k.rod(bone,[.08,-.31,.04],[.19,-.26,.09],.026,4,.08);
+        k.rod(bone,[.08,-.39,-.04],[.19,-.42,-.09],.026,4,.08);
+      }
+    }
+    k.oval(glove,.006,-.332,0,.046*ab,.086*ab,.056*ab,null,A);
     if(close) {
       k.rod(glove,[.024,-.319,0],[.078,-.368,-.047*s],.023,4,.53);
       for(let f=-1;f<=1;f++) {
-        const z=f*.033*bicep, end=-.435-rand()*.041;
-        k.rod(glove,[0,-.376,z],[.003,end,z*1.34],.015*bicep,4,.76);
-        k.rod(suit?black:blood,[.003,end,z*1.34],[.042,end-.028,z*1.28],.011*bicep,4,.29);
+        const z=f*.033*ab, end=-.435-rand()*.041;
+        k.rod(glove,[0,-.376,z],[.003,end,z*1.34],.015*ab,4,.76);
+        k.rod(suit?black:blood,[.003,end,z*1.34],[.042,end-.028,z*1.28],.011*ab,4,.29);
       }
     }
   }

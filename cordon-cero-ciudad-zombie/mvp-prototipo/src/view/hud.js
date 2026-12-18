@@ -17,6 +17,9 @@ const WEAPON_LABELS = {
   MED: 'SUBFUSIL COMPACTO',
   TAC: 'RIFLE DE TIRADOR DMR',
   SNP: 'RIFLE FRANCOTIRADOR .338',
+  HVY: 'ESCOPETA / LANZAGRANADAS',
+  PYRO: 'LANZALLAMAS TÁCTICO',
+  EXO: 'RAILGUN ANTIMATERIAL',
 };
 
 const shortState = {
@@ -30,6 +33,9 @@ const shortState = {
   'Tomando cobertura':'Cobertura', 'Cubriendo aliado':'Cubriendo', 'Cubriendo flanco':'Flanco',
   'Flanqueando':'Flanqueo', 'Vigilando sector':'Vigilando', 'Reagrupando':'Reagrupa',
   'A rescate civil':'A civil', 'A cobertura':'Cobertura', 'Supresión':'Supresión',
+  'Agachado':'Agachado', 'Cuerpo a tierra':'Tierra', 'Aturdido':'Aturdido',
+  'Foco coloso':'FOCO', 'Repara torre':'Torre', 'Repara tanque':'Tanque',
+  'Quema horda':'Fuego',
 };
 
 function createEcgBuffer(size, fillVal) {
@@ -61,7 +67,11 @@ export class TacticalHUD {
       supplies: document.getElementById('hud-supplies'),
       civs: document.getElementById('hud-civs'),
       kills: document.getElementById('hud-kills'),
+      tier: document.getElementById('hud-tier'),
       clock: document.getElementById('hud-clock'),
+      btnTank: document.getElementById('btn-tank'),
+      tankStatus: document.getElementById('tank-status'),
+      tankHpBar: document.getElementById('tank-hp-bar'),
       radarStatus: document.getElementById('radar-status'),
       radioLog: document.getElementById('radio-log'),
       noiseFill: document.getElementById('noise-fill'),
@@ -133,6 +143,12 @@ export class TacticalHUD {
     this.lastPaused = null;
     this.lastShowPauseBanner = null;
     this.lastWaveIndex = -1;
+    this.lastTierVal = -1;
+    this.lastTankActive = null;
+    this.lastTankHpPct = -1;
+    this.lastTankHpBg = '';
+    this.lastTankStatus = '';
+    this.lastTankStateCls = '';
     this.lastFpvHpPct = -1;
     this.lastFpvHpBg = '';
     this.lastFpvAmmoPct = -1;
@@ -157,6 +173,7 @@ export class TacticalHUD {
     const snpCost = COSTS.recruitSnp ?? 85;
     const rifCost = COSTS.recruitFus ?? 55;
     const grnCost = COSTS.grenade ?? 30;
+    const tankCost = COSTS.tank ?? 120;
     setTxt('key-barricade', `B · ${barCost}`);
     setTxt('key-turret', `T · ${turCost}`);
     setTxt('key-flare', `F · ${flrCost}`);
@@ -164,6 +181,7 @@ export class TacticalHUD {
     setTxt('key-sniper', `K · ${snpCost}`);
     setTxt('key-rifle', `J · ${rifCost}`);
     setTxt('key-grenade', `X · ${grnCost}`);
+    setTxt('key-tank', `U · ${tankCost}`);
   }
 
   bindControls() {
@@ -237,6 +255,8 @@ export class TacticalHUD {
 
   buildSquadCards(soldiers) {
     this.el.squadStrip.innerHTML = '';
+    this.el.squadStrip.classList.toggle('squad-expanded', soldiers.length > 12);
+    this.el.squadStrip.classList.toggle('squad-large', soldiers.length > 16);
     this.cardRefs.clear();
     this.ecgHistories.clear();
     this.lastSquadIds = soldiers.map((s) => s.id);
@@ -248,7 +268,7 @@ export class TacticalHUD {
       card.setAttribute('role', 'button');
       card.setAttribute('tabindex', '0');
       card.setAttribute('title', `${s.role} · ${s.name}${s.isElevated ? ' (Azotea +4.5m)' : ''} · Doble clic o ojo para 1ª Persona`);
-      const callsign = s.name.replace(/^(Sold\. |Cabo )/, '').split(' "')[0];
+      const callsign = s.name.replace(/^(Sold\. |Cabo |Art\. |Piro |Exo |Franco |Méd\. |Ing\. )/, '').split(' "')[0];
       card.innerHTML = `
         <i class="portrait ${roleCls}" aria-hidden="true"></i>
         <div class="unit-head">
@@ -300,6 +320,7 @@ export class TacticalHUD {
         lastAlive: null,
         lastPanic: null,
         lastElevated: null,
+        lastPosture: null,
         lastBpmInt: null,
         lastBpmCls: null,
         lastHpPct: null,
@@ -323,6 +344,7 @@ export class TacticalHUD {
     const snpCost = COSTS.recruitSnp ?? 85;
     const rifCost = COSTS.recruitFus ?? 55;
     const grnCost = COSTS.grenade ?? 30;
+    const tankCost = COSTS.tank ?? 120;
     const labels = {
       select: '',
       barricade: `MODO BARRICADA · Arrastra una línea en la calle (${barCost} sum/tramo) · ESC para salir`,
@@ -333,6 +355,7 @@ export class TacticalHUD {
       recruitSniper: `RECLUTAR FRANCOTIRADOR (SNP) · Clic en punto o nido libre (${snpCost} sum)`,
       recruitRifle: `RECLUTAR FUSILERO (FUS) · Clic donde quieras desplegar refuerzo (${rifCost} sum)`,
       grenade: `GRANADA / C4 EXPLOSIVA · Clic en el objetivo (${grnCost} sum · radio 6.8m)`,
+      tank: `TANQUE CENTAURO · Clic para desplegar o fijar fuego (${tankCost} sum)`,
     };
     const msg = labels[tool] || '';
     setText(this.el.toolBanner, msg);
@@ -454,7 +477,63 @@ export class TacticalHUD {
     setText(this.el.supplies, Math.floor(world.supplies));
     setText(this.el.civs, `${world.civsSaved} / ${Math.max(world.civsTotal, 6)}`);
     setText(this.el.kills, world.kills);
+    const tier = Math.max(1, Math.min(5, Math.floor(Number(world.weaponTier) || 1)));
+    if (this.el.tier && this.lastTierVal !== tier) {
+      this.lastTierVal = tier;
+      setText(this.el.tier, `NV.${tier}`);
+      this.el.tier.className = tier >= 5 ? 'mono tier-5' : (tier >= 4 ? 'mono amber' : (tier === 3 ? 'mono tier-3' : (tier === 2 ? 'mono cyan' : 'mono')));
+      this.el.tier.parentElement?.setAttribute('title', `Armamento escuadra · Nivel ${tier} / 5`);
+    }
     setText(this.el.clock, formatClock(world.clockHour));
+
+    if (this.el.btnTank) {
+      const tank = world.tank;
+      const tankActive = Boolean(tank && tank.active);
+      if (tankActive) {
+        const maxHp = Number(tank.maxHp) || 100;
+        const pct = Math.min(100, Math.max(0, Math.round(((Number(tank.hp) || 0) / maxHp) * 100)));
+        const hpCls = pct <= 28 ? 'crit' : (pct <= 55 ? 'low' : '');
+        const hpBg = pct <= 28 ? 'var(--red)' : (pct <= 55 ? 'var(--amber)' : 'var(--phosphor)');
+        const statusTxt = `${pct}% HP`;
+        if (this.lastTankActive !== true || this.lastTankStateCls !== hpCls) {
+          this.lastTankActive = true;
+          this.lastTankStateCls = hpCls;
+          this.el.btnTank.classList.add('deployed');
+          this.el.btnTank.classList.toggle('low', hpCls === 'low');
+          this.el.btnTank.classList.toggle('crit', hpCls === 'crit');
+        }
+        if (this.lastTankStatus !== statusTxt) {
+          this.lastTankStatus = statusTxt;
+          setText(this.el.tankStatus, statusTxt);
+          this.el.btnTank.setAttribute('title', `CENTAURO desplegado (${pct}% HP) · Clic para dirigir o apoyar (U)`);
+        }
+        if (this.el.tankHpBar && this.lastTankHpPct !== pct) {
+          this.lastTankHpPct = pct;
+          this.el.tankHpBar.style.transform = `scaleX(${pct / 100})`;
+        }
+        if (this.el.tankHpBar && this.lastTankHpBg !== hpBg) {
+          this.lastTankHpBg = hpBg;
+          this.el.tankHpBar.style.background = hpBg;
+        }
+      } else {
+        const cd = tank && typeof tank.cooldown === 'number' && tank.cooldown > 0 ? Math.ceil(tank.cooldown) : 0;
+        const statusTxt = cd > 0 ? `${cd}s` : 'LISTO';
+        if (this.lastTankActive !== false || this.lastTankStateCls !== '') {
+          this.lastTankActive = false;
+          this.lastTankStateCls = '';
+          this.el.btnTank.classList.remove('deployed', 'low', 'crit');
+          this.el.btnTank.setAttribute('title', `Desplegar o dirigir tanque pesado CENTAURO (U · ${COSTS.tank ?? 120} sum)`);
+        }
+        if (this.lastTankStatus !== statusTxt) {
+          this.lastTankStatus = statusTxt;
+          setText(this.el.tankStatus, statusTxt);
+        }
+        if (this.el.tankHpBar && this.lastTankHpPct !== 0) {
+          this.lastTankHpPct = 0;
+          this.el.tankHpBar.style.transform = 'scaleX(0)';
+        }
+      }
+    }
     setText(this.el.radarStatus, `ECO: ${world.radarEchoes}`);
     const noisePct = Math.round(Math.min(1, Math.max(0, world.noisePeak || 0)) * 100) / 100;
     if (noisePct !== this.lastNoisePct) {
@@ -507,7 +586,7 @@ export class TacticalHUD {
         this.buildSquadCards(soldiers);
       }
 
-      const drawMiniEcg = window.innerWidth > 1290;
+      const drawMiniEcg = window.innerWidth > 1380 && soldiers.length <= 16;
       for (const s of soldiers) {
         const ref = this.cardRefs.get(s.id);
         if (!ref) continue;
@@ -539,6 +618,12 @@ export class TacticalHUD {
         if (ref.lastElevated !== isElevated) {
           ref.lastElevated = isElevated;
           ref.card.classList.toggle('elevated', isElevated);
+        }
+        const posture = isAlive ? (s.posture || '') : '';
+        if (ref.lastPosture !== posture) {
+          ref.lastPosture = posture;
+          ref.card.classList.toggle('posture-crouch', posture === 'crouch');
+          ref.card.classList.toggle('posture-prone', posture === 'prone');
         }
 
         const bpmInt = isAlive ? Math.round(s.bpm) : -1;
@@ -790,6 +875,60 @@ export class TacticalHUD {
       const pt = scene.projectToScreen(c.x, 2.2, c.z);
       if (!pt) continue;
       add(pt,`world-tag civ`,`${c.escorted ? 'EVACUANDO' : 'CIVIL · RESCATE'}`);
+    }
+
+    if (Array.isArray(world.sniperPosts)) {
+      for (const p of world.sniperPosts) {
+        if (p.collapsed) {
+          const pt = scene.projectToScreen(p.x, 3.2, p.z);
+          if (pt) add(pt, 'world-tag tower-collapsed', '¡TORRE DERRIBADA!');
+        } else if (typeof p.hp === 'number' && typeof p.maxHp === 'number' && p.maxHp > 0 && p.hp < p.maxHp * 0.92) {
+          const pct = Math.max(0, Math.round((p.hp / p.maxHp) * 100));
+          const shortName = p.id === 'post-nw' ? 'TORRE NW'
+            : (p.id === 'post-se' ? 'TORRE SE' : (p.label || 'TORRE'));
+          const pt = scene.projectToScreen(p.x, (p.y || 4.5) + 1.4, p.z);
+          if (pt) add(pt, `world-tag ${pct <= 35 ? 'empty' : 'low'}`, `${shortName} · ${pct}%`);
+        }
+      }
+    }
+
+    if (world.tank && world.tank.active) {
+      const maxHp = Number(world.tank.maxHp) || 100;
+      const hpPct = Math.max(0, Math.min(100, Math.round(((Number(world.tank.hp) || 0) / maxHp) * 100)));
+      const pt = scene.projectToScreen(world.tank.x, (world.tank.y || 0) + 3.2, world.tank.z);
+      if (pt) {
+        const cls = hpPct <= 28 ? 'world-tag tank empty' : (hpPct <= 55 ? 'world-tag tank low' : 'world-tag tank');
+        add(pt, cls, `CENTAURO · ${hpPct}%`);
+      }
+    }
+
+    const focusId = world.focusTargetId;
+    if (Array.isArray(world.zombies)) {
+      for (const z of world.zombies) {
+        if (z.alive === false || (typeof z.hp === 'number' && z.hp <= 0)) continue;
+        const isFocus = focusId != null && z.id === focusId;
+        const isAmalgam = z.type === 'amalgam';
+        const isCharger = z.type === 'charger';
+        if (!isFocus && !isAmalgam && !isCharger) continue;
+        const h = isAmalgam ? 3.8 : (isCharger ? 2.6 : 2.5);
+        const pt = scene.projectToScreen(z.x, (z.y || 0) + h, z.z);
+        if (!pt) continue;
+        if (isAmalgam) {
+          add(pt, 'world-tag amalgam', 'COLOSO · FOCO');
+        } else if (isCharger) {
+          add(pt, isFocus ? 'world-tag focus-boss' : 'world-tag charger', isFocus ? '¡EMBESTIDOR! · FOCO' : '¡EMBESTIDOR!');
+        } else {
+          add(pt, 'world-tag focus-boss', 'COLOSO · FOCO');
+        }
+      }
+    }
+
+    if (Array.isArray(world.fusionEvents)) {
+      for (const ev of world.fusionEvents) {
+        if (!ev || ev.done || ev.x == null || ev.z == null) continue;
+        const pt = scene.projectToScreen(ev.x, (ev.y || 0) + 2.7, ev.z);
+        if (pt) add(pt, 'world-tag fusion', '¡FUSIÓN!');
+      }
     }
 
     for (let i = used; i < tags.length; i++) {

@@ -3,14 +3,14 @@ export const WORLD_HALF = WORLD_SIZE / 2;
 export const SIM_HZ = 20;
 export const SIM_DT = 1 / SIM_HZ;
 export const NOISE_RES = 28; // celda de 3m x 3m
-export const MAX_ZOMBIES = 320;
+export const MAX_ZOMBIES = 440;
 export const MAX_CRATERS = 28;
-export const MAX_BLOOD_DECALS = 80;
-export const MAX_DEBRIS = 180;
+export const MAX_BLOOD_DECALS = 180;
+export const MAX_DEBRIS = 220;
 
 // Local position of each specialist's barrel, shared by the model and tracers.
 export const MUZZLE = {
-  reach:{ SGT:1.04, FUS:1.04, TAC:1.17, MG:1.23, ING:.83, MED:.83, SNP:1.55 },
+  reach:{ SGT:1.04, FUS:1.04, TAC:1.17, MG:1.23, ING:.83, MED:.83, SNP:1.55, HVY:1.08, PYRO:1.12, EXO:1.48 },
   height:1.316, lateral:.083,
 };
 
@@ -18,12 +18,13 @@ export const COSTS = {
   barricadeSegment: 10,
   turret: 60,
   flare: 10,
-  grenade: 30,
-  airstrike: 75,
+  grenade: 40,
+  airstrike: 95,
   recruitFus: 55,
   recruitSnp: 85,
+  tank: 120,
   maxTurrets: 3,
-  maxSoldiers: 16,
+  maxSoldiers: 22,
   supplyCooldown: 28,
 };
 
@@ -37,8 +38,8 @@ export const KEY_LOCATIONS = {
   bridgeZone: { minX: -9.5, maxX: 9.5, minZ: 31, maxZ: 42 },
   medZone: { x: 12.2, z: 17.5 },
   sniperPosts: [
-    { id: 'post-nw', x: -13.8, z: -14.8, y: 4.5, w: 3.4, d: 3.4, label: 'AZOTEA NOROESTE' },
-    { id: 'post-se', x: 13.8, z: 12.8, y: 4.5, w: 3.4, d: 3.4, label: 'BALCÓN SURESTE' },
+    { id: 'post-nw', x: -13.8, z: -14.8, y: 4.5, w: 3.4, d: 3.4, label: 'AZOTEA NOROESTE', hp: 340, maxHp: 340, collapsed: false },
+    { id: 'post-se', x: 13.8, z: 12.8, y: 4.5, w: 3.4, d: 3.4, label: 'BALCÓN SURESTE', hp: 340, maxHp: 340, collapsed: false },
   ],
 };
 
@@ -57,15 +58,15 @@ export const BUILDINGS = [
 
 // Vehículos abandonados / cobertura (incluye modelos CC0 Kenney: ambulance, firetruck)
 export const PROPS_VEHICLES = [
-  { id: 'cop-1', type: 'police', x: -4.2, z: -10.8, rot: 0.42, w: 2.2, d: 4.5, burning: false },
-  { id: 'cop-2', type: 'police', x: 14.2, z: 2.6, rot: 1.38, w: 2.2, d: 4.5, burning: false },
-  { id: 'taxi-1', type: 'taxi', x: 5.2, z: -17.5, rot: -0.35, w: 2.1, d: 4.3, burning: false },
-  { id: 'suv-burn', type: 'suv', x: -20.5, z: -2.2, rot: 0.25, w: 2.3, d: 4.6, burning: true },
-  { id: 'van-1', type: 'van', x: 23.0, z: -2.6, rot: 1.62, w: 2.5, d: 5.4, burning: false },
-  { id: 'sedan-1', type: 'sedan', x: -2.2, z: 16.5, rot: -0.18, w: 2.0, d: 4.2, burning: false },
-  { id: 'cop-3', type: 'police', x: -13.5, z: 26.2, rot: 1.52, w: 2.2, d: 4.5, burning: false },
-  { id: 'amb-1', type: 'ambulance', x: 17.6, z: 22.8, rot: -0.45, w: 2.5, d: 5.4, burning: false },
-  { id: 'fire-1', type: 'firetruck', x: -8.6, z: -27.8, rot: 0.36, w: 2.7, d: 6.4, burning: false },
+  { id: 'cop-1', type: 'police', x: -4.2, z: -10.8, rot: 0.42, w: 2.2, d: 4.5, burning: false, hp: 260 },
+  { id: 'cop-2', type: 'police', x: 14.2, z: 2.6, rot: 1.38, w: 2.2, d: 4.5, burning: false, hp: 260 },
+  { id: 'taxi-1', type: 'taxi', x: 5.2, z: -17.5, rot: -0.35, w: 2.1, d: 4.3, burning: false, hp: 230 },
+  { id: 'suv-burn', type: 'suv', x: -20.5, z: -2.2, rot: 0.25, w: 2.3, d: 4.6, burning: true, hp: 240 },
+  { id: 'van-1', type: 'van', x: 23.0, z: -2.6, rot: 1.62, w: 2.5, d: 5.4, burning: false, hp: 300 },
+  { id: 'sedan-1', type: 'sedan', x: -2.2, z: 16.5, rot: -0.18, w: 2.0, d: 4.2, burning: false, hp: 210 },
+  { id: 'cop-3', type: 'police', x: -13.5, z: 26.2, rot: 1.52, w: 2.2, d: 4.5, burning: false, hp: 260 },
+  { id: 'amb-1', type: 'ambulance', x: 17.6, z: 22.8, rot: -0.45, w: 2.5, d: 5.4, burning: false, hp: 320 },
+  { id: 'fire-1', type: 'firetruck', x: -8.6, z: -27.8, rot: 0.36, w: 2.7, d: 6.4, burning: false, hp: 380 },
 ];
 
 export const INITIAL_BARRELS = [
@@ -95,12 +96,31 @@ export const STREET_LAMPS = [
 export const SOLDIER_TEMPLATES = {
   FUS: { hp: 105, maxHp: 105, ammo: 130, maxAmmo: 130, fireRate: 2.9, damage: 22, range: 19.5, speed: 4.4, spread: 0.062, noise: 0.56 },
   SNP: { hp: 95, maxHp: 95, ammo: 60, maxAmmo: 60, fireRate: 0.95, damage: 125, range: 38, speed: 4.0, spread: 0.008, noise: 0.92 },
+  HVY: { hp: 138, maxHp: 138, ammo: 96, maxAmmo: 96, fireRate: 1.65, damage: 46, range: 15.5, speed: 3.9, spread: 0.13, noise: 0.88, splash: 2.2 },
+  PYRO: { hp: 122, maxHp: 122, ammo: 180, maxAmmo: 180, fireRate: 8.5, damage: 13, range: 9.2, speed: 4.3, spread: 0.24, noise: 0.72, cone: 0.42 },
+  EXO: { hp: 108, maxHp: 108, ammo: 45, maxAmmo: 45, fireRate: 0.72, damage: 195, range: 34, speed: 3.85, spread: 0.012, noise: 1.0, pierceCount: 3 },
 };
 
 export const RECRUIT_NAMES = [
   'Méndez', 'Ortega', 'Blanco', 'Serrano', 'Ibarra', 'Lozano',
   'Ramos', 'Gómez', 'Vargas', 'Herrero', 'Castillo', 'Pardo',
+  'Navas', 'Cano', 'Nieto', 'Ríos', 'Cortés', 'Delgado',
 ];
+
+export const WEAPON_TIERS = [
+  { tier: 1, label: 'ESTÁNDAR', dmgMult: 1.0, fireRateMult: 1.0, ammoMult: 1.0 },
+  { tier: 2, label: 'REFORZADO', dmgMult: 1.18, fireRateMult: 1.06, ammoMult: 1.15 },
+  { tier: 3, label: 'INCENDIARIO', dmgMult: 1.32, fireRateMult: 1.12, ammoMult: 1.25 },
+  { tier: 4, label: 'ANTIMATERIAL', dmgMult: 1.48, fireRateMult: 1.18, ammoMult: 1.35 },
+  { tier: 5, label: 'PROTOCOLO OMEGA', dmgMult: 1.68, fireRateMult: 1.25, ammoMult: 1.5 },
+];
+
+export const LEVEL_REINFORCEMENTS = {
+  0: { roles: ['HVY'], spawnTank: true, repairTowers: 0.45, tier: 2, msg: '¡Refuerzo Artillero Pesado (HVY), tanque CENTAURO-1 y armas NV.2!' },
+  1: { roles: ['PYRO', 'FUS'], spawnTank: true, repairTowers: 0.65, tier: 3, msg: '¡Refuerzo Lanzallamas (PYRO), Fusilero y armas incendiarias NV.3!' },
+  2: { roles: ['EXO', 'MED'], spawnTank: true, repairTowers: 0.85, tier: 4, msg: '¡Refuerzo Railgun Antimaterial (EXO), Médico y armas NV.4!' },
+  3: { roles: ['HVY', 'PYRO', 'SNP'], spawnTank: true, repairTowers: 1.0, tier: 5, msg: '¡Escuadra de élite final desplegada y Protocolo Omega NV.5!' },
+};
 
 // Escuadra ampliada a 12 especialistas: SGT, 4 FUS, 2 MG, ING, MED, TAC, 2 SNP elevados
 export const SQUAD_ROSTER = [
@@ -118,84 +138,87 @@ export const SQUAD_ROSTER = [
   { id: 's12', role: 'SNP', name: 'Duarte "Sombra"', hp: 95, maxHp: 95, ammo: 60, maxAmmo: 60, fireRate: 0.95, damage: 125, range: 38, speed: 4.0, spread: 0.008, noise: 0.92, x: 13.8, y: 4.5, z: 12.8, isElevated: true, postId: 'post-se', stance: 'hold' },
 ];
 
-// 7 arquetipos de zombi
+// 10 arquetipos de zombi
 export const ZOMBIE_TYPES = {
-  walker:   { hp: 78,  speed: 2.15, dmg: 9,  bDmg: 10, scale: 1.00, color: 0x5c6661, eyeColor: 0xcfe8c8, label: 'Caminante' },
-  runner:   { hp: 48,  speed: 4.35, dmg: 11, bDmg: 9,  scale: 0.94, color: 0x7e423d, eyeColor: 0xff8f78, label: 'Corredor' },
-  brute:    { hp: 360, speed: 1.65, dmg: 24, bDmg: 34, scale: 1.44, color: 0x3b4450, eyeColor: 0xffb347, label: 'Bruto' },
-  hazmat:   { hp: 96,  speed: 1.88, dmg: 11, bDmg: 14, scale: 1.08, color: 0xe3b224, eyeColor: 0xfff08a, label: 'Hazmat' },
-  spitter:  { hp: 84,  speed: 1.90, dmg: 8,  bDmg: 14, scale: 1.02, color: 0x4ca64a, eyeColor: 0x9bff4d, range: 21.5, spitCooldown: 3.1, label: 'Escupidor' },
-  crawler:  { hp: 58,  speed: 3.55, dmg: 12, bDmg: 11, scale: 0.88, lowProfile: true, color: 0x5a4e48, eyeColor: 0xffcc99, label: 'Rastrero' },
-  screamer: { hp: 105, speed: 2.10, dmg: 10, bDmg: 10, scale: 1.06, color: 0x8f2842, eyeColor: 0xff4070, screamCooldown: 7.0, label: 'Aullador' },
+  walker:   { hp: 84,  speed: 2.18, dmg: 10, bDmg: 11, scale: 1.00, color: 0x5c6661, eyeColor: 0xcfe8c8, label: 'Caminante' },
+  runner:   { hp: 54,  speed: 4.42, dmg: 12, bDmg: 10, scale: 0.94, color: 0x7e423d, eyeColor: 0xff8f78, label: 'Corredor' },
+  brute:    { hp: 390, speed: 1.68, dmg: 26, bDmg: 36, scale: 1.44, color: 0x3b4450, eyeColor: 0xffb347, label: 'Bruto' },
+  hazmat:   { hp: 104, speed: 1.92, dmg: 12, bDmg: 15, scale: 1.08, color: 0xe3b224, eyeColor: 0xfff08a, label: 'Hazmat' },
+  spitter:  { hp: 92,  speed: 1.92, dmg: 9,  bDmg: 15, scale: 1.02, color: 0x4ca64a, eyeColor: 0x9bff4d, range: 21.5, spitCooldown: 3.0, label: 'Escupidor' },
+  crawler:  { hp: 64,  speed: 3.60, dmg: 13, bDmg: 12, scale: 0.88, lowProfile: true, color: 0x5a4e48, eyeColor: 0xffcc99, label: 'Rastrero' },
+  screamer: { hp: 115, speed: 2.14, dmg: 11, bDmg: 11, scale: 1.06, color: 0x8f2842, eyeColor: 0xff4070, screamCooldown: 6.6, label: 'Aullador' },
+  charger:  { hp: 235, speed: 2.35, chargeSpeed: 9.8, dmg: 22, bDmg: 58, scale: 1.28, color: 0x6b2824, eyeColor: 0xff5a26, chargeCooldown: 6.2, label: 'Embestidor' },
+  hurler:   { hp: 165, speed: 1.85, dmg: 12, bDmg: 28, scale: 1.22, range: 27, hurlCooldown: 4.2, color: 0x4b5c42, eyeColor: 0xd9ff66, label: 'Lanzador' },
+  amalgam:  { hp: 980, speed: 1.48, dmg: 38, bDmg: 75, scale: 2.05, color: 0x441c2c, eyeColor: 0xff2f6d, label: 'Coloso' },
 };
 
-// 5 niveles masivos: 45, 75, 115, 165, 235 infectados
+// 5 niveles masivos: 91, 142, 204, 286, 379 infectados
 export const WAVES = [
   {
     num: 1,
     name: 'CONTACTO NORTE',
-    prep: 16,
-    duration: 48,
-    reward: 110,
+    prep: 11,
+    duration: 54,
+    reward: 125,
     clockHour: 20.15,
-    counts: { walker: 26, runner: 8, brute: 1, hazmat: 2, spitter: 2, crawler: 5, screamer: 1 },
-    openGrates: false,
+    counts: { walker: 42, runner: 20, brute: 3, hazmat: 5, spitter: 5, crawler: 10, screamer: 2, charger: 2, hurler: 2, amalgam: 0 },
+    openGrates: true,
     blackout: false,
-    civs: 2,
-    radio: 'Avenida norte en movimiento. Francotiradores en posición, sostened el cruce.',
+    civs: 4,
+    radio: '¡Avenida norte y metro oeste en ruptura! CENTAURO-1 en ruta, sostened el cruce.',
   },
   {
     num: 2,
     name: 'BRECHA DE METRO',
-    prep: 15,
-    duration: 54,
-    reward: 135,
+    prep: 12,
+    duration: 60,
+    reward: 150,
     clockHour: 21.6,
-    counts: { walker: 34, runner: 18, brute: 3, hazmat: 4, spitter: 5, crawler: 8, screamer: 3 },
+    counts: { walker: 56, runner: 34, brute: 6, hazmat: 8, spitter: 8, crawler: 16, screamer: 4, charger: 5, hurler: 4, amalgam: 1 },
     openGrates: true,
     blackout: false,
-    civs: 2,
-    radio: '¡Las bocas de metro ceden! Cuidado con escupidores y aulladores.',
+    civs: 5,
+    radio: '¡Las dos bocas de metro ceden! Detección de Embestidores, Lanzadores y un Coloso.',
   },
   {
     num: 3,
     name: 'APAGÓN SECTOR 04',
-    prep: 14,
-    duration: 58,
-    reward: 160,
+    prep: 12,
+    duration: 66,
+    reward: 175,
     clockHour: 23.3,
-    counts: { walker: 48, runner: 28, brute: 5, hazmat: 7, spitter: 9, crawler: 13, screamer: 5 },
+    counts: { walker: 78, runner: 48, brute: 10, hazmat: 11, spitter: 13, crawler: 22, screamer: 6, charger: 8, hurler: 7, amalgam: 1 },
     openGrates: true,
     blackout: true,
-    civs: 2,
+    civs: 5,
     radio: '¡Se ha caído la subestación! Usad bengalas y reparad el generador.',
   },
   {
     num: 4,
     name: 'ASALTO DE RUPTURA',
-    prep: 14,
-    duration: 64,
-    reward: 190,
+    prep: 12,
+    duration: 72,
+    reward: 210,
     clockHour: 1.25,
-    counts: { walker: 62, runner: 42, brute: 9, hazmat: 12, spitter: 14, crawler: 18, screamer: 8 },
+    counts: { walker: 105, runner: 68, brute: 16, hazmat: 16, spitter: 18, crawler: 30, screamer: 9, charger: 12, hurler: 10, amalgam: 2 },
     openGrates: true,
     blackout: false,
-    civs: 1,
-    radio: '¡Horda masiva en los tres accesos! Granadas listas y priorizad brutos.',
+    civs: 4,
+    radio: '¡Horda masiva en los tres accesos! Granadas listas y priorizad Colosos y brutos.',
   },
   {
     num: 5,
     name: 'MAREA Y EXTRACCIÓN',
-    prep: 12,
-    duration: 72,
+    prep: 11,
+    duration: 80,
     reward: 0,
     clockHour: 4.85,
-    counts: { walker: 86, runner: 58, brute: 14, hazmat: 16, spitter: 20, crawler: 29, screamer: 12 },
+    counts: { walker: 136, runner: 88, brute: 22, hazmat: 22, spitter: 24, crawler: 42, screamer: 12, charger: 16, hurler: 14, amalgam: 3 },
     openGrates: true,
     blackout: false,
-    civs: 0,
+    civs: 3,
     extraction: true,
-    radio: 'ÁGUILA-1 en descenso sobre el puente sur. ¡Sostened 72 segundos hasta embarcar!',
+    radio: 'ÁGUILA-1 en descenso sobre el puente sur. ¡Sostened 80 segundos hasta embarcar!',
   },
 ];
 
@@ -241,4 +264,22 @@ export const BARKS = {
   lowHp: ['¡Herido, necesito apoyo!', '¡Tocado, cubridme!', '¡Aguantando como puedo!'],
   focusBrute: ['¡Fuego al bruto!', '¡Ese grande cae ya!', '¡Concentrad en el bruto!'],
   coverFire: ['¡Fuego de supresión!', '¡No pasarán!', '¡Cabezas bajas!'],
+  towerHit: ['¡Golpean la torre!', '¡Estructura bajo ataque!', '¡Sacadlos de la base!'],
+  towerClimb: ['¡TREPAN AL NIDO!', '¡Zombi en la escalera!', '¡Cuidado arriba, franco!'],
+  towerCollapse: ['¡LA TORRE SE CAE!', '¡ESTRUCTURA COLAPSADA!', '¡HOMBRE AL SUELO!'],
+  carFlip: ['¡Volcaron el coche!', '¡Cobertura comprometida!', '¡Ese vehículo ha cedido!'],
+  carBurn: ['¡COCHE EN LLAMAS!', '¡Apartaos del tanque de gasolina!', '¡Chatarra ardiendo!'],
+  fusionStart: ['¡SE ESTÁN FUSIONANDO!', '¡Cortad ese nexo ya!', '¡Anomalía biológica en el cruce!'],
+  amalgam: ['¡COLOSO EN EL SECTOR!', '¡ESA COSA ES ENORME!', '¡Todo al Coloso!'],
+  focusFire: ['¡Fuego concentrado al blanco!', '¡Marcado, destrozadlo!', '¡Todos sobre el objetivo!'],
+  charger: ['¡EMBESTIDOR EN CAMINO!', '¡Apartad la línea!', '¡Carga brutal al frente!'],
+  hurler: ['¡Cuidado, lanza escombros!', '¡Rocas volando!', '¡Abatid al Lanzador!'],
+  civTurned: ['¡El civil ha caído!', '¡Demasiado tarde, infectado!', '¡Perdimos al superviviente!'],
+  tankArrived: ['¡CENTAURO-1 en el puente!', '¡Blindado desplegado, abriendo paso!', '¡Apoyo blindado en línea!'],
+  tankFire: ['¡Cañón de 120mm fuera!', '¡Despejando avenida!', '¡Impacto blindado!'],
+  weaponUpgrade: ['¡Armamento actualizado!', '¡Nueva munición recibida!', '¡Arsenal mejorado!'],
+  reinforce: ['¡Refuerzos entrando al sector!', '¡Escuadra fresca en el puente!', '¡Apoyo táctico desplegado!'],
+  pyroFire: ['¡Purgando con fuego!', '¡Que ardan!', '¡Línea incendiaria activa!'],
+  crouch: ['Agachando perfil', 'Bajo cobertura', 'Rodilla en tierra'],
+  prone: ['Cuerpo a tierra', 'Perfil mínimo', '¡Rastreo bajo!'],
 };

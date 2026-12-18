@@ -13,6 +13,8 @@ import {
   METRO_GRATES,
   SOLDIER_TEMPLATES,
   RECRUIT_NAMES,
+  WEAPON_TIERS,
+  LEVEL_REINFORCEMENTS,
   SQUAD_ROSTER,
   ZOMBIE_TYPES,
   WAVES,
@@ -111,7 +113,30 @@ function makeSeedId(prefix, counter) {
   return `${prefix}-${counter}`;
 }
 
-function buildSoldierObject(spec, id) {
+const FALLBACK_ROLE_TEMPLATES = {
+  MED: { hp: 105, maxHp: 105, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 17, range: 16.5, speed: 4.8, spread: 0.074, noise: 0.44 },
+  ING: { hp: 112, maxHp: 112, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 18, range: 16.5, speed: 4.5, spread: 0.078, noise: 0.5 },
+  SGT: { hp: 135, maxHp: 135, ammo: 160, maxAmmo: 160, fireRate: 3.2, damage: 25, range: 20.5, speed: 4.3, spread: 0.052, noise: 0.64 },
+  MG:  { hp: 125, maxHp: 125, ammo: 280, maxAmmo: 280, fireRate: 7.6, damage: 18, range: 21.5, speed: 3.6, spread: 0.105, noise: 1.0 },
+  TAC: { hp: 108, maxHp: 108, ammo: 115, maxAmmo: 115, fireRate: 1.8, damage: 48, range: 27, speed: 4.5, spread: 0.024, noise: 0.78 },
+};
+
+const RECRUIT_COSTS = {
+  FUS: COSTS.recruitFus,
+  SNP: COSTS.recruitSnp,
+  HVY: 75,
+  PYRO: 70,
+  EXO: 95,
+  MED: 60,
+  ING: 60,
+};
+
+function getWeaponTierSpec(tier) {
+  const clamped = clamp(Math.round(tier || 1), 1, WEAPON_TIERS.length);
+  return WEAPON_TIERS.find((t) => t.tier === clamped) || WEAPON_TIERS[0];
+}
+
+function buildSoldierObject(spec, id, weaponTier = 1) {
   const y = spec.y || 0;
   return {
     ...spec,
@@ -122,6 +147,13 @@ function buildSoldierObject(spec, id) {
     homeZ: spec.z,
     isElevated: Boolean(spec.isElevated),
     postId: spec.postId || null,
+    posture: spec.posture || 'stand',
+    stunTimer: spec.stunTimer || 0,
+    suppression: spec.suppression || 0,
+    weaponTier: spec.weaponTier || weaponTier || 1,
+    splash: spec.splash || 0,
+    cone: spec.cone || 0,
+    pierceCount: spec.pierceCount || (spec.role === 'SNP' ? 2 : 1),
     persona: computeSoldierPersona(id, spec.role),
     assignedSector: computeAssignedSector(spec),
     decisionTimer: randRange(0, 0.25),
@@ -182,7 +214,11 @@ function cloneForCheckpoint(world) {
     fobCrates: world.fobCrates,
     supplyCooldown: 0,
     nextId: world.nextId,
+    weaponTier: world.weaponTier || 1,
     power: { ...world.power },
+    sniperPosts: (world.sniperPosts || KEY_LOCATIONS.sniperPosts).map((p) => ({ ...p, shake: 0 })),
+    vehicles: (world.vehicles || PROPS_VEHICLES).map((v) => ({ ...v })),
+    tank: world.tank ? { ...world.tank, targetId: null, repairBy: null } : null,
     soldiers: world.soldiers.map((s) => ({
       ...s,
       persona: s.persona ? { ...s.persona } : computeSoldierPersona(s.id, s.role),
@@ -213,7 +249,7 @@ export function createInitialWorld() {
     speed: 1,
     prevSpeed: 1,
     tacView: false,
-    supplies: 240,
+    supplies: 185,
     bridgeHp: 100,
     maxBridgeHp: 100,
     kills: 0,
@@ -225,6 +261,8 @@ export function createInitialWorld() {
     powerRestores: 0,
     waveIndex: 0, // 0..4
     level: 1, // 1..5
+    weaponTier: 1,
+    focusTargetId: null,
     phase: 'prep', // 'prep' | 'active' | 'extraction'
     phaseTimer: WAVES[0].prep,
     spawnQueue: [],
@@ -264,7 +302,46 @@ export function createInitialWorld() {
       timer: 0,
       speed: 8.8,
       crates: 3,
+      hasGun: true,
+      gunAngle: -Math.PI / 2,
+      fireCooldown: 0,
+      muzzleTimer: 0,
+      ammo: 320,
     },
+    tank: {
+      active: false,
+      arriving: false,
+      x: 7.4,
+      z: 42,
+      angle: -Math.PI / 2,
+      turretAngle: -Math.PI / 2,
+      hp: 650,
+      maxHp: 650,
+      ammo: 42,
+      maxAmmo: 42,
+      mgAmmo: 800,
+      maxMgAmmo: 800,
+      fireCooldown: 0,
+      mgCooldown: 0,
+      recoil: 0,
+      targetId: null,
+      goalX: -1,
+      goalZ: 6,
+      state: 'En reserva',
+      muzzleTimer: 0,
+      mgMuzzleTimer: 0,
+      damageFlash: 0,
+      repairBy: null,
+      speed: 3.3,
+    },
+    civSpots: [
+      { x: -7.8, z: -13.8 },
+      { x: 24.5, z: 5.4 },
+      { x: -24.5, z: 4.2 },
+      { x: 5.2, z: -19.5 },
+      { x: -11.8, z: 20.2 },
+      { x: 18.5, z: -9.5 },
+    ],
     soldiers: [],
     zombies: [],
     barricades: [],
@@ -274,9 +351,24 @@ export function createInitialWorld() {
     barrels: INITIAL_BARRELS.map((b) => ({ ...b })),
     grates: METRO_GRATES.map((g) => ({ ...g })),
     civilians: [],
-    vehicles: PROPS_VEHICLES.map((v) => ({ ...v })),
+    vehicles: PROPS_VEHICLES.map((v) => ({
+      ...v,
+      hp: v.hp ?? 250,
+      maxHp: v.hp ?? 250,
+      damageState: v.burning ? 'burning' : 'intact',
+      flipAngle: 0,
+      targetFlip: 0,
+      exploded: false,
+      climbable: true,
+    })),
     buildings: BUILDINGS,
-    sniperPosts: KEY_LOCATIONS.sniperPosts.map((p) => ({ ...p })),
+    sniperPosts: KEY_LOCATIONS.sniperPosts.map((p) => ({
+      ...p,
+      hp: p.hp ?? 340,
+      maxHp: p.maxHp ?? 340,
+      collapsed: false,
+      shake: 0,
+    })),
     cratesOnGround: [],
     tracers: [],
     explosions: [],
@@ -288,6 +380,10 @@ export function createInitialWorld() {
     bloodDecals: [],
     debris: [],
     acidProjectiles: [],
+    thrownRocks: [],
+    fusionEvents: [],
+    tankShells: [],
+    flames: [],
     screams: [],
     bubbles: [],
     radioLog: [],
@@ -372,6 +468,8 @@ export function restartCurrentLevel(world) {
   world.powerRestores = cp.powerRestores;
   world.waveIndex = cp.waveIndex;
   world.level = cp.waveIndex + 1;
+  world.weaponTier = cp.weaponTier || 1;
+  world.focusTargetId = null;
   const wave = WAVES[world.waveIndex];
   world.phase = 'prep';
   world.phaseTimer = wave.prep;
@@ -412,7 +510,70 @@ export function restartCurrentLevel(world) {
     timer: 0,
     speed: 8.8,
     crates: 3,
+    hasGun: true,
+    gunAngle: -Math.PI / 2,
+    fireCooldown: 0,
+    muzzleTimer: 0,
+    ammo: 320,
   };
+  world.tank = cp.tank
+    ? {
+      ...cp.tank,
+      hp: cp.tank.maxHp ?? 650,
+      ammo: cp.tank.maxAmmo ?? 42,
+      mgAmmo: cp.tank.maxMgAmmo ?? 800,
+      fireCooldown: 0,
+      mgCooldown: 0,
+      recoil: 0,
+      targetId: null,
+      muzzleTimer: 0,
+      mgMuzzleTimer: 0,
+      damageFlash: 0,
+      repairBy: null,
+    }
+    : {
+      active: false,
+      arriving: false,
+      x: 7.4,
+      z: 42,
+      angle: -Math.PI / 2,
+      turretAngle: -Math.PI / 2,
+      hp: 650,
+      maxHp: 650,
+      ammo: 42,
+      maxAmmo: 42,
+      mgAmmo: 800,
+      maxMgAmmo: 800,
+      fireCooldown: 0,
+      mgCooldown: 0,
+      recoil: 0,
+      targetId: null,
+      goalX: -1,
+      goalZ: 6,
+      state: 'En reserva',
+      muzzleTimer: 0,
+      mgMuzzleTimer: 0,
+      damageFlash: 0,
+      repairBy: null,
+      speed: 3.3,
+    };
+  world.sniperPosts = (cp.sniperPosts || KEY_LOCATIONS.sniperPosts).map((p) => ({
+    ...p,
+    hp: p.hp ?? p.maxHp ?? 340,
+    maxHp: p.maxHp ?? 340,
+    collapsed: Boolean(p.collapsed),
+    shake: 0,
+  }));
+  world.vehicles = (cp.vehicles || PROPS_VEHICLES).map((v) => ({
+    ...v,
+    hp: v.hp ?? v.maxHp ?? 250,
+    maxHp: v.maxHp ?? v.hp ?? 250,
+    damageState: v.damageState || (v.burning ? 'burning' : 'intact'),
+    flipAngle: v.flipAngle || 0,
+    targetFlip: v.targetFlip || 0,
+    exploded: Boolean(v.exploded),
+    climbable: v.climbable !== false,
+  }));
 
   // Restaurar pelotón limpio (vivos, munición llena, salud limpia, en sus puestos)
   world.soldiers = cp.soldiers.map((s, idx) => ({
@@ -452,6 +613,13 @@ export function restartCurrentLevel(world) {
     recoil: 0,
     hitFlash: 0,
     muzzleTimer: 0,
+    posture: 'stand',
+    stunTimer: 0,
+    suppression: 0,
+    weaponTier: s.weaponTier || world.weaponTier || 1,
+    splash: s.splash || 0,
+    cone: s.cone || 0,
+    pierceCount: s.pierceCount || (s.role === 'SNP' ? 2 : 1),
     state: s.isElevated ? 'Nido elevado' : 'Cobertura',
   }));
 
@@ -477,6 +645,10 @@ export function restartCurrentLevel(world) {
   world.bloodDecals = cp.bloodDecals.map((d) => ({ ...d }));
   world.debris = [];
   world.acidProjectiles = [];
+  world.thrownRocks = [];
+  world.fusionEvents = [];
+  world.tankShells = [];
+  world.flames = [];
   world.screams = [];
   world.tracers = [];
   world.explosions = [];
@@ -602,6 +774,15 @@ export function addBloodDecal(world, x, z, type = 'walker') {
   } else if (type === 'brute') {
     color = 0x450810;
     radius = randRange(1.1, 1.75);
+  } else if (type === 'amalgam') {
+    color = 0x3b0518;
+    radius = randRange(1.85, 2.6);
+  } else if (type === 'charger') {
+    color = 0x5c1118;
+    radius = randRange(0.95, 1.45);
+  } else if (type === 'hurler') {
+    color = 0x4c5c26;
+    radius = randRange(0.9, 1.4);
   }
   world.bloodDecals.push({
     id: makeSeedId('bld', world.nextId++),
@@ -645,7 +826,17 @@ export function killZombie(world, z, killerSoldier = null) {
   z.alive = false;
   world.kills++;
   if (killerSoldier) killerSoldier.kills++;
+  if (world.focusTargetId === z.id) world.focusTargetId = null;
   addBloodDecal(world, z.x, z.z, z.type);
+  pushEvent(world, 'blood', {
+    x: z.x,
+    y: z.lowProfile ? 0.35 : 1.0,
+    z: z.z,
+    dx: 0,
+    dz: 0,
+    count: z.type === 'amalgam' ? 22 : (z.type === 'brute' ? 14 : 7),
+    scale: z.type === 'amalgam' ? 1.1 : 0.72,
+  });
   if (z.type === 'hazmat') {
     world.pendingExplosions = world.pendingExplosions || [];
     world.pendingExplosions.push({ x: z.x, z: z.z, r: 5.5, d: 105 });
@@ -722,15 +913,20 @@ export function deployTurret(world, x, z, targetX, targetZ) {
   return true;
 }
 
-export function recruitSoldier(world, role = 'FUS', x = null, z = null) {
-  const cleanRole = String(role || 'FUS').toUpperCase() === 'SNP' ? 'SNP' : 'FUS';
-  const cost = cleanRole === 'SNP' ? COSTS.recruitSnp : COSTS.recruitFus;
+export function recruitSoldier(world, role = 'FUS', x = null, z = null, free = false) {
+  const upper = String(role || 'FUS').toUpperCase();
+  const rawTpl = SOLDIER_TEMPLATES[upper] || FALLBACK_ROLE_TEMPLATES[upper];
+  const cleanRole = rawTpl ? upper : 'FUS';
+  const tpl = rawTpl || SOLDIER_TEMPLATES.FUS;
+  const cost = RECRUIT_COSTS[cleanRole] ?? COSTS.recruitFus;
   const aliveCount = world.soldiers.filter((s) => s.alive).length;
   if (aliveCount >= COSTS.maxSoldiers) {
-    pushRadio(world, `Tope táctico de ${COSTS.maxSoldiers} soldados alcanzado.`, 'amber');
+    if (!free) {
+      pushRadio(world, `Tope táctico de ${COSTS.maxSoldiers} soldados alcanzado.`, 'amber');
+    }
     return null;
   }
-  if (world.supplies < cost) {
+  if (!free && world.supplies < cost) {
     pushRadio(world, `Necesitas ${cost} de suministro para reclutar ${cleanRole}.`, 'amber');
     return null;
   }
@@ -742,12 +938,13 @@ export function recruitSoldier(world, role = 'FUS', x = null, z = null) {
   let postId = null;
 
   if (cleanRole === 'SNP') {
-    // Si hay un nido elevado vacío, priorizarlo automáticamente o si el clic está cerca
-    const freePost = (world.sniperPosts || KEY_LOCATIONS.sniperPosts).find((p) =>
+    const posts = (world.sniperPosts || KEY_LOCATIONS.sniperPosts).filter((p) => !p.collapsed);
+    // Si hay un nido elevado intacto y vacío, priorizarlo automáticamente o si el clic está cerca
+    const freePost = posts.find((p) =>
       !world.soldiers.some((s) => s.alive && s.isElevated && s.postId === p.id)
     );
     const nearPost = (sx !== null && sz !== null)
-      ? (world.sniperPosts || KEY_LOCATIONS.sniperPosts).find((p) => dist(sx, sz, p.x, p.z) < 3.6 && !world.soldiers.some((s) => s.alive && s.isElevated && s.postId === p.id))
+      ? posts.find((p) => dist(sx, sz, p.x, p.z) < 3.6 && !world.soldiers.some((s) => s.alive && s.isElevated && s.postId === p.id))
       : null;
 
     if (nearPost) {
@@ -776,18 +973,48 @@ export function recruitSoldier(world, role = 'FUS', x = null, z = null) {
     resolveObstaclePush(world, pos, 0.65);
   }
 
-  // Si el array ya tiene 16 entradas (incluyendo bajas), sustituir una baja para mantener tope exacto
+  // Si el array ya alcanzó el tope (incluyendo bajas), sustituir una baja para mantener tope exacto
   if (world.soldiers.length >= COSTS.maxSoldiers) {
     const deadIdx = world.soldiers.findIndex((s) => !s.alive);
     if (deadIdx >= 0) world.soldiers.splice(deadIdx, 1);
   }
 
-  const tpl = SOLDIER_TEMPLATES[cleanRole];
+  const tierSpec = getWeaponTierSpec(world.weaponTier);
   const surname = pick(RECRUIT_NAMES);
-  const label = cleanRole === 'SNP' ? `Franco ${surname}` : `Sold. ${surname}`;
+  const prefixMap = {
+    SNP: 'Franco',
+    HVY: 'Art.',
+    PYRO: 'Piro',
+    EXO: 'Exo',
+    MED: 'Méd.',
+    ING: 'Ing.',
+    SGT: 'Sgt.',
+    MG: 'Ametr.',
+    TAC: 'Tác.',
+    FUS: 'Sold.',
+  };
+  const roleNameMap = {
+    SNP: 'Francotirador',
+    HVY: 'Artillero pesado',
+    PYRO: 'Lanzallamas',
+    EXO: 'Railgun antimaterial',
+    MED: 'Médico de combate',
+    ING: 'Ingeniero',
+    SGT: 'Sargento',
+    MG: 'Ametrallador',
+    TAC: 'Especialista táctico',
+    FUS: 'Refuerzo fusilero',
+  };
+  const label = `${prefixMap[cleanRole] || 'Sold.'} ${surname}`;
+  const scaledMaxAmmo = Math.round(tpl.maxAmmo * tierSpec.ammoMult);
   const soldier = buildSoldierObject(
     {
       ...tpl,
+      damage: Math.round(tpl.damage * tierSpec.dmgMult),
+      fireRate: Number((tpl.fireRate * tierSpec.fireRateMult).toFixed(2)),
+      maxAmmo: scaledMaxAmmo,
+      ammo: scaledMaxAmmo,
+      weaponTier: tierSpec.tier,
       role: cleanRole,
       name: label,
       x: pos.x,
@@ -797,16 +1024,17 @@ export function recruitSoldier(world, role = 'FUS', x = null, z = null) {
       postId,
       stance: cleanRole === 'SNP' ? 'hold' : 'auto',
     },
-    makeSeedId('sol', world.nextId++)
+    makeSeedId('sol', world.nextId++),
+    tierSpec.tier
   );
 
-  world.supplies -= cost;
+  if (!free) world.supplies -= cost;
   world.soldiers.push(soldier);
-  pushEvent(world, 'recruit', { x: soldier.x, y: soldier.y, z: soldier.z, role: cleanRole, id: soldier.id });
+  pushEvent(world, 'recruit', { x: soldier.x, y: soldier.y, z: soldier.z, role: cleanRole, id: soldier.id, free });
   pushBubble(world, soldier, pick(BARKS.recruit), 'cyan', 2.4, 2);
   pushRadio(
     world,
-    `${cleanRole === 'SNP' ? 'Francotirador' : 'Refuerzo fusilero'} desplegado: ${soldier.name}.`,
+    `${roleNameMap[cleanRole] || cleanRole} desplegado: ${soldier.name}${tierSpec.tier > 1 ? ` (NV.${tierSpec.tier})` : ''}.`,
     'cyan'
   );
   return soldier;
@@ -881,8 +1109,10 @@ export function fireFpvShot(world, soldier, dirX, dirZ) {
     dz /= len;
   }
 
-  const isSniper = soldier.role === 'SNP';
+  const isSniper = soldier.role === 'SNP' || soldier.role === 'EXO';
   const isTac = soldier.role === 'TAC';
+  const isPyro = soldier.role === 'PYRO';
+  const isHvy = soldier.role === 'HVY';
   soldier.angle = Math.atan2(dz, dx);
   soldier.ammo = Math.max(0, soldier.ammo - 1);
   soldier.fireCooldown = Math.max(0.08, (1 / soldier.fireRate) * (isSniper ? 0.85 : 0.72));
@@ -945,7 +1175,7 @@ export function fireFpvShot(world, soldier, dirX, dirZ) {
     }
   }
 
-  const maxHits = isSniper ? 2 : 1;
+  const maxHits = soldier.pierceCount || (soldier.role === 'SNP' ? 2 : 1);
   let endX = soldier.x + dx * wallDist;
   let endZ = soldier.z + dz * wallDist;
   let endY = isSniper ? 1.1 : 1.25;
@@ -964,11 +1194,34 @@ export function fireFpvShot(world, soldier, dirX, dirZ) {
       world.pendingExplosions.push({ x: hitBarrel.x, z: hitBarrel.z, r: 7.4, d: 185 });
       killCount++;
     }
+  } else if (isPyro && soldier.cone > 0) {
+    endX = soldier.x + dx * Math.min(wallDist, soldier.range);
+    endZ = soldier.z + dz * Math.min(wallDist, soldier.range);
+    endY = 0.9;
+    const coneCos = Math.cos(soldier.cone);
+    for (const zm of world.zombies) {
+      if (!zm.alive) continue;
+      const rx = zm.x - soldier.x;
+      const rz = zm.z - soldier.z;
+      const d = Math.hypot(rx, rz);
+      if (d > soldier.range || d < 0.1) continue;
+      const dot = (rx * dx + rz * dz) / d;
+      if (dot >= coneCos) {
+        zm.hp -= damage;
+        zm.burnTimer = Math.max(zm.burnTimer || 0, 2.8);
+        zm.hitFlash = 0.18;
+        hitCount++;
+        if (zm.hp <= 0) {
+          killZombie(world, zm, soldier);
+          killCount++;
+        }
+      }
+    }
   } else {
     for (let i = 0; i < Math.min(maxHits, hits.length); i++) {
       const h = hits[i];
       const zm = h.zm;
-      const mult = i === 0 ? 1.0 : 0.65;
+      const mult = i === 0 ? 1.0 : 0.72;
       zm.hp -= damage * mult;
       zm.hitFlash = 0.2;
       zm.x += dx * (isSniper ? 0.45 : 0.18);
@@ -982,6 +1235,21 @@ export function fireFpvShot(world, soldier, dirX, dirZ) {
         killCount++;
       }
     }
+    if (isHvy && soldier.splash > 0) {
+      for (const zm of world.zombies) {
+        if (!zm.alive) continue;
+        const d = dist(endX, endZ, zm.x, zm.z);
+        if (d > 0.1 && d <= soldier.splash) {
+          zm.hp -= damage * 0.55 * (1 - d / (soldier.splash * 1.15));
+          zm.hitFlash = 0.18;
+          hitCount++;
+          if (zm.hp <= 0) {
+            killZombie(world, zm, soldier);
+            killCount++;
+          }
+        }
+      }
+    }
   }
 
   world.tracers.push({
@@ -993,7 +1261,13 @@ export function fireFpvShot(world, soldier, dirX, dirZ) {
     y2: endY,
     z2: endZ,
     ammo: soldier.role,
-    color: isSniper ? 0xaaf8ff : (soldier.role === 'MG' ? 0xff7e26 : (soldier.role === 'TAC' ? 0xfff0aa : 0xffd98a)),
+    color: soldier.role === 'EXO'
+      ? 0x70f8ff
+      : (soldier.role === 'SNP'
+        ? 0xaaf8ff
+        : (isPyro
+          ? 0xff5a18
+          : (soldier.role === 'MG' ? 0xff7e26 : (isTac ? 0xfff0aa : 0xffd98a)))),
     life: isSniper ? 0.34 : 0.24,
     pierce: isSniper,
     fpv: true,
@@ -1038,9 +1312,214 @@ export function callSupplyTruck(world) {
   world.truck.hp = 160;
   world.truck.timer = 0;
   world.truck.crates = 3;
+  world.truck.hasGun = true;
+  world.truck.gunAngle = -Math.PI / 2;
+  world.truck.fireCooldown = 0;
+  world.truck.muzzleTimer = 0;
+  world.truck.ammo = 320;
   world.supplyCooldown = COSTS.supplyCooldown;
   pushRadio(world, pick(BARKS.supply), 'cyan');
   pushEvent(world, 'truck', {});
+  return true;
+}
+
+export function callTank(world, free = false) {
+  if (!world.tank) return false;
+  if (!free && world.supplies < COSTS.tank) {
+    pushRadio(world, `Necesitas ${COSTS.tank} de suministro para el tanque CENTAURO-1.`, 'amber');
+    return false;
+  }
+  const tank = world.tank;
+  if (tank.active && tank.hp > 0) {
+    tank.hp = tank.maxHp;
+    tank.ammo = tank.maxAmmo;
+    tank.mgAmmo = tank.maxMgAmmo;
+    tank.damageFlash = 0;
+    tank.repairBy = null;
+    if (!free) world.supplies -= COSTS.tank;
+    pushEvent(world, 'tankArrived', { x: tank.x, z: tank.z, repair: true });
+    pushRadio(world, 'CENTAURO-1 reparado y reabastecido en el sector.', 'cyan');
+    return true;
+  }
+
+  if (!free) world.supplies -= COSTS.tank;
+  tank.active = true;
+  tank.arriving = true;
+  tank.x = 7.4;
+  tank.z = 42;
+  tank.angle = -Math.PI / 2;
+  tank.turretAngle = -Math.PI / 2;
+  tank.hp = tank.maxHp;
+  tank.ammo = tank.maxAmmo;
+  tank.mgAmmo = tank.maxMgAmmo;
+  tank.fireCooldown = 0;
+  tank.mgCooldown = 0;
+  tank.recoil = 0;
+  tank.targetId = null;
+  tank.goalX = -1;
+  tank.goalZ = 6;
+  tank.state = 'Desplegando';
+  tank.muzzleTimer = 0;
+  tank.mgMuzzleTimer = 0;
+  tank.damageFlash = 0;
+  tank.repairBy = null;
+
+  pushEvent(world, 'tankArrived', { x: tank.x, z: tank.z });
+  pushRadio(world, pick(BARKS.tankArrived), 'cyan');
+  const near = world.soldiers.find((s) => s.alive && !s.downed);
+  if (near) pushBubble(world, near, pick(BARKS.tankArrived), 'cyan', 3.0, 3);
+  return true;
+}
+
+export function damageVehicle(world, v, dmg) {
+  if (!v || !Number.isFinite(dmg) || dmg <= 0) return false;
+  if (v.damageState === 'burning' && v.exploded) return false;
+  v.maxHp = v.maxHp || v.hp || 250;
+  v.hp = Math.max(0, (v.hp ?? v.maxHp) - dmg);
+  const prevState = v.damageState || (v.burning ? 'burning' : 'intact');
+  const ratio = v.hp / v.maxHp;
+
+  if (v.hp <= 0) {
+    v.damageState = 'burning';
+    if (!v.exploded) {
+      v.exploded = true;
+      v.burning = true;
+      if (Math.abs(v.targetFlip || 0) < 0.2) {
+        v.targetFlip = (hashString(v.id) & 1) === 0 ? 1.48 : -1.48;
+      }
+      pushCappedFire(world, { x: v.x, z: v.z, intensity: 1.15, life: 32, radius: 3.1 });
+      world.pendingExplosions = world.pendingExplosions || [];
+      world.pendingExplosions.push({ x: v.x, z: v.z, r: 6.2, d: 165, fire: true });
+      pushEvent(world, 'carBurn', { id: v.id, x: v.x, z: v.z });
+      pushRadio(world, pick(BARKS.carBurn), 'red');
+      const near = world.soldiers
+        .filter((s) => s.alive && !s.downed)
+        .sort((a, b) => dist2(a.x, a.z, v.x, v.z) - dist2(b.x, b.z, v.x, v.z))[0];
+      if (near) pushBubble(world, near, pick(BARKS.carBurn), 'red', 3.0, 3);
+    }
+  } else if (ratio < 0.35 && prevState !== 'flipped' && prevState !== 'burning') {
+    v.damageState = 'flipped';
+    v.targetFlip = (hashString(v.id) & 1) === 0 ? 1.48 : -1.48;
+    spawnDebrisBurst(world, v.x, v.z, 10, 0.9, [0x2a2d32, 0x565a62, 0xb8b8c0]);
+    world.cameraShake = Math.min(1.0, world.cameraShake + 0.35);
+    pushEvent(world, 'carFlip', { id: v.id, x: v.x, z: v.z });
+    pushRadio(world, pick(BARKS.carFlip), 'amber');
+    const near = world.soldiers
+      .filter((s) => s.alive && !s.downed)
+      .sort((a, b) => dist2(a.x, a.z, v.x, v.z) - dist2(b.x, b.z, v.x, v.z))[0];
+    if (near) pushBubble(world, near, pick(BARKS.carFlip), 'amber', 2.8, 2);
+  } else if (ratio < 0.65 && prevState === 'intact') {
+    v.damageState = 'damaged';
+    spawnDebrisBurst(world, v.x, v.z, 6, 0.7, [0x3a3d42, 0x70747a]);
+  }
+  return true;
+}
+
+export function collapseSniperTower(world, post) {
+  if (!post || post.collapsed) return false;
+  post.collapsed = true;
+  post.hp = 0;
+  post.shake = 1.0;
+
+  let fallen = null;
+  for (const s of world.soldiers) {
+    if (s.alive && s.isElevated && s.postId === post.id) {
+      s.y = 0;
+      s.isElevated = false;
+      s.postId = null;
+      s.inCover = false;
+      s.stunTimer = 2.6;
+      s.posture = 'prone';
+      s.hitFlash = 0.35;
+      s.order = null;
+      s.state = 'Aturdido (caída)';
+      s.hp -= 28;
+      if (s.hp <= 0) {
+        s.hp = 1;
+        s.downed = true;
+        s.bleedTimer = 28;
+      }
+      s.x += randRange(-1.4, 1.4);
+      s.z += randRange(-1.4, 1.4);
+      resolveObstaclePush(world, s, 0.6);
+      fallen = s;
+    }
+  }
+
+  for (const zm of world.zombies) {
+    if (zm.alive && zm.climbPostId === post.id) {
+      zm.y = 0;
+      zm.climbing = false;
+      zm.climbProgress = 0;
+      zm.climbPostId = null;
+    }
+  }
+
+  spawnDebrisBurst(world, post.x, post.z, 24, 1.25, [0x3f4146, 0x6c655c, 0x242628, 0xc86432]);
+  addCrater(world, post.x, post.z, 3.2);
+  pushEvent(world, 'blood', { x: post.x, y: 0.6, z: post.z, dx: 0, dz: 0, count: 10, scale: 0.85 });
+  world.cameraShake = Math.min(1.0, world.cameraShake + 0.82);
+  pushEvent(world, 'towerCollapse', { id: post.id, x: post.x, z: post.z });
+  pushRadio(world, `${post.label}: ${pick(BARKS.towerCollapse)}`, 'red');
+  const speaker = fallen || world.soldiers.find((s) => s.alive && !s.downed);
+  if (speaker) pushBubble(world, speaker, pick(BARKS.towerCollapse), 'red', 3.4, 3);
+  return true;
+}
+
+export function upgradeSquadWeapons(world, tier) {
+  const newTier = getWeaponTierSpec(tier);
+  world.weaponTier = newTier.tier;
+  for (const s of world.soldiers) {
+    if (!s.alive) continue;
+    const oldTier = getWeaponTierSpec(s.weaponTier || 1);
+    s.damage = Math.round((s.damage / oldTier.dmgMult) * newTier.dmgMult);
+    s.fireRate = Number(((s.fireRate / oldTier.fireRateMult) * newTier.fireRateMult).toFixed(2));
+    s.maxAmmo = Math.round((s.maxAmmo / oldTier.ammoMult) * newTier.ammoMult);
+    s.ammo = Math.min(s.maxAmmo, s.ammo + Math.round(s.maxAmmo * 0.35));
+    s.weaponTier = newTier.tier;
+  }
+  pushEvent(world, 'weaponUpgrade', { tier: newTier.tier, label: newTier.label });
+  pushRadio(world, `${pick(BARKS.weaponUpgrade)} NV.${newTier.tier}: ${newTier.label}`, 'cyan');
+  return newTier;
+}
+
+export function applyLevelReinforcements(world, clearedWaveIndex) {
+  const def = LEVEL_REINFORCEMENTS[clearedWaveIndex];
+  if (!def) return false;
+
+  if (def.repairTowers > 0 && world.sniperPosts) {
+    for (const p of world.sniperPosts) {
+      p.maxHp = p.maxHp || 340;
+      p.hp = Math.min(p.maxHp, Math.round((p.hp || 0) + p.maxHp * def.repairTowers));
+      if (p.collapsed && p.hp >= p.maxHp * 0.4) {
+        p.collapsed = false;
+      }
+      p.shake = 0;
+    }
+  }
+
+  if (def.tier && def.tier > (world.weaponTier || 1)) {
+    upgradeSquadWeapons(world, def.tier);
+  }
+
+  if (Array.isArray(def.roles)) {
+    for (const role of def.roles) {
+      if (String(role).toUpperCase() === 'SNP') {
+        recruitSoldier(world, 'SNP', null, null, true);
+      } else {
+        recruitSoldier(world, role, randRange(-5.5, 5.5), randRange(23.5, 28.5), true);
+      }
+    }
+  }
+
+  if (def.spawnTank) {
+    callTank(world, true);
+  }
+
+  pushEvent(world, 'reinforce', { waveIndex: clearedWaveIndex, roles: def.roles, tier: def.tier });
+  pushRadio(world, def.msg || pick(BARKS.reinforce), 'cyan');
+  const near = world.soldiers.find((s) => s.alive && !s.downed);
+  if (near) pushBubble(world, near, pick(BARKS.reinforce), 'cyan', 3.4, 3);
   return true;
 }
 
@@ -1121,6 +1600,15 @@ export function triggerExplosion(world, x, z, radius, damage, fire = false, even
     }
   }
   world.barricades = world.barricades.filter((b) => b.hp > 0);
+
+  // Daño progresivo a vehículos cercanos (vuelco / incendio)
+  for (const v of world.vehicles) {
+    const d = dist(x, z, v.x, v.z);
+    if (d < radius + 1.8) {
+      const vDmg = damage * 0.45 * clamp(1 - d / (radius + 2.5), 0.15, 1.0);
+      damageVehicle(world, v, vDmg);
+    }
+  }
 }
 
 export function spawnCrate(world, x, z) {
@@ -1141,6 +1629,7 @@ export function spawnZombie(world, type, x, z) {
     numId,
     type,
     x,
+    y: 0,
     z,
     vx: 0,
     vz: 0,
@@ -1156,6 +1645,16 @@ export function spawnZombie(world, type, x, z) {
     attackTimer: 0,
     spitTimer: type === 'spitter' ? randRange(0.7, 1.5) : 0,
     screamTimer: type === 'screamer' ? randRange(1.2, 2.4) : 0,
+    climbing: false,
+    climbProgress: 0,
+    climbPostId: null,
+    chargeState: 'none',
+    chargeTimer: 0,
+    chargeDirX: 0,
+    chargeDirZ: 0,
+    hurlTimer: type === 'hurler' ? randRange(1.2, 2.4) : 0,
+    fused: false,
+    burnTimer: 0,
     walkPhase: Math.random() * Math.PI * 2,
     hitFlash: 0,
   });
@@ -1279,7 +1778,7 @@ export function startWaveActive(world) {
   world.spawnTimer = 0.2;
 
   // Vanguardia inicial inmediata para que el combate arranque con masa zombi real
-  const vanguard = Math.min(world.spawnQueue.length, [16, 24, 34, 46, 60][world.waveIndex] || 16);
+  const vanguard = Math.min(world.spawnQueue.length, [22, 34, 46, 62, 78][world.waveIndex] || 22);
   for (let i = 0; i < vanguard; i++) {
     const type = world.spawnQueue.shift();
     const r = Math.random();
@@ -1298,7 +1797,10 @@ export function startWaveActive(world) {
   }
 
   if (wave.openGrates) {
-    for (const g of world.grates) {
+    const targetGrates = world.waveIndex === 0
+      ? world.grates.filter((g) => g.id === 'm-oeste')
+      : world.grates;
+    for (const g of targetGrates) {
       if (g.seal > 25) {
         g.open = true;
         g.seal = Math.max(0, g.seal - 65);
@@ -1318,14 +1820,23 @@ export function startWaveActive(world) {
   }
 
   if (wave.civs > 0) {
-    const spots = [
+    const spots = world.civSpots || [
       { x: -7.8, z: -13.8 },
       { x: 24.5, z: 5.4 },
+      { x: -24.5, z: 4.2 },
+      { x: 5.2, z: -19.5 },
+      { x: -11.8, z: 20.2 },
+      { x: 18.5, z: -9.5 },
     ];
-    for (let i = 0; i < Math.min(wave.civs, spots.length); i++) {
-      spawnCivilian(world, spots[i].x + randRange(-1.2, 1.2), spots[i].z + randRange(-1.2, 1.2));
+    for (let i = 0; i < wave.civs; i++) {
+      const spot = spots[(i + world.waveIndex) % spots.length];
+      spawnCivilian(world, spot.x + randRange(-1.2, 1.2), spot.z + randRange(-1.2, 1.2));
     }
     pushRadio(world, '¡Supervivientes civiles avistados cerca del cruce!', 'cyan');
+  }
+
+  if (world.waveIndex === 0 && world.tank && !world.tank.active) {
+    callTank(world, true);
   }
 
   if (wave.extraction) {

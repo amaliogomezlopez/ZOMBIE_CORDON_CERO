@@ -13,6 +13,7 @@ export class Motion {
         this.history.set(actor,old);
       }
       old.x=actor.x;
+      old.y=actor.y || 0;
       old.z=actor.z;
       old.angle=actor.angle || 0;
       old.walkPhase=actor.walkPhase || 0;
@@ -24,7 +25,9 @@ export class Motion {
     const pose = old.pose;
     const dx = actor.x-old.x, dz = actor.z-old.z;
     if (dx*dx+dz*dz>4) return actor;
+    const dy = (actor.y || 0)-old.y;
     pose.x = old.x + dx*t;
+    pose.y = Math.abs(dy)>2.5 ? (actor.y || 0) : old.y + dy*t;
     pose.z = old.z + dz*t;
     const delta = (actor.angle || 0)-old.angle;
     const arc = delta - Math.round(delta/(Math.PI*2))*(Math.PI*2);

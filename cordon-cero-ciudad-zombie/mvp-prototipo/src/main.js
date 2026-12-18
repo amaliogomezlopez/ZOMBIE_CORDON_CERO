@@ -13,6 +13,7 @@ import {
   throwGrenade,
   fireFpvShot,
   restartCurrentLevel,
+  callTank,
 } from './sim/world.js';
 import { stepSimulation } from './sim/ai.js';
 import { ZoomAudioEngine } from './audio/zoomAudio.js';
@@ -78,6 +79,11 @@ const hud = new TacticalHUD({
     if (tool === 'supply') {
       audio.unlock();
       callSupplyTruck(world);
+      return;
+    }
+    if (tool === 'tank') {
+      audio.unlock();
+      callTank(world, false);
       return;
     }
     if (scene.cameraMode === 'fpv') setCameraMode('tactical');
@@ -406,6 +412,7 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'k') setTool('recruitSniper');
   else if (k === 'j') setTool('recruitRifle');
   else if (k === 'x') setTool('grenade');
+  else if (k === 'u') { audio.unlock(); callTank(world, false); }
   else if (k === 's' && e.shiftKey) callSupplyTruck(world);
   else if (k === 'c') {
     for (const s of world.soldiers) s.selected = s.alive;
@@ -816,11 +823,43 @@ function frame(ts) {
     }
     if (world.pendingEvents.length > 0) {
       for (const ev of world.pendingEvents) {
+        if (ev.type === 'blood') {
+          scene.burst?.blood(ev.x, ev.y ?? 1.0, ev.z, ev.dx ?? 0, ev.dz ?? 0, ev.count ?? 6, ev.scale ?? 0.65);
+          continue;
+        }
         if (ev.type === 'levelup') {
           const wDef = WAVES[Math.min(world.waveIndex, WAVES.length - 1)];
           hud.showLevelBanner(ev.label || `NIVEL ${ev.level || wDef.num}: ${ev.name || wDef.name}`);
+        } else if (ev.type === 'reinforce') {
+          hud.buildSquadCards(world.soldiers);
+          hud.showLevelBanner(`REFUERZOS + ARMAS NV.${ev.tier || world.weaponTier}`);
+        } else if (ev.type === 'weaponUpgrade') {
+          hud.showLevelBanner(`ARMAS NV.${ev.tier || world.weaponTier}: ${ev.label || ''}`);
         } else if (ev.type === 'recruit') {
           hud.buildSquadCards(world.soldiers);
+        } else if (ev.type === 'towerCollapse') {
+          hud.showLevelBanner('¡TORRE DE FRANCOTIRADOR DERRIBADA!');
+          audio.handleEvent({ type: 'break', x: ev.x, z: ev.z });
+          audio.handleEvent({ type: 'explosion', x: ev.x, z: ev.z, radius: 5.0 });
+          continue;
+        } else if (ev.type === 'towerHit') {
+          audio.handleEvent({ type: 'hit', x: ev.x, z: ev.z, metal: true });
+          continue;
+        } else if (ev.type === 'carFlip' || ev.type === 'carBurn') {
+          audio.handleEvent({ type: 'break', x: ev.x, z: ev.z });
+          continue;
+        } else if (ev.type === 'tankShot') {
+          audio.handleEvent({ type: 'explosion', x: ev.x, z: ev.z, radius: 4.8 });
+          continue;
+        } else if (ev.type === 'tankArrived' || ev.type === 'tankDeploy') {
+          audio.handleEvent({ type: 'deploy', x: ev.x, z: ev.z });
+          continue;
+        } else if (ev.type === 'civTurned') {
+          audio.handleEvent({ type: 'scream', x: ev.x, z: ev.z });
+          continue;
+        } else if (ev.type === 'fusion') {
+          audio.handleEvent({ type: 'scream', x: ev.x, z: ev.z });
+          continue;
         }
         audio.handleEvent(ev);
       }

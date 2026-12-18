@@ -18,6 +18,7 @@ function poseAtlas() {
   for (const [index,type] of types.entries()) {
     const {width,lean,reach,gait}=strains[type];
     const crawl=type==='crawler', sprint=type==='runner', howl=type==='screamer';
+    const charge=type==='charger', hurl=type==='hurler', amalgam=type==='amalgam';
     for(let i=0;i<=frames;i++) {
       const phase=i/frames*TAU, sw=Math.sin(phase), c=Math.cos(phase);
       function joint(id,parent,x,y,z,rx,ry,rz) {
@@ -27,18 +28,40 @@ function poseAtlas() {
         const pos=((index*stride+i)*bones+id)*12;
         for(let r=0;r<3;r++) for(let col=0;col<4;col++) values[pos+r*4+col]=mat.elements[col*4+r];
       }
-      const lift=crawl?.201+.036*c*c:.853+(.046+(sprint?.045:0))*c*c;
-      joint(0,null,crawl?-.25:0,lift,.038*c,.026*c,.065*sw,0);
-      joint(1,0,0,0,0,.061*c,-.19*sw,-lean+.044*Math.sin(2*phase));
-      joint(2,1,.081,.728,0,.12+.065*sw,.095*c,lean-(howl?-.18:.103)+.072*Math.cos(phase*2));
+      const lift=crawl?.201+.036*c*c:amalgam?.815+.055*c*c:.853+(.046+(sprint||charge?.045:0))*c*c;
+      joint(0,null,crawl?-.25:0,lift,.038*c,(amalgam?.052:.026)*c,(amalgam?.09:.065)*sw,0);
+      joint(1,0,0,0,0,(amalgam?.11:charge?.045:.061)*c,(charge?-.12:amalgam?-.24:-.19)*sw,-lean+.044*Math.sin(2*phase));
+      joint(2,1,.081,.728,0,.12+(amalgam?.09:.065)*sw,.095*c,lean-(howl?-.18:charge?.24:.103)+.072*Math.cos(phase*2));
       for(const s of [-1,1]) {
         const side=s===1?0:1, step=sw*s, swing=Math.max(0,c*s);
-        const hip=crawl?-1.42+.1*step:.125+step*gait+swing*.18;
+        const hip=crawl?-1.42+.1*step:.125+step*gait+swing*(amalgam?.12:.18);
         joint(3+side*2,0,0,.003,.097*s*width,-s*(crawl?.26:.058),.045*s,hip);
-        joint(4+side*2,3+side*2,0,-.415,0,0,0,crawl?-.17+.16*swing:-.2-swing*(sprint?1.09:.67));
-        const forward=crawl?.94+step*.42:reach-step*(sprint?.96:.31)+.145*s;
-        joint(7+side*2,1,0,.499,.213*width*s,-s*(crawl?.53:howl?.49:.195),-.083*s,forward+lean);
-        joint(8+side*2,7+side*2,0,-.311,0,.071*s,.104*s,crawl?.59-.13*step:(sprint?1.06:.45)+.18*step);
+        joint(4+side*2,3+side*2,0,-.415,0,0,0,crawl?-.17+.16*swing:-.2-swing*(sprint||charge?1.09:amalgam?.48:.67));
+        let forward=crawl?.94+step*.42:reach-step*(sprint?.96:amalgam?.22:.31)+.145*s;
+        let armRx=-s*(crawl?.53:howl?.49:.195);
+        let elbowZ=crawl?.59-.13*step:(sprint?1.06:.45)+.18*step;
+        if(charge) {
+          forward=reach+.36-step*.22;
+          armRx=-s*.42;
+          elbowZ=.96+.12*step;
+        } else if(hurl) {
+          if(s===1) {
+            // Cock oversized right throwing arm up & back.
+            forward=-.38+step*.26;
+            armRx=-.62;
+            elbowZ=1.18+.18*sw;
+          } else {
+            forward=reach+.54-step*.28;
+            armRx=.28;
+            elbowZ=.42;
+          }
+        } else if(amalgam) {
+          forward=s===1?reach+.08-step*.25:reach+.26+step*.22;
+          armRx=-s*.36;
+          elbowZ=s===1?.62+.12*step:.38-.1*step;
+        }
+        joint(7+side*2,1,0,.499,.213*width*s,armRx,-.083*s,forward+lean);
+        joint(8+side*2,7+side*2,0,-.311,0,.071*s,.104*s,elbowZ);
       }
     }
   }
@@ -139,6 +162,7 @@ export class Horde {
     this.batches.push(this.shadow);
     this.visZ=new Array(MAX_ZOMBIES);
     this.visX=new Float32Array(MAX_ZOMBIES);
+    this.visY=new Float32Array(MAX_ZOMBIES);
     this.visZCoord=new Float32Array(MAX_ZOMBIES);
     this.visAngle=new Float32Array(MAX_ZOMBIES);
     this.visPhase=new Float32Array(MAX_ZOMBIES);
@@ -159,11 +183,13 @@ export class Horde {
       if(!z.alive) continue;
       if(visCount>=MAX_ZOMBIES) break;
       const pose=motion ? motion.sample(z) : z;
-      const pos=this.bounds.center.set(pose.x,.94,pose.z);
+      const y=pose.y!==undefined ? pose.y : (z.y||0);
+      const pos=this.bounds.center.set(pose.x,y+.94,pose.z);
       if(!this.frustum.intersectsSphere(this.bounds)) continue;
       const s=visCount++;
       this.visZ[s]=z;
       this.visX[s]=pose.x;
+      this.visY[s]=y;
       this.visZCoord[s]=pose.z;
       this.visAngle[s]=pose.angle;
       this.visPhase[s]=pose.walkPhase;
@@ -190,22 +216,28 @@ export class Horde {
     for(let s=0;s<visCount;s++) {
       const z=this.visZ[s];
       this.visZ[s]=null;
-      const x=this.visX[s], zz=this.visZCoord[s], angle=this.visAngle[s];
+      const x=this.visX[s], y=this.visY[s], zz=this.visZCoord[s], angle=this.visAngle[s];
       const {mesh,anim,base} = (this.byType[z.type] || this.byType.walker)[this.nearFlag[s]];
       const id=z.numId!==undefined ? z.numId : (parseInt(z.id.slice(2),10)||0);
       const v=(id*.61803398875)%1;
       const sc=z.scale*(.94+.115*v);
       const index=mesh.count++;
       const phase=(this.visPhase[s]/TAU)%1;
-      anim.setXYZW(index,base+phase*frames,Math.min(1,z.hitFlash*8),v,Math.min(1,z.attackTimer*1.35));
+      const chargeState=z.chargeState;
+      const chargeGlow=chargeState==='windup'?.45:chargeState==='charging'?.62:0;
+      const flash=Math.min(1,Math.max(z.hitFlash*8,chargeGlow));
+      const lunge=Math.max(Math.min(1,z.attackTimer*1.35),chargeState==='charging'?.85:0);
+      anim.setXYZW(index,base+phase*frames,flash,v,lunge);
       m.makeRotationY(-angle);
       m.multiplyScalar(sc);
       m.elements[15]=1;
-      m.setPosition(x,0,zz);
+      m.setPosition(x,y,zz);
       mesh.setMatrixAt(index,m);
+      const shadowY=y<1.8?y+.024:.024;
+      const shadowFade=y<1.8?Math.max(.55,1-y*.14):Math.max(.32,1-y*.14);
       m.makeRotationY(-angle);
-      m.scale(this.shadowScale.set((z.lowProfile?2.6:1.55)*sc,1,sc));
-      m.setPosition(x+.08,.024,zz-.07);
+      m.scale(this.shadowScale.set((z.lowProfile?2.6:1.55)*sc*shadowFade,1,sc*shadowFade));
+      m.setPosition(x+.08,shadowY,zz-.07);
       this.shadow.setMatrixAt(this.shadow.count++,m);
     }
     for(const mesh of this.batches) {

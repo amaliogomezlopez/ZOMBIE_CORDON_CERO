@@ -2,12 +2,12 @@ import * as THREE from '../../vendor/three.module.js';
 import { createCanvasTexture } from './textures.js';
 import { seeded } from './meshKit.js';
 
-// 16 hand-shaped cels. Rows are flame, smoke, burst and secondary effects.
+// 20 hand-shaped cels (4x5 grid). Rows are flame, smoke, burst, secondary effects, and crimson blood splatters.
 // The atlas is generated once. Particles use one draw for alpha, one for light.
 const size=192;
 function atlas() {
   const rand=seeded(9128);
-  return createCanvasTexture(size*4,size*4,c=>{
+  return createCanvasTexture(size*4,size*5,c=>{
     function disk(x,y,r,col) {
       c.beginPath(); c.arc(x,y,r,0,Math.PI*2); c.fillStyle=col; c.fill();
     }
@@ -28,7 +28,8 @@ function atlas() {
     }
     const hot=['#b63419','#f7551b','#ff9820','#ffd142'];
     const ash=['#1b1c2b','#373448','#4c4a60','#726775'];
-    for(let i=0;i<16;i++) {
+    const gore=['#4a070d','#7a0d16','#ad1622','#d92836'];
+    for(let i=0;i<20;i++) {
       c.save();
       c.translate((i%4+.5)*size,(Math.floor(i/4)+.5)*size);
       c.scale(size/208,size/208);
@@ -72,17 +73,59 @@ function atlas() {
       } else if(i===14) {
         for(let j=0;j<7;j++) disk((rand()-.5)*101,(rand()-.5)*110,rand()*10+6,'#acff32');
         disk(0,0,42,'#93e822');disk(-7,-8,26,'#edff81');
-      } else {
+      } else if(i===15) {
         const g=c.createRadialGradient(0,0,4,0,0,94);
         g.addColorStop(0,'#fff9c9');g.addColorStop(.38,'#ff7728b0');g.addColorStop(1,'#ff1a1500');
         c.fillStyle=g;c.fillRect(-96,-96,192,192);
+      } else if(i===16) {
+        // Clustered dark-crimson & scarlet blood droplets + splash arcs.
+        for(let j=0;j<14;j++) {
+          const a=j/14*Math.PI*2+rand()*.4, d=14+rand()*56, r=7+rand()*16;
+          disk(Math.cos(a)*d,Math.sin(a)*d,r,gore[j%3]);
+        }
+        disk(0,0,28,gore[1]); disk(-6,-7,13,gore[3]);
+        for(let j=0;j<8;j++) {
+          const a=rand()*6.283, d=52+rand()*34;
+          disk(Math.cos(a)*d,Math.sin(a)*d,3+rand()*6,gore[j%4]);
+        }
+      } else if(i===17) {
+        // Sharp comic splatter burst with jagged tendrils & glossy highlight.
+        star(11,88,26,gore[0]);
+        star(9,72,22,gore[1]);
+        star(7,52,18,gore[2]);
+        disk(-8,-10,12,gore[3]);
+        for(let j=0;j<10;j++) {
+          const a=rand()*6.283, d=48+rand()*38;
+          disk(Math.cos(a)*d,Math.sin(a)*d,3+rand()*7,j%2?gore[0]:gore[2]);
+        }
+      } else if(i===18) {
+        // Streaking high-velocity arterial droplet smear.
+        c.beginPath();
+        c.ellipse(0,0,76,22,0,0,Math.PI*2);
+        c.fillStyle=gore[0]; c.fill();
+        c.beginPath();
+        c.ellipse(-6,-2,58,15,0,0,Math.PI*2);
+        c.fillStyle=gore[2]; c.fill();
+        for(let j=0;j<10;j++) {
+          disk((rand()-.5)*145,(rand()-.5)*52,4+rand()*9,gore[j%4]);
+        }
+        disk(-24,-5,7,gore[3]);
+      } else {
+        // Misty crimson aerosol cloud with tiny dark clots.
+        const g=c.createRadialGradient(0,0,6,0,0,92);
+        g.addColorStop(0,'#9e1120e6');g.addColorStop(.5,'#6b0a149e');g.addColorStop(1,'#3b040900');
+        c.fillStyle=g;c.fillRect(-96,-96,192,192);
+        for(let j=0;j<12;j++) {
+          const a=rand()*6.283, d=rand()*62;
+          disk(Math.cos(a)*d,Math.sin(a)*d,3+rand()*8,gore[j%3]);
+        }
       }
       c.restore();
     }
   },{anisotropy:1});
 }
 
-const cap=384;
+const cap=576;
 function makeBatch(map,light) {
   const geo=new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1,1));
   for (const key of ['centerSize','cel']) geo.setAttribute(key,new THREE.InstancedBufferAttribute(new Float32Array(cap*4),4).setUsage(THREE.DynamicDrawUsage));
@@ -99,7 +142,7 @@ function makeBatch(map,light) {
         float c=cos(cel.z), s=sin(cel.z);
         mv.xy+=mat2(c,s,-s,c)*position.xy*vec2(cel.w,1.)*centerSize.w;
         gl_Position=projectionMatrix*mv;
-        vUv=(vec2(mod(cel.x,4.),3.-floor(cel.x/4.))+.015+uv*.97)*.25;
+        vUv=(vec2(mod(cel.x,4.),4.-floor(cel.x/4.))+.015+uv*.97)*vec2(.25,.2);
         vAlpha=cel.y;
       }
     `,
@@ -129,6 +172,7 @@ export class Burst {
     this.live=[];
     this.random=seeded(7181);
     this.rows=new Map([[view.fireTex,0],[view.smokeTex,4],[view.glowOrange,12],[view.glowSpark,13],[view.acidTex,14],[view.glowRed,15]]);
+    if(view.bloodTex) this.rows.set(view.bloodTex,16);
   }
   spawn(x,y,z,map,scale,vy,life,opts={}) {
     const p=this.pool.pop();
@@ -143,10 +187,63 @@ export class Burst {
     p.size=scale;p.width=opts.width??1;
     p.grow=opts.grow??.9;p.life=life;p.age=0;
     p.alpha=opts.opacity??.88;
-    p.light=row>=12 && row!==14;
-    p.roll=(r()-.5)*(row===0?.34:6.28);
-    p.spin=(r()-.5)*(row===0?.63:1.04);
+    p.light=row>=12 && row!==14 && row<16;
+    p.roll=opts.roll??((r()-.5)*(row===0?.34:6.28));
+    p.spin=opts.spin??((r()-.5)*(row===0?.63:1.04));
     this.live.push(p);
+  }
+  blood(x,y,z,dx=0,dz=0,count=6,scale=.65) {
+    const r=this.random;
+    const mag=Math.hypot(dx,dz);
+    const nx=mag>.001?dx/mag:0;
+    const nz=mag>.001?dz/mag:0;
+    for(let i=0;i<count;i++) {
+      const a=mag>.001?Math.atan2(nz,nx)+(r()-.5)*1.25:r()*Math.PI*2;
+      const spd=(1.6+r()*4.8)*(mag>.001?1:.75);
+      const sz=scale*(.45+r()*.72);
+      this.spawn(
+        x+(r()-.5)*.22,
+        y+(r()-.5)*.25,
+        z+(r()-.5)*.22,
+        16,
+        sz,
+        1.8+r()*3.8,
+        .32+r()*.36,
+        {
+          vx:Math.cos(a)*spd,
+          vz:Math.sin(a)*spd,
+          gravity:15,
+          grow:.35+r()*.4,
+          opacity:.92,
+          width:.8+r()*.65,
+          roll:r()*6.28,
+          spin:(r()-.5)*3.4,
+        },
+      );
+    }
+  }
+  flameCone(x,y,z,angle,range=6.5) {
+    const r=this.random;
+    const fx=Math.cos(angle), fz=Math.sin(angle);
+    const px=-fz, pz=fx;
+    for(let i=0;i<7;i++) {
+      const frac=(i+.3)/7;
+      const spread=(r()-.5)*.26*(.4+frac*1.3);
+      const speed=range*(1.35+r()*.75);
+      const cosS=Math.cos(spread), sinS=Math.sin(spread);
+      const vx=(fx*cosS-fz*sinS)*speed;
+      const vz=(fx*sinS+fz*cosS)*speed;
+      const ox=fx*(.25+frac*.65)+px*(r()-.5)*.16;
+      const oz=fz*(.25+frac*.65)+pz*(r()-.5)*.16;
+      this.spawn(x+ox,y+(r()-.5)*.18,z+oz,0,.46+frac*.85,.35+r()*1.2,.24+frac*.28,
+        {vx,vz,gravity:-1.1,grow:1.45,opacity:.96,width:.82+r()*.38});
+    }
+    this.spawn(x+fx*.45,y,z+fz*.45,15,1.05,.2,.22,
+      {vx:fx*range*1.1,vz:fz*range*1.1,grow:.75,opacity:.85});
+    this.spawn(x+fx*.6,y+.1,z+fz*.6,12,.38,1.2+r()*1.8,.32+r()*.22,
+      {vx:fx*range*1.6+(r()-.5)*1.2,vz:fz*range*1.6+(r()-.5)*1.2,gravity:4,grow:-.45,opacity:1});
+    this.spawn(x+fx*range*.35,y+.35,z+fz*range*.35,4,.82,1.6+r()*1.2,.55+r()*.32,
+      {vx:fx*range*.48+(r()-.5)*.8,vz:fz*range*.48+(r()-.5)*.8,grow:1.1,opacity:.56});
   }
   explode(e) {
     const r=this.random;
@@ -174,9 +271,10 @@ export class Burst {
       const t=p.age/p.life;
       const g=this.batches[+p.light].geometry;
       const i=g.instanceCount++;
-      const cell=p.row+(p.row<12?(p.id+(p.row===0?Math.floor(p.age*12):0))%4:0);
+      const cell=p.row+(p.row<12||p.row===16?(p.id+(p.row===0?Math.floor(p.age*12):0))%4:0);
       const fade=p.row===4?Math.min(1,t*5)*(1-t*t):
-        p.row===0?Math.min(1,.34+t*5)*(1-t*t):Math.min(1,(1-t)*1.6);
+        p.row===0?Math.min(1,.34+t*5)*(1-t*t):
+        p.row===16?Math.min(1,(1-t)*1.9):Math.min(1,(1-t)*1.6);
       g.attributes.centerSize.setXYZW(i,p.x,p.y,p.z,p.size*(1+t*p.grow));
       g.attributes.cel.setXYZW(i,cell,p.alpha*fade,p.roll+p.spin*p.age,p.width);
     }

@@ -60,7 +60,7 @@ try {
     const lead = world.soldiers[0];
     lead.order = { type: 'move', x: lead.x, z: lead.z + 5 };
     stepSimulation(world, 0.05);
-    assert(lead.vz > 0 && lead.vx === 0, 'Velocidad de marcha');
+    assert(lead.vz > 0 && Math.hypot(lead.vx, lead.vz) > 0.5, 'Velocidad de marcha');
     world.heli.active = true;
     world.heli.x = -12;
     world.heli.z = 0;

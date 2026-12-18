@@ -257,6 +257,10 @@
         <span class="cell-label">BAJAS</span>
         <strong id="hud-kills" class="mono">0</strong>
       </div>
+      <div class="hud-cell stat-cell tier-cell" title="Nivel de armamento del pelotón (NV.1–NV.5)">
+        <span class="cell-label">ARMAS</span>
+        <strong id="hud-tier" class="mono">NV.1</strong>
+      </div>
       <div class="hud-cell stat-cell">
         <span class="cell-label">RELOJ</span>
         <strong id="hud-clock" class="mono">20:15</strong>
@@ -359,6 +363,17 @@
           <span class="tool-name">Granada</span>
         </button>
       </div>
+      <div class="tool-divider"></div>
+      <button id="btn-tank" type="button" data-tool="tank" class="tool-btn tank-btn" title="Desplegar o dirigir tanque pesado CENTAURO (U · 120 sum)">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="14" width="18" height="6" rx="2.5"/>
+          <path d="M5 14l2-5h7l2 5M15 11h7M5.5 17h.01M9.5 17h.01M13.5 17h.01M17 17h.01"/>
+        </svg>
+        <span class="tool-key" id="key-tank">U · 120</span>
+        <span class="tool-name">Tanque</span>
+        <span class="tank-status" id="tank-status">LISTO</span>
+        <span class="tank-hp-track" aria-hidden="true"><span id="tank-hp-bar"></span></span>
+      </button>
       <div class="tool-divider"></div>
       <div class="stance-stack">
         <button id="btn-order-auto" class="tool-btn stance active" title="IA autónoma total (Z)">

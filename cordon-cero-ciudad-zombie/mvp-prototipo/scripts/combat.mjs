@@ -80,6 +80,7 @@ async function benchmark({ seed, warmup, frames, flareAt, napalmAt, target }) {
     w.phaseTimer = 48;
     w.waveTotal = target;
     w.speed = 1;
+    w.supplies = Math.max(w.supplies, 260);
     s.camYaw = 0.44;
     s.camDist = 64;
     s.camTarget.set(0,0,3);
@@ -183,7 +184,7 @@ async function benchmark({ seed, warmup, frames, flareAt, napalmAt, target }) {
   result.retry = w.phase==='prep' && !w.zombies.length && !drawn() && !w.flares.length &&
     !w.explosions.length && !w.tracers.length && !w.debris.length && w.turrets.length===1 && visibility();
   result.postRetry = memory();
-  result.validLoad = result.hud && initial.distinct===7 && range.alive.min>=180 && range.alive.max<=250 &&
+  result.validLoad = result.hud && initial.distinct>=7 && range.alive.min>=180 && range.alive.max<=250 &&
     range.drawn.avg>=180 && result.final.simSeconds>0 && result.final.soldierShots>0 && result.final.turretShots>0 &&
     shots>0 && flares>0 && explosions>0 && peakParticles>0;
   return result;

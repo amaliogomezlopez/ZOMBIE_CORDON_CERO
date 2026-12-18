@@ -1,6 +1,7 @@
 import * as THREE from '../../vendor/three.module.js';
 import { MeshKit, seeded } from './meshKit.js';
 import { createCanvasTexture } from './textures.js';
+import { plate, alongX, alongZ, flashMaterial, stencil, badge, unlit } from './arsenalStyle.js';
 
 const dark = 0x171d2b, chrome = 0x93a3b2, red = 0xf94432;
 const panels = {
@@ -134,7 +135,7 @@ function label(kit,key,x,y,z,w,h,rotation) {
   rect.dispose();
 }
 
-function detail(entry,paint,metal,variant) {
+function detail(entry,paint,metal,shards,variant) {
   const {v,emergencyRig:rig}=entry;
   const type=v.type;
   for(const s of [-1,1]) {
@@ -224,55 +225,447 @@ function detail(entry,paint,metal,variant) {
     }
     if(rig.pLight) rig.pLight.position.set(0,y+.61,z);
   }
-  // Bits of safety glass catch the light beside the broken pane.
+  // Bits of safety glass catch the light beside the broken pane (stay flat on ground).
   const rand=seeded(9128+variant), shard=new THREE.PlaneGeometry(1,1);
+  const shardTarget = shards || metal;
   for(let i=0;i<14;i++) {
     const s=i%2?1:-1;
-    metal.add(shard,i%3?0x9cb6c1:0x527892,s*(1+rand()*.78),.018+rand()*.009,rand()*1.8-1.11,
+    shardTarget.add(shard,i%3?0x9cb6c1:0x527892,s*(1+rand()*.78),.018+rand()*.009,rand()*1.8-1.11,
       .025+rand()*.093,.021+rand()*.042,1,[-Math.PI/2,0,rand()*6.28]);
   }
   shard.dispose();
 }
 
-// Batch the static models only. The original transforms remain available for
-// interaction and the rotating emergency lights stay in their original groups.
+// Keep each vehicle entry.grp separate so physics can flip, rock, and tint individual wrecks.
+// Emergency lightbars stay inside their parent groups, and broken glass shards batch flat on asphalt.
 export function dressVehicles(view) {
-  const body=new MeshKit(),trim=new MeshKit();
+  const glassShards=new MeshKit();
   let palette;
-  const packedWraps=[];
+  const prepared=[];
   for(const [i,entry] of view.vehicleEntries.entries()) {
     if(!entry.upgraded) continue;
     if(!palette) entry.modelWrap.traverse(o=>{ palette ??= o.material?.map?.image; });
     if(!palette) continue;
-    const paint=new MeshKit(),metal=new MeshKit();
+    const paint=new MeshKit(),metal=new MeshKit(),localShards=new MeshKit();
     packModel(entry.modelWrap,paint,i);
-    detail(entry,paint,metal,i);
+    detail(entry,paint,metal,localShards,i);
     const {x,z,rot}=entry.v;
-    const model=paint.geometry(), extras=metal.geometry();
-    body.add(model,0xffffff,x,0,z,1,1,1,[0,rot,0]);
-    trim.add(extras,0xffffff,x,0,z,1,1,1,[0,rot,0]);
-    model.dispose(); extras.dispose();
-    entry.modelWrap.visible=false;
-    packedWraps.push(entry.modelWrap);
+    const sg=localShards.geometry();
+    glassShards.add(sg,0xffffff,x,0,z,1,1,1,[0,rot,0]);
+    sg.dispose();
+    prepared.push({entry,paint,metal});
   }
   if(!palette) return;
-  const material=new THREE.MeshStandardMaterial({map:makeAtlas(palette),vertexColors:true,roughness:.48,metalness:.18});
-  for(const wrap of packedWraps) {
-    wrap.clear();
-    wrap.removeFromParent();
+  const sharedAtlas=makeAtlas(palette);
+  const baseBodyMat=new THREE.MeshStandardMaterial({map:sharedAtlas,vertexColors:true,roughness:.48,metalness:.18});
+  const baseTrimMat=new THREE.MeshLambertMaterial({vertexColors:true});
+  for(const {entry,paint,metal} of prepared) {
+    entry.modelWrap.visible=false;
+    entry.modelWrap.clear();
+    entry.modelWrap.removeFromParent();
+    const carBodyMat=baseBodyMat.clone();
+    const carTrimMat=baseTrimMat.clone();
+    const bodyMesh=paint.mesh(carBodyMat,true);
+    const trimMesh=metal.mesh(carTrimMat,false);
+    bodyMesh.name=`veh_${entry.v.id}_body`;
+    trimMesh.name=`veh_${entry.v.id}_trim`;
+    entry.grp.add(bodyMesh,trimMesh);
+    entry.bodyMesh=bodyMesh;
+    entry.trimMesh=trimMesh;
+    entry.material=carBodyMat;
+    entry.trimMaterial=carTrimMat;
   }
-  const cars=body.mesh(material);
-  cars.name='Vehículos abandonados';
-  view.scene.add(cars);
-  const accessories=trim.mesh(new THREE.MeshLambertMaterial({vertexColors:true}),false);
-  accessories.name='Rotativos y piezas';
-  view.scene.add(accessories);
+  const shardsMesh=glassShards.mesh(baseTrimMat,false);
+  shardsMesh.name='Cristales rotos';
+  view.scene.add(shardsMesh);
   if(view.truckModelWrap && !view.truckModelWrap.children.includes(view.truckFallback)) {
     const truck=new MeshKit();
     packModel(view.truckModelWrap,truck,1);
     view.truckModelWrap.visible=false;
     view.truckModelWrap.clear();
     view.truckModelWrap.removeFromParent();
-    view.truckMesh.add(truck.mesh(material));
+    view.truckMesh.add(truck.mesh(baseBodyMat));
   }
+}
+
+function makeCelLambert() {
+  const mat = new THREE.MeshLambertMaterial({vertexColors:true});
+  mat.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>',
+      'outgoingLight = outgoingLight * 0.90 + diffuseColor.rgb * vec3(0.21, 0.25, 0.32);\n#include <opaque_fragment>');
+  };
+  return mat;
+}
+
+function makeTankShadowTex() {
+  return createCanvasTexture(128,128,(ctx,w,h)=>{
+    const g=ctx.createRadialGradient(w/2,h/2,12,w/2,h/2,w*.48);
+    g.addColorStop(0,'rgba(4,8,16,0.78)');
+    g.addColorStop(0.68,'rgba(4,8,16,0.52)');
+    g.addColorStop(1,'rgba(4,8,16,0)');
+    ctx.fillStyle=g;
+    ctx.fillRect(0,0,w,h);
+  });
+}
+
+function makeHeadlightBeamTex() {
+  return createCanvasTexture(128,128,(ctx,w,h)=>{
+    const g=ctx.createLinearGradient(0,h/2,w,h/2);
+    g.addColorStop(0,'rgba(255,242,188,0.55)');
+    g.addColorStop(0.35,'rgba(255,228,150,0.22)');
+    g.addColorStop(1,'rgba(255,220,120,0)');
+    ctx.fillStyle=g;
+    ctx.beginPath();
+    ctx.moveTo(0,h*.36);
+    ctx.lineTo(w,h*.04);
+    ctx.lineTo(w,h*.96);
+    ctx.lineTo(0,h*.64);
+    ctx.closePath();
+    ctx.fill();
+  });
+}
+
+// Allied armored tank ("CENTAURO-1"). Local forward is +X, yaw = -tank.angle.
+export function buildTank(view) {
+  const grp = new THREE.Group();
+  grp.name = 'CENTAURO-1';
+  const hull = new THREE.Group();
+  grp.add(hull);
+
+  const damageMat = makeCelLambert();
+  const olive = 0x4b5e4c, oliveDk = 0x344236, slate = 0x26313c, armorInk = 0x131924;
+  const trimSteel = 0x627782, yellow = 0xffb33e, cyan = 0x4fe3ff;
+  const ownedGeos = [];
+  const ownedMats = [damageMat];
+  const ownedTex = [];
+
+  // Ground contact shadow (no dynamic shadow map cost).
+  const shadowTex = makeTankShadowTex();
+  const shadowMat = new THREE.MeshBasicMaterial({map:shadowTex,transparent:true,depthWrite:false});
+  const shadowGeo = new THREE.PlaneGeometry(7.2,4.4).rotateX(-Math.PI/2);
+  const shadowMesh = new THREE.Mesh(shadowGeo,shadowMat);
+  shadowMesh.position.y = 0.03;
+  grp.add(shadowMesh);
+  ownedGeos.push(shadowGeo); ownedMats.push(shadowMat); ownedTex.push(shadowTex);
+
+  // Subtle dark chassis outline halo on asphalt for ultra-crisp tactical readability.
+  const hullKit = new MeshKit();
+  // Undercarriage belly.
+  hullKit.box(armorInk,0,0.42,0,5.3,0.38,2.18);
+  // Sloped upper glacis hull.
+  plate(hullKit,olive,0,0.92,0,5.65,0.68,2.44,0.12);
+  // Sloped front nose wedge.
+  hullKit.box(olive,2.68,0.82,0,1.02,0.52,2.38,[0,0,-0.34]);
+  hullKit.box(oliveDk,2.85,0.62,0,0.72,0.32,2.42,[0,0,0.28]);
+  // Reactive armor bricks across glacis.
+  for(let row=0;row<2;row++) for(let col=-1;col<=1;col++) {
+    hullKit.box(slate,2.52-row*0.36,0.98+row*0.16,col*0.64,0.32,0.13,0.54,[0,0,-0.34]);
+  }
+  // Front driver periscope + tow hooks.
+  hullKit.box(armorInk,2.15,1.28,0,0.28,0.14,0.66);
+  for(const s of [-1,1]) {
+    hullKit.box(cyan,2.30,1.28,s*0.16,0.04,0.075,0.19);
+    hullKit.box(trimSteel,3.16,0.58,s*0.72,0.22,0.12,0.12);
+    // Headlight pods.
+    hullKit.box(armorInk,2.86,0.92,s*1.04,0.24,0.19,0.26);
+  }
+  // Rear engine deck louvers & twin exhaust vents.
+  plate(hullKit,oliveDk,-2.12,1.29,0,1.55,0.16,2.12,0.04);
+  for(let i=0;i<5;i++) hullKit.box(armorInk,-2.65+i*0.26,1.38,0,0.12,0.04,1.62);
+  for(const s of [-1,1]) {
+    hullKit.box(slate,-2.88,1.02,s*0.68,0.26,0.36,0.52);
+    hullKit.cylinder(0x3a241d,-3.02,1.06,s*0.68,0.11,0.16,alongX,8);
+    // Tactical yellow/cyan flank identification stripes on hull deck.
+    hullKit.box(yellow,1.55,1.27,s*0.92,1.15,0.03,0.18);
+    hullKit.box(cyan,1.55,1.27,s*1.08,1.15,0.03,0.10);
+  }
+  // Twin armored treads, road wheels, idler/sprockets & side skirts.
+  for(const s of [-1,1]) {
+    const z=s*1.46;
+    hullKit.box(armorInk,0,0.48,z,5.58,0.72,0.68);
+    hullKit.cylinder(armorInk,2.78,0.56,z,0.44,0.68,alongZ,10);
+    hullKit.cylinder(armorInk,-2.78,0.56,z,0.44,0.68,alongZ,10);
+    // Road wheels.
+    for(let w=0;w<6;w++) {
+      const wx=-2.1+w*0.84;
+      hullKit.cylinder(slate,wx,0.38,z,0.34,0.74,alongZ,10);
+      hullKit.cylinder(oliveDk,wx,0.38,z+s*0.375,0.19,0.06,alongZ,8);
+      hullKit.cylinder(trimSteel,wx,0.38,z+s*0.40,0.09,0.05,alongZ,6);
+    }
+    // Front/rear wheel hubs.
+    hullKit.cylinder(trimSteel,2.78,0.56,z+s*0.36,0.22,0.08,alongZ,8);
+    hullKit.cylinder(yellow,-2.78,0.56,z+s*0.36,0.24,0.08,alongZ,8);
+    // Armored side skirts with beveled panels.
+    plate(hullKit,olive,0,0.88,s*1.76,5.88,0.54,0.18,0.04);
+    hullKit.box(oliveDk,0,0.64,s*1.85,5.68,0.12,0.06);
+    for(let p=-2;p<=2;p++) hullKit.box(armorInk,p*1.12,0.88,s*1.86,0.04,0.50,0.03);
+    hullKit.box(yellow,1.95,0.92,s*1.865,0.86,0.13,0.025);
+    hullKit.box(cyan,1.95,0.79,s*1.865,0.86,0.06,0.025);
+    // Front sloped mudguards.
+    hullKit.box(oliveDk,3.02,0.90,s*1.48,0.62,0.16,0.76,[0,0,-0.46]);
+    hullKit.box(oliveDk,-3.02,0.90,s*1.48,0.58,0.16,0.76,[0,0,0.42]);
+  }
+  const hullGeo = hullKit.geometry();
+  const hullMesh = new THREE.Mesh(hullGeo,damageMat);
+  hullMesh.castShadow = true;
+  hullMesh.receiveShadow = true;
+  hull.add(hullMesh);
+  ownedGeos.push(hullGeo);
+
+  // Glowing front headlight bulbs + additive ground beams (zero extra PointLight!).
+  const beamTex = makeHeadlightBeamTex();
+  const beamMat = new THREE.MeshBasicMaterial({map:beamTex,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false,opacity:0.75});
+  const beamGeo = new THREE.PlaneGeometry(6.8,2.2).rotateX(-Math.PI/2);
+  ownedTex.push(beamTex); ownedMats.push(beamMat); ownedGeos.push(beamGeo);
+  for(const s of [-1,1]) {
+    const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.08,0.11,0.18),unlit(0xfff0b0));
+    bulb.position.set(2.98,0.92,s*1.04);
+    hull.add(bulb);
+    ownedGeos.push(bulb.geometry);
+    const beam = new THREE.Mesh(beamGeo,beamMat);
+    beam.position.set(6.3,0.06,s*1.04);
+    hull.add(beam);
+  }
+
+  // Side stencil badges ("01 / CENTAURO-1").
+  const tankMatLabel = stencil('01','CENTAURO-1',3.3,'#ffbf4a');
+  for(const s of [-1,1]) {
+    const sideBadge = badge(hull,tankMatLabel,1.58,0.42,-0.55,0.91,s*1.875,s>0?0:Math.PI);
+    ownedGeos.push(sideBadge.geometry);
+  }
+
+  // Rotating Turret group.
+  const turret = new THREE.Group();
+  turret.position.set(0.12,1.30,0);
+  hull.add(turret);
+
+  const turretKit = new MeshKit();
+  // Turret ring collar.
+  turretKit.cylinder(armorInk,0,0.04,0,1.18,0.18,null,14);
+  // Composite armored wedge turret body.
+  plate(turretKit,olive,-0.08,0.38,0,2.56,0.62,2.14,0.12);
+  // Sloped front cheeks.
+  for(const s of [-1,1]) {
+    turretKit.box(oliveDk,0.98,0.38,s*0.66,0.96,0.52,0.88,[0,s*-0.42,-0.22]);
+    turretKit.box(slate,1.18,0.40,s*0.58,0.42,0.38,0.64,[0,s*-0.42,-0.22]);
+    // Side smoke grenade dischargers (4 tubes per cheek).
+    for(let i=0;i<4;i++) {
+      turretKit.cylinder(armorInk,0.38+i*0.13,0.46,s*(1.14+i*0.015),0.055,0.28,[s*0.35,0,-1.05],6);
+    }
+    // Side armor skirts/stowage rails.
+    turretKit.box(trimSteel,-0.58,0.46,s*1.12,1.25,0.14,0.10);
+  }
+  // Rear bustle ammo rack cage.
+  plate(turretKit,oliveDk,-1.68,0.44,0,0.88,0.48,1.94,0.05);
+  for(let i=-2;i<=2;i++) turretKit.box(armorInk,-2.16,0.44,i*0.36,0.06,0.42,0.06);
+  turretKit.box(trimSteel,-2.16,0.62,0,0.07,0.06,1.88);
+  turretKit.box(trimSteel,-2.16,0.26,0,0.07,0.06,1.88);
+  // Top ID stripe + commander cupola + gunner optic block.
+  turretKit.box(yellow,-0.15,0.70,0,1.45,0.03,0.28);
+  turretKit.box(cyan,0.58,0.70,0,0.24,0.03,1.42);
+  turretKit.cylinder(oliveDk,-0.24,0.76,0.56,0.40,0.20,null,10);
+  turretKit.cylinder(armorInk,-0.24,0.86,0.56,0.32,0.06,null,10);
+  turretKit.box(slate,0.48,0.78,-0.52,0.44,0.24,0.42);
+  turretKit.box(cyan,0.71,0.79,-0.52,0.04,0.14,0.28);
+  // Radio whip antenna.
+  turretKit.rod(armorInk,[-1.45,0.68,-0.68],[-1.82,2.65,-0.78],0.02,5,0.5);
+  turretKit.oval(cyan,-1.82,2.67,-0.78,0.055,0.055,0.055,null,6);
+
+  const turretGeo = turretKit.geometry();
+  const turretMesh = new THREE.Mesh(turretGeo,damageMat);
+  turretMesh.castShadow = true;
+  turretMesh.receiveShadow = true;
+  turret.add(turretMesh);
+  ownedGeos.push(turretGeo);
+
+  // Recoiling 120mm main barrel group.
+  const barrel = new THREE.Group();
+  const barrelBaseX = 1.18;
+  barrel.position.set(barrelBaseX,0.34,0);
+  turret.add(barrel);
+
+  const barrelKit = new MeshKit();
+  barrelKit.box(armorInk,0.08,0,0,0.48,0.38,0.68);
+  barrelKit.cylinder(oliveDk,0.62,0,0,0.145,0.92,alongX,10);
+  barrelKit.cylinder(trimSteel,1.72,0,0,0.115,2.95,alongX,10);
+  // Fume extractor bore evacuator.
+  barrelKit.cylinder(olive,1.88,0,0,0.175,0.78,alongX,10);
+  barrelKit.cylinder(yellow,1.52,0,0,0.178,0.08,alongX,10);
+  barrelKit.cylinder(cyan,2.24,0,0,0.178,0.06,alongX,10);
+  // Slotted muzzle brake.
+  barrelKit.box(armorInk,3.26,0,0,0.34,0.24,0.28);
+  barrelKit.box(slate,3.38,0,0,0.12,0.21,0.26);
+  const barrelGeo = barrelKit.geometry();
+  const barrelMesh = new THREE.Mesh(barrelGeo,damageMat);
+  barrelMesh.castShadow = true;
+  barrel.add(barrelMesh);
+  ownedGeos.push(barrelGeo);
+
+  const flashMat = flashMaterial();
+  const flashSprite = new THREE.Sprite(flashMat);
+  flashSprite.position.set(3.85,0,0);
+  flashSprite.scale.set(2.8,2.8,1);
+  flashSprite.visible = false;
+  barrel.add(flashSprite);
+  ownedMats.push(flashMat);
+
+  // Roof coaxial MG mounted on commander cupola.
+  const mg = new THREE.Group();
+  mg.position.set(-0.24,0.88,0.56);
+  turret.add(mg);
+
+  const mgKit = new MeshKit();
+  mgKit.cylinder(armorInk,0,0.14,0,0.06,0.28,null,8);
+  mgKit.box(slate,0.08,0.30,0,0.52,0.16,0.14);
+  mgKit.box(olive,0.04,0.28,0.14,0.24,0.19,0.14);
+  mgKit.cylinder(armorInk,0.68,0.31,0,0.04,0.86,alongX,8);
+  mgKit.cylinder(trimSteel,1.08,0.31,0,0.048,0.14,alongX,8);
+  const mgGeo = mgKit.geometry();
+  const mgMesh = new THREE.Mesh(mgGeo,damageMat);
+  mg.add(mgMesh);
+  ownedGeos.push(mgGeo);
+
+  const mgFlashMat = flashMaterial();
+  const mgFlash = new THREE.Sprite(mgFlashMat);
+  mgFlash.position.set(1.26,0.31,0);
+  mgFlash.scale.set(1.1,1.1,1);
+  mgFlash.visible = false;
+  mg.add(mgFlash);
+  ownedMats.push(mgFlashMat);
+
+  if(view?.scene) view.scene.add(grp);
+
+  return {
+    grp,
+    hull,
+    turret,
+    barrel,
+    mg,
+    flashSprite,
+    mgFlash,
+    damageMat,
+    barrelBaseX,
+    bobTime:0,
+    prevX:null,
+    prevZ:null,
+    dispose() {
+      grp.removeFromParent();
+      for(const g of ownedGeos) g.dispose();
+      for(const m of ownedMats) m.dispose();
+      for(const t of ownedTex) t.dispose();
+    },
+  };
+}
+
+export function updateTankMesh(view, mesh, tank, dt = 0.016) {
+  if(!mesh || !tank) return;
+  if(tank.active===false || tank.visible===false) {
+    mesh.grp.visible=false;
+    return;
+  }
+  mesh.grp.visible=true;
+  const x = tank.x ?? 0, y = tank.y ?? 0, z = tank.z ?? 0;
+  const angle = tank.angle ?? 0;
+  const turretAngle = tank.turretAngle ?? angle;
+  mesh.grp.position.set(x,y,z);
+  mesh.grp.rotation.y = -angle;
+  mesh.turret.rotation.y = -(turretAngle - angle);
+
+  // Recoil kick on 120mm cannon barrel.
+  const recoil = Math.min(1,Math.max(0,tank.barrelRecoil ?? tank.recoil ?? 0));
+  mesh.barrel.position.x = mesh.barrelBaseX - recoil * 0.62;
+
+  // Muzzle flashes.
+  const flash = Math.min(1,Math.max(0,tank.muzzleFlash ?? tank.flash ?? 0));
+  mesh.flashSprite.visible = flash > 0.01;
+  if(mesh.flashSprite.visible) {
+    const s = 2.1 + flash * 2.2;
+    mesh.flashSprite.scale.set(s,s,1);
+    mesh.flashSprite.material.opacity = Math.min(1,0.4 + flash * 0.8);
+    mesh.flashSprite.material.rotation = (mesh.bobTime * 17.3) % (Math.PI * 2);
+  }
+  const mgFlash = Math.min(1,Math.max(0,tank.mgFlash ?? 0));
+  mesh.mgFlash.visible = mgFlash > 0.01;
+  if(mesh.mgFlash.visible) {
+    const ms = 0.85 + mgFlash * 0.85;
+    mesh.mgFlash.scale.set(ms,ms,1);
+    mesh.mgFlash.material.opacity = Math.min(1,0.45 + mgFlash * 0.7);
+    mesh.mgFlash.material.rotation = (mesh.bobTime * 29.1) % (Math.PI * 2);
+  }
+
+  // Subtle engine idle rumble + driving bob/tilt + firing kick tilt.
+  let speed = tank.speed;
+  if(speed === undefined) {
+    if(tank.vx !== undefined || tank.vz !== undefined) {
+      speed = Math.hypot(tank.vx || 0, tank.vz || 0);
+    } else if(mesh.prevX !== null && dt > 0.001) {
+      speed = Math.hypot(x - mesh.prevX, z - mesh.prevZ) / dt;
+    } else speed = 0;
+  }
+  mesh.prevX = x; mesh.prevZ = z;
+  mesh.bobTime += dt;
+  const moveAmp = Math.min(1, speed / 4.5);
+  if(mesh.hull) {
+    const bob = Math.sin(mesh.bobTime * 16) * 0.012 * moveAmp + Math.sin(mesh.bobTime * 28) * 0.003;
+    const pitch = Math.sin(mesh.bobTime * 9.5) * 0.018 * moveAmp + recoil * 0.042;
+    const roll = Math.cos(mesh.bobTime * 7.2) * 0.014 * moveAmp;
+    mesh.hull.position.y = bob;
+    mesh.hull.rotation.z = pitch;
+    mesh.hull.rotation.x = roll;
+  }
+
+  // Hit flash tint (and charred tone if wrecked).
+  const hit = Math.min(1,Math.max(0,tank.hitFlash || 0));
+  if(tank.hp !== undefined && tank.hp <= 0) {
+    mesh.damageMat.color.setHex(0x4a4a50);
+    mesh.damageMat.emissive.setRGB(0.18 + hit * 0.4, 0.05, 0.01);
+  } else {
+    mesh.damageMat.color.setHex(0xffffff);
+    mesh.damageMat.emissive.setRGB(hit * 0.72, hit * 0.16, hit * 0.06);
+  }
+}
+
+// Roof-mounted heavy MG turret for the supply truck. Forward is +X.
+export function buildGunTruckTurret(view) {
+  const pivot = new THREE.Group();
+  pivot.name = 'GunTruckTurret';
+  const mat = makeCelLambert();
+  const kit = new MeshKit();
+  const gunDark = 0x1c2432, gunSteel = 0x566977, olive = 0x4b5e4c, brass = 0xffb33e;
+  // Base pintle ring and pedestal column.
+  kit.cylinder(gunDark,0,0.06,0,0.44,0.12,null,12);
+  kit.cylinder(olive,0,0.34,0,0.11,0.52,null,8);
+  kit.box(gunSteel,0,0.56,0,0.22,0.12,0.24);
+  // Sloped armored gun shield.
+  plate(kit,olive,0.28,0.68,0,0.10,0.48,0.72,0.025,[0,0,-0.16]);
+  kit.box(gunDark,0.31,0.72,0,0.09,0.11,0.18);
+  // Receiver, side ammo can, perforated barrel & spade grips.
+  kit.box(gunDark,0.16,0.66,0,0.62,0.19,0.17);
+  kit.box(olive,0.12,0.61,0.19,0.28,0.24,0.16);
+  kit.box(brass,0.12,0.71,0.13,0.18,0.05,0.11);
+  kit.cylinder(gunSteel,0.82,0.67,0,0.052,0.92,alongX,9);
+  kit.cylinder(gunDark,1.26,0.67,0,0.062,0.16,alongX,9);
+  for(const s of [-1,1]) kit.rod(gunDark,[-0.18,0.66,s*0.09],[-0.26,0.58,s*0.14],0.022,6);
+  const geo = kit.geometry();
+  const turretMesh = new THREE.Mesh(geo,mat);
+  turretMesh.castShadow = true;
+  pivot.add(turretMesh);
+
+  const flashMat = flashMaterial();
+  const flashSprite = new THREE.Sprite(flashMat);
+  flashSprite.position.set(1.48,0.67,0);
+  flashSprite.scale.set(1.25,1.25,1);
+  flashSprite.visible = false;
+  pivot.add(flashSprite);
+
+  return {
+    pivot,
+    flashSprite,
+    dispose() {
+      pivot.removeFromParent();
+      geo.dispose();
+      mat.dispose();
+      flashMat.dispose();
+    },
+  };
 }
