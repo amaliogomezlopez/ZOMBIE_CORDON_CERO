@@ -110,6 +110,7 @@ Para jugar con el servidor local basta Node.js. Para la batería de pruebas usam
 | `npm run test:campaign` | Seis partidas sin intervención en Táctico, con semillas reproducibles |
 | `npm run test:story` · `npm run verify:story` | Reglas de las misiones y recorrido de la campaña en Chrome |
 | `npm run verify:mission` · `npm run verify:mission -- --portable` | Juega las cinco oleadas de Cibeles con ratón y teclado. Verifica el desbloqueo al recargar la web o el HTML sin conexión |
+| `npm run verify:mission -- --portable --campana` | Recorre los diez capítulos del HTML sin conexión con teclado y ratón. Incluye la armería, las postales y el epílogo del álbum. Guarda informes y copias por capítulo en `verify/recorrido-html/` |
 | `npm run test:story:balance -- tactico ambos` | Compara al pelotón solo con el mando activo. Usa `objetivos` para limitar las órdenes a la misión y `progreso` para probar campañas encadenadas |
 | `npm run test:story:balance -- asedio comparar` | Campañas con progreso y equipo. Repite el primer intento de cada destino con los mismos veteranos y solo órdenes de misión. Admite también `tactico` |
 | `npm run test:story:balance -- tactico intervalos` | Limita el mando a una orden cada cinco segundos de combate y deja libre la preparación. Admite también `asedio` |

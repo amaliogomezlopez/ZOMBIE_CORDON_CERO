@@ -102,6 +102,41 @@ npm run verify:portable
 npm run verify:zip -- -Traslado
 ```
 
+## Recorrido de campaña con los controles publicados
+
+Se abrió el archivo autónomo desde disco, con Chrome sin conexión y un perfil vacío en Táctico. El [controlador](../mvp-prototipo/scripts/test-story-play.mjs) consulta las posiciones y estadísticas de la partida. Los cambios de armamento, los ascensos, las selecciones, los envíos a un objetivo y las acciones de combate se hacen con el teclado y el ratón del juego. En preparación se usa la pausa y se adelanta el asalto con el botón de oleada. Durante el combate se juega a 3×. En este recorrido se saltan las introducciones y se comprueba la llegada a cada epílogo. La prueba de escenas cubre por separado la reproducción de las voces.
+
+En la [quinta oleada del metro](metro-ronda8.jpg) se cortó la corriente con los dos cuadros ya activados. El objetivo volvió a pedir una reparación. La patrulla consiguió restablecer la red y sacar el tren. Al llegar al barrio, el expediente sumaba 17 estrellas, 215 civiles a salvo y las dos postales. El equipo había perdido dos soldados en el hospital, por lo que recibió plata a pesar de cubrir los dos puestos de triaje y abatir al Celador.
+
+La prueba completó las **50 oleadas** sin reintentos y sumó **28 de 30 estrellas**. Evacuó a 354 personas, atendió 20 avisos y abatió a 37 369 infectados. Tras la victoria en el viaducto se abrió la escena secreta y, al recargar el archivo, las diez misiones seguían accesibles. Se comprobó el último recuento en la repetición de cada informe. No se registraron errores de JavaScript ni de WebGL.
+
+| Misión | Objetivo | Estrellas | Evacuados | Avisos resueltos | Soldados vivos | Bajas enemigas | Reintentos |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Plaza de Cibeles | Refugio | 3 | 65 | 2 | 22 | 3253 | 0 |
+| Avenida Larga | Blindado | 3 | 30 | 2 | 21 | 5132 | 0 |
+| Hospital Central | Triajes y Celador | 2 | 32 | 2 | 22 | 3649 | 0 |
+| Andén fantasma | Cuadros y corriente | 3 | 29 | 2 | 22 | 3540 | 0 |
+| Zona industrial | Válvulas | 3 | 29 | 2 | 22 | 3247 | 0 |
+| Puerto | Embarcaderos y Estibador | 3 | 30 | 2 | 22 | 3369 | 0 |
+| Ventanas encendidas | Portales | 2 | 56 | 2 | 21 | 3435 | 0 |
+| Silencio de radio | Grabación y antena | 3 | 28 | 2 | 22 | 3721 | 0 |
+| Pista nueve | Balizas | 3 | 28 | 2 | 22 | 3946 | 0 |
+| Cordón Cero | Coronel y convoy | 3 | 27 | 2 | 21 | 4077 | 0 |
+
+[Informe del viaducto](campana-ronda8.jpg)
+
+```powershell
+npm run verify:mission -- --portable --campana
+```
+
+El directorio local `mvp-prototipo/verify/recorrido-html/` recoge una captura de preparación, una de la quinta oleada, un informe y una copia del expediente por misión. Para ensayar la continuación de una de esas copias parciales en el cuartel, añade `--desde ruta/al/expediente.json`. La prueba guarda los nuevos informes en `recorrido-html-continuacion/` y conserva los del primer recorrido.
+
+Se repitió el viaducto en un perfil vacío con la copia del aeropuerto. El cuartel recuperó las nueve medallas y las dos postales. La escuadra salvó a 27 personas y abatió a 4004 enemigos. El expediente pasó de 327 a 354 civiles y de 33 292 a 37 296 bajas enemigas. Se comprobó que la escena extra se abrió con el primer subtítulo y la viñeta visibles.
+
+```powershell
+npm run verify:mission -- --portable --campana --desde cordon-cero-ciudad-zombie/mvp-prototipo/verify/recorrido-html/aeropuerto-expediente.json
+```
+
 ## Qué se comprobó en el juego
 
 El recorrido completo de `npm run verify` terminó correctamente, con **68 de 68 pruebas de simulación** superadas y las comprobaciones en Chrome que se detallan a continuación.
@@ -175,5 +210,7 @@ npm run verify:combat -- tope-viaducto 1200 1 cordon 650
 <summary>Solución de los dos recuerdos</summary>
 
 En selección, pulsa cuatro veces en la fuente de Cibeles. En el puerto, repite la señal en el monumento a Colón. La grulla amarilla indica dónde buscar. La postal detiene el reloj. Las dos se pueden leer después desde el cuartel del mismo expediente. Cuando tengas las dos postales y hayas ganado la décima misión, busca **La última postal** en el cuartel. Si ya llevas ambas al cruzar el viaducto, la escena se reproduce después del epílogo. También puedes abrirla desde el informe de la última misión.
+
+![Primera viñeta de la escena secreta al continuar la campaña en el segundo perfil](postal-ronda8.jpg)
 
 </details>
