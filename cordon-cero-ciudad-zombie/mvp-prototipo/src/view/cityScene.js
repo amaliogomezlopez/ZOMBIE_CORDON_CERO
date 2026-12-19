@@ -11,7 +11,7 @@ import { ModelLibrary } from './modelLibrary.js';
 import { Motion } from './motion.js';
 import { Horde } from './horde.js';
 import { packSteel, instanceFixtures } from './batchStatic.js';
-import { makeCrate, makeBarrels } from './logistics.js';
+import { makeCrate, makeBarrels, buildMineMesh, buildDroneMesh, buildMedbayMesh } from './logistics.js';
 import { buildBarricade } from './fortifications.js';
 import { makeSpecialist } from './squad.js';
 import { InkPass } from './inkPass.js';
@@ -25,6 +25,7 @@ import { buildTurret, updateTurret, buildHelicopter, updateHelicopter, buildView
 import {
   createTwilightEnvMap,
   createGroundTextures,
+  createCorridorGroundTextures,
   createFacadeTextures,
   createPlatformTexture,
   createGlowSpriteTexture,
@@ -75,6 +76,7 @@ const MAX_ROCKS = 28;
 const MAX_FUSIONS = 8;
 const MAX_TANK_SHELLS = 12;
 const MAX_FLAME_PUFFS = 96;
+const MAX_GRENADES = 24;
 
 function markAttrRange(attr, itemCount, itemSize) {
   if (!attr || itemCount <= 0) return;
@@ -100,6 +102,12 @@ export class CityScene {
     this.screenSize = new THREE.Vector2();
     this.screenPoint = new THREE.Vector3();
     this.world = world;
+    this.mapDef = world?.mapDef || null;
+    this.isCorridor = world?.mapId === 'corredor';
+    this.mapWidth = this.mapDef?.worldWidth || WORLD_SIZE;
+    this.mapDepth = this.mapDef?.worldDepth || WORLD_SIZE;
+    this.mapHalfX = this.mapDef?.halfX || WORLD_HALF;
+    this.mapHalfZ = this.mapDef?.halfZ || WORLD_HALF;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x111a28);
@@ -135,9 +143,10 @@ export class CityScene {
     );
     this.scene.add(this.camera); // Required for attached FPV weapon viewmodel
 
-    this.camTarget = new THREE.Vector3(0, 0, 4.5);
-    this.camYaw = Math.PI * 0.14;
-    this.camDist = 64;
+    const camDef = this.mapDef?.camDefault || { x: 0, y: 0, z: 4.5, dist: 64, yaw: Math.PI * 0.14 };
+    this.camTarget = new THREE.Vector3(camDef.x ?? 0, camDef.y ?? 0, camDef.z ?? 4.5);
+    this.camYaw = camDef.yaw ?? (Math.PI * 0.14);
+    this.camDist = camDef.dist ?? 64;
     this.camDistMin = 3.5;
     this.camDistMax = 120;
     this.freePitchDeg = 38;
@@ -252,6 +261,9 @@ export class CityScene {
     this.barricadeMeshes = new Map();
     this.turretMeshes = new Map();
     this.flareMeshes = new Map();
+    this.mineMeshes = new Map();
+    this.droneMeshes = new Map();
+    this.medbayMeshes = new Map();
     this.barrelMeshes = new Map();
     this.grateMeshes = new Map();
     this.civMeshes = new Map();
@@ -334,25 +346,26 @@ export class CityScene {
   }
 
   getCamBounds(mode = this.cameraMode) {
+    const ext = Math.max(this.mapHalfX || WORLD_HALF, this.mapHalfZ || WORLD_HALF);
     if (mode === 'free') {
       return {
         minDist: 1.6,
-        maxDist: 135,
+        maxDist: Math.max(135, ext * 2.5),
         minPitch: -50,
         maxPitch: 89,
         minTargetY: 0.35,
         maxTargetY: 28,
-        targetLim: 44,
+        targetLim: Math.max(44, ext + 2),
       };
     }
     return {
       minDist: this.camDistMin,
-      maxDist: this.camDistMax,
+      maxDist: Math.max(this.camDistMax, ext * 2.2),
       minPitch: -35,
       maxPitch: 89,
       minTargetY: 0.35,
       maxTargetY: 28,
-      targetLim: 38,
+      targetLim: Math.max(38, ext - 4),
     };
   }
 
@@ -432,10 +445,16 @@ export class CityScene {
 
   setGroundLevelPreset() {
     this.setCameraMode('free');
-    this.camTarget.set(0, 1.85, 11.5);
+    if (this.isCorridor) {
+      this.camTarget.set(0, 1.85, 6.0);
+      this.camYaw = 0.04;
+      this.camDist = 14.0;
+    } else {
+      this.camTarget.set(0, 1.85, 11.5);
+      this.camYaw = 0.08;
+      this.camDist = 11.5;
+    }
     this.customCamHeight = true;
-    this.camYaw = 0.08;
-    this.camDist = 11.5;
     this.freePitchDeg = 3.2; // Places eye height around y ~ 2.49m down the main lit avenue!
     this._setFov(44);
     this.updateCameraTransform(0);
@@ -625,8 +644,8 @@ export class CityScene {
     this.moonLight.castShadow = true;
     this.moonLight.shadow.mapSize.set(2048, 2048);
     this.moonLight.shadow.camera.near = 10;
-    this.moonLight.shadow.camera.far = 140;
-    const d = 46;
+    this.moonLight.shadow.camera.far = 160;
+    const d = this.isCorridor ? 62 : 46;
     this.moonLight.shadow.camera.left = -d;
     this.moonLight.shadow.camera.right = d;
     this.moonLight.shadow.camera.top = d;
@@ -660,18 +679,23 @@ export class CityScene {
     this.scene.add(blastLight);
     this.explosionFlashPool.push(blastLight);
 
-    // Burning SUV glow
-    this.burnLight = new THREE.PointLight(0xff7724, 11, 24, 1.45);
-    this.burnLight.position.set(-20.5, 2.5, -2.2);
+    // Burning vehicle glow (follows map's initial burning wreck)
+    const burnVeh = (this.world.vehicles || []).find((v) => v.burning);
+    this.burnLight = new THREE.PointLight(0xff7724, burnVeh ? 11 : 0, 24, 1.45);
+    this.burnLight.position.set(burnVeh ? burnVeh.x : -20.5, 2.5, burnVeh ? burnVeh.z : -2.2);
     this.scene.add(this.burnLight);
   }
 
   // ==================== ENVIRONMENT & SNIPER PLATFORMS ====================
 
   buildEnvironment() {
-    const gTex = createGroundTextures(WORLD_SIZE, WORLD_HALF, this.world.vehicles);
+    const mapW = this.mapWidth;
+    const mapD = this.mapDepth;
+    const gTex = this.isCorridor
+      ? createCorridorGroundTextures(mapW, mapD, this.mapDef?.defenseLines || [])
+      : createGroundTextures(mapW, this.mapHalfX, this.world.vehicles);
     const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE),
+      new THREE.PlaneGeometry(mapW, mapD),
       new THREE.MeshStandardMaterial({
         map: gTex.map,
         emissive: 0xffffff,
@@ -682,7 +706,7 @@ export class CityScene {
       })
     );
     ground.material.onBeforeCompile = shader => {
-      shader.uniforms.aggregate = { value:gTex.aggregate };
+      shader.uniforms.aggregate = { value: gTex.aggregate };
       shader.fragmentShader = 'uniform sampler2D aggregate;\n' + shader.fragmentShader.replace(
         '#include <map_fragment>', `
           #include <map_fragment>
@@ -697,30 +721,32 @@ export class CityScene {
 
     // Outer continuous apron
     const apron = new THREE.Mesh(
-      new THREE.PlaneGeometry(260, 260),
+      new THREE.PlaneGeometry(280, 280),
       new THREE.MeshStandardMaterial({ color: 0x111720, roughness: 0.94 })
     );
     apron.rotation.x = -Math.PI / 2;
     apron.position.y = -0.18;
     this.scene.add(apron);
 
-
-    // Flooded canal flanking south bridge
+    // Flooded canal flanking south bridge (aligned with canal.js per map)
     const canalMat = new THREE.MeshStandardMaterial({
       color: 0x10283d,
       roughness: 0.22,
       metalness: 0.58,
     });
-    const canalW = new THREE.Mesh(new THREE.BoxGeometry(36, 0.22, 13), canalMat);
-    canalW.position.set(-29, 0.03, 34);
+    const cw = this.isCorridor ? 20 : 36;
+    const cx = this.isCorridor ? 24.5 : 29;
+    const railX = this.isCorridor ? 14.6 : 10.8;
+    const canalW = new THREE.Mesh(new THREE.BoxGeometry(cw, 0.22, 13), canalMat);
+    canalW.position.set(-cx, 0.03, 34);
     this.scene.add(canalW);
     const canalE = canalW.clone();
-    canalE.position.set(29, 0.03, 34);
+    canalE.position.set(cx, 0.03, 34);
     this.scene.add(canalE);
 
     // Bridge concrete parapets & amber edge beacons
     const railMat = new THREE.MeshStandardMaterial({ color: 0x67727c, roughness: 0.85 });
-    for (const side of [-10.8, 10.8]) {
+    for (const side of [-railX, railX]) {
       const rail = new THREE.Mesh(new THREE.BoxGeometry(0.78, 1.35, 16), railMat);
       rail.position.set(side, 0.68, 34);
       rail.castShadow = true;
@@ -793,26 +819,12 @@ export class CityScene {
         this.aviationBeacons.push(bcn);
       }
 
-      // Crisp Neon Sign + sidewalk light wash
+      // Crisp Neon Sign + sidewalk light wash (faces inward on corridor canyon)
       if (b.sign) {
         const signTex = createNeonSignTexture(b.sign, b.signColor);
-        const signMat = new THREE.MeshBasicMaterial({ map: signTex, toneMapped:false });
+        const signMat = new THREE.MeshBasicMaterial({ map: signTex, toneMapped: false });
         const signMesh = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 1.53), signMat);
-        const dir = b.cz < 0 ? 1 : -1;
-        const faceZ = b.cz + dir*(b.d / 2 + 0.34);
-        const signX = b.cx + (b.cx < 0 ? 3.5 : -3.5);
-        signMesh.position.set(signX, 4.1, faceZ);
-        if (b.cz > 0) signMesh.rotation.y = Math.PI;
-        this.scene.add(signMesh);
-
-        // Backing metal box for depth at street level
-        const back = new THREE.Mesh(
-          new THREE.BoxGeometry(7.8, 1.64, 0.24),
-          new THREE.MeshStandardMaterial({ color: 0x1a2026, roughness: 0.7, metalness: 0.5 })
-        );
-        back.position.set(signX, 4.1, faceZ - dir*0.16);
-        this.scene.add(back);
-
+        const backMat = new THREE.MeshStandardMaterial({ color: 0x1a2026, roughness: 0.7, metalness: 0.5 });
         const nColor = new THREE.Color(b.signColor);
         const washMat = new THREE.MeshBasicMaterial({
           map: this.glowWhite,
@@ -823,8 +835,30 @@ export class CityScene {
           blending: THREE.AdditiveBlending,
         });
         const wash = new THREE.Mesh(new THREE.PlaneGeometry(12.2, 5.2), washMat);
-        wash.position.set(signX, 4.1, faceZ + dir*0.08);
-        if (b.cz > 0) wash.rotation.y = Math.PI;
+        const back = new THREE.Mesh(new THREE.BoxGeometry(7.8, 1.64, 0.24), backMat);
+
+        if (this.isCorridor) {
+          const dirX = b.cx < 0 ? 1 : -1;
+          const faceX = b.cx + dirX * (b.w / 2 + 0.34);
+          const rotY = dirX > 0 ? Math.PI / 2 : -Math.PI / 2;
+          signMesh.position.set(faceX, 5.2, b.cz);
+          signMesh.rotation.y = rotY;
+          back.position.set(faceX - dirX * 0.16, 5.2, b.cz);
+          back.rotation.y = rotY;
+          wash.position.set(faceX + dirX * 0.08, 5.2, b.cz);
+          wash.rotation.y = rotY;
+        } else {
+          const dir = b.cz < 0 ? 1 : -1;
+          const faceZ = b.cz + dir * (b.d / 2 + 0.34);
+          const signX = b.cx + (b.cx < 0 ? 3.5 : -3.5);
+          signMesh.position.set(signX, 4.1, faceZ);
+          if (b.cz > 0) signMesh.rotation.y = Math.PI;
+          back.position.set(signX, 4.1, faceZ - dir * 0.16);
+          wash.position.set(signX, 4.1, faceZ + dir * 0.08);
+          if (b.cz > 0) wash.rotation.y = Math.PI;
+        }
+        this.scene.add(signMesh);
+        this.scene.add(back);
         this.scene.add(wash);
         this.neonLights.push({ mat: signMat, washMat, baseColor: nColor, baseOpacity: 0.24 });
       }
@@ -841,7 +875,19 @@ export class CityScene {
       metalness: 0.32,
     });
 
-    for (const p of SNIPER_PLATFORMS) {
+    const posts = (this.world.sniperPosts && this.world.sniperPosts.length > 0)
+      ? this.world.sniperPosts
+      : SNIPER_PLATFORMS;
+    for (const rawP of posts) {
+      const p = {
+        id: rawP.id,
+        x: rawP.x,
+        z: rawP.z,
+        y: rawP.y ?? 4.5,
+        size: rawP.size ?? 3.2,
+        ladderSide: rawP.ladderSide || (rawP.x < 0 ? 'west' : 'east'),
+        faceDir: rawP.faceDir ?? (rawP.z < 0 ? 1 : -1),
+      };
       const grp = new THREE.Group();
       grp.position.set(p.x, 0, p.z);
       const hs = p.size * 0.5;
@@ -947,7 +993,8 @@ export class CityScene {
 
     // Streetlights share one set of poles, brackets and shades in district.js.
     // These are the animated bulbs and the light pools used by the power grid.
-    for (const lp of STREET_LAMPS) {
+    const mapLamps = this.mapDef?.streetLamps || STREET_LAMPS;
+    for (const lp of mapLamps) {
       const dir = -Math.sign(lp.x);
       const bulb = new THREE.Mesh(
         new THREE.SphereGeometry(0.26, 10, 6),
@@ -958,7 +1005,10 @@ export class CityScene {
       this.scene.add(bulb);
       this.lampBulbs.push(bulb);
       let light = null;
-      if ((lp.x < 0 && lp.z === -9.5) || (lp.x > 0 && lp.z === 9.5)) {
+      const isLitPair = this.isCorridor
+        ? ((lp.x < 0 && lp.z === -18.0) || (lp.x > 0 && lp.z === 4.0))
+        : ((lp.x < 0 && lp.z === -9.5) || (lp.x > 0 && lp.z === 9.5));
+      if (isLitPair) {
         light = new THREE.PointLight(0xffaa4b, 22, 30, 1.25);
         light.position.set(bulb.position.x, 5.53, lp.z);
         this.scene.add(light);
@@ -977,8 +1027,9 @@ export class CityScene {
       this.lampPools.push(pool);
     }
 
-    // 4 Real Animated Traffic Lights at intersection corners
-    for (const tl of TRAFFIC_LIGHT_CORNERS) {
+    // Real Animated Traffic Lights at intersection corners
+    const mapTrafficLights = this.mapDef?.trafficLights || TRAFFIC_LIGHT_CORNERS;
+    for (const tl of mapTrafficLights) {
       const grp = new THREE.Group();
       grp.position.set(tl.x, 0, tl.z);
       grp.rotation.y = tl.rot;
@@ -1021,41 +1072,46 @@ export class CityScene {
       });
     }
 
-    // STOP sign slots (Sign_Stop.glb)
-    for (const sp of STOP_SIGN_SPOTS) {
-      const slot = new THREE.Group();
-      slot.position.set(sp.x, 0, sp.z);
-      slot.rotation.y = sp.rot;
-      const fallback = new THREE.Group();
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 2.3, 6), poleMat);
-      post.position.y = 1.15;
-      fallback.add(post);
-      const oct = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.05, 8), new THREE.MeshStandardMaterial({ color: 0xc92c24, roughness: 0.45 }));
-      oct.rotation.z = Math.PI / 2;
-      oct.position.y = 2.25;
-      fallback.add(oct);
-      slot.add(fallback);
-      this.scene.add(slot);
-      this.stopSignSlots.push({ slot, fallback });
+    // STOP sign slots (Sign_Stop.glb) — crossroads only
+    if (!this.isCorridor) {
+      for (const sp of STOP_SIGN_SPOTS) {
+        const slot = new THREE.Group();
+        slot.position.set(sp.x, 0, sp.z);
+        slot.rotation.y = sp.rot;
+        const fallback = new THREE.Group();
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 2.3, 6), poleMat);
+        post.position.y = 1.15;
+        fallback.add(post);
+        const oct = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.05, 8), new THREE.MeshStandardMaterial({ color: 0xc92c24, roughness: 0.45 }));
+        oct.rotation.z = Math.PI / 2;
+        oct.position.y = 2.25;
+        fallback.add(oct);
+        slot.add(fallback);
+        this.scene.add(slot);
+        this.stopSignSlots.push({ slot, fallback });
+      }
     }
 
-    // Propane tanks (PropaneTank.glb)
+    // Propane tanks (PropaneTank.glb) — crossroads only
     const propFallbackGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.9, 8);
     const propFallbackMat = new THREE.MeshStandardMaterial({ color: 0xbec8d0, roughness: 0.4, metalness: 0.45 });
-    for (const pr of PROPANE_SPOTS) {
-      const slot = new THREE.Group();
-      slot.position.set(pr.x, 0, pr.z);
-      slot.rotation.y = pr.rot;
-      const fallback = new THREE.Mesh(propFallbackGeo, propFallbackMat);
-      fallback.position.y = 0.45;
-      fallback.castShadow = true;
-      slot.add(fallback);
-      this.scene.add(slot);
-      this.propaneSlots.push({ slot, fallback });
+    if (!this.isCorridor) {
+      for (const pr of PROPANE_SPOTS) {
+        const slot = new THREE.Group();
+        slot.position.set(pr.x, 0, pr.z);
+        slot.rotation.y = pr.rot;
+        const fallback = new THREE.Mesh(propFallbackGeo, propFallbackMat);
+        fallback.position.y = 0.45;
+        fallback.castShadow = true;
+        slot.add(fallback);
+        this.scene.add(slot);
+        this.propaneSlots.push({ slot, fallback });
+      }
     }
 
     // FOB / Command tent & medZone
-    const fob = KEY_LOCATIONS.fobDepot;
+    const fob = this.mapDef?.fobDepot || KEY_LOCATIONS.fobDepot;
+    const medZone = this.mapDef?.medZone || KEY_LOCATIONS.medZone;
     const tent = new THREE.Mesh(
       new THREE.BoxGeometry(5.6, 2.7, 4.4),
       new THREE.MeshStandardMaterial({ color: 0x3e4d37, roughness: 0.88 })
@@ -1082,7 +1138,7 @@ export class CityScene {
     const crossMat = new THREE.MeshBasicMaterial({ color: 0xe84a3c });
     const c1 = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.5), crossMat);
     c1.rotation.x = -Math.PI / 2;
-    c1.position.set(KEY_LOCATIONS.medZone.x, 0.035, KEY_LOCATIONS.medZone.z);
+    c1.position.set(medZone.x, 0.035, medZone.z);
     this.scene.add(c1);
     const c2 = c1.clone();
     c2.rotation.z = Math.PI / 2;
@@ -1090,7 +1146,7 @@ export class CityScene {
 
     for (const [ox, oz] of [[0.7, -0.8], [-0.8, 0.7]]) {
       const slot = new THREE.Group();
-      slot.position.set(KEY_LOCATIONS.medZone.x + ox, 0, KEY_LOCATIONS.medZone.z + oz);
+      slot.position.set(medZone.x + ox, 0, medZone.z + oz);
       slot.rotation.y = ox > 0 ? 0.4 : -0.8;
       const fallback = new THREE.Mesh(
         new THREE.BoxGeometry(0.55, 0.28, 0.4),
@@ -1103,7 +1159,7 @@ export class CityScene {
     }
 
     // Power generator substation
-    const gen = KEY_LOCATIONS.generator;
+    const gen = this.mapDef?.generator || KEY_LOCATIONS.generator;
     const genBase = new THREE.Mesh(
       new THREE.BoxGeometry(3.8, 1.9, 3.0),
       new THREE.MeshStandardMaterial({ color: 0x3f4e58, metalness: 0.5, roughness: 0.5 })
@@ -1436,9 +1492,9 @@ export class CityScene {
     this.rainSeeds = [];
     for (let i = 0; i < count; i++) {
       this.rainSeeds.push({
-        x: (Math.random() - 0.5) * 84,
+        x: (Math.random() - 0.5) * this.mapWidth,
         y: Math.random() * 26,
-        z: (Math.random() - 0.5) * 84,
+        z: (Math.random() - 0.5) * this.mapDepth,
         spd: 17 + Math.random() * 8,
       });
     }
@@ -1457,11 +1513,11 @@ export class CityScene {
   buildTacOverlay() {
     this.tacCanvas = document.createElement('canvas');
     this.tacCanvas.width = 256;
-    this.tacCanvas.height = 256;
+    this.tacCanvas.height = this.isCorridor ? 384 : 256;
     this.tacCtx = this.tacCanvas.getContext('2d');
     this.tacTex = new THREE.CanvasTexture(this.tacCanvas);
     this.tacPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE),
+      new THREE.PlaneGeometry(this.mapWidth, this.mapDepth),
       new THREE.MeshBasicMaterial({ map: this.tacTex, transparent: true, opacity: 0.72, depthWrite: false })
     );
     this.tacPlane.rotation.x = -Math.PI / 2;
@@ -1500,9 +1556,10 @@ export class CityScene {
       const dz = preview.z2 - preview.z1;
       const len = Math.max(0.8, Math.hypot(dx, dz));
       this.previewLine.visible = true;
-      this.previewLine.scale.set(len, 1, 1);
+      this.previewLine.scale.set(len, preview.height || 1, 1);
       this.previewLine.position.set((preview.x1 + preview.x2) * 0.5, 0.45, (preview.z1 + preview.z2) * 0.5);
       this.previewLine.rotation.y = -Math.atan2(dz, dx);
+      this.previewLine.material.color.setHex(preview.color || 0xf2b441);
     } else if (preview.type === 'ring') {
       this.previewRing.visible = true;
       this.previewRing.position.set(preview.x, 0.22, preview.z);
@@ -2070,6 +2127,16 @@ export class CityScene {
     this.focusRingMesh.position.y = 0.16;
     this.focusRingMesh.visible = false;
     this.fx.add(this.focusRingMesh);
+
+    // Autonomous soldier grenades (instanced inside this.fx for prewarm compilation)
+    const grGeo = new THREE.SphereGeometry(0.16, 8, 6);
+    const grMat = new THREE.MeshLambertMaterial({ color: 0x3b4e2f, emissive: 0xd9822b, emissiveIntensity: 0.25 });
+    this.grenadeMesh = new THREE.InstancedMesh(grGeo, grMat, MAX_GRENADES);
+    this.grenadeMesh.count = 0;
+    this.grenadeMesh.visible = false;
+    this.grenadeMesh.frustumCulled = false;
+    this.grenadeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.fx.add(this.grenadeMesh);
   }
 
   spawnParticle(x,y,z,map,scale,vy,life,opts) {
@@ -2173,7 +2240,8 @@ export class CityScene {
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.08;
     grp.add(ring);
-    grp.position.set(c.x, 0, c.z);
+    grp.position.set(c.x, c.y || 0, c.z);
+    grp.rotation.y = -(c.angle ?? Math.PI / 2);
     this.scene.add(grp);
     return { grp, visual };
   }
@@ -2298,8 +2366,20 @@ export class CityScene {
       }
     }
 
-    // Burning SUV light
-    this.burnLight.intensity = 10.0 + Math.sin(w.time * 16) * 2.8 + Math.sin(w.time * 24.2);
+    // Burning vehicle light (tracks first active burning wreck or goes dark)
+    let burningVeh = null;
+    for (let i = 0; i < (w.vehicles || []).length; i++) {
+      if (w.vehicles[i].burning) {
+        burningVeh = w.vehicles[i];
+        break;
+      }
+    }
+    if (burningVeh) {
+      this.burnLight.position.set(burningVeh.x, 2.5, burningVeh.z);
+      this.burnLight.intensity = 10.0 + Math.sin(w.time * 16) * 2.8 + Math.sin(w.time * 24.2);
+    } else {
+      this.burnLight.intensity = 0;
+    }
 
     // Muzzle flash PointLight (single shared light picks brightest active flash)
     const muzzleLight = this.flashPool[0];
@@ -2337,7 +2417,7 @@ export class CityScene {
         continue;
       }
 
-      const sy = s.y || 0;
+      const sy = (s.y || 0) + (s.vaultY || 0);
       const pose = this.motion.sample(s);
       m.grp.position.set(pose.x, sy, pose.z);
       m.grp.rotation.y = -pose.angle;
@@ -2408,13 +2488,15 @@ export class CityScene {
         this.scene.add(mesh.grp);
         this.barricadeMeshes.set(b.id, mesh);
       }
-      const hScale = 0.35 + 0.65 * b.built;
+      const isConc = b.kind === 'concrete';
+      const hScale = isConc ? (0.62 + 0.38 * b.built) : (0.35 + 0.65 * b.built);
       mesh.bags.scale.y = hScale;
       mesh.bags.position.y = 0.46 * hScale;
       mesh.wire.position.y = .92 * hScale;
       mesh.wire.visible = b.built >= 0.7;
-      if (mesh.setDamaged) mesh.setDamaged(b.hp < 50);
-      else mesh.bags.material.color.setHex(b.hp < 50 ? 0x9c6044 : 0xffffff);
+      const dmgThreshold = (b.maxHp || (isConc ? 400 : 120)) * 0.45;
+      if (mesh.setDamaged) mesh.setDamaged(b.hp < dmgThreshold);
+      else mesh.bags.material.color.setHex(b.hp < dmgThreshold ? 0x9c6044 : 0xffffff);
     }
     for (const [id, m] of this.barricadeMeshes) {
       if (!activeB.has(id)) {
@@ -2526,7 +2608,7 @@ export class CityScene {
       m.glow.material.opacity = g.open ? 0.36 + Math.sin(w.time * 7) * 0.14 : 0.16;
     }
 
-    // 9. Civilians
+    // 9. Civilians (rotated to face forward along travel direction + vault height)
     const activeCiv = this._activeSet;
     activeCiv.clear();
     for (const c of w.civilians) {
@@ -2538,14 +2620,113 @@ export class CityScene {
         this.civMeshes.set(c.id, m);
       }
       const pose = this.motion.sample(c);
-      m.grp.position.set(pose.x, 0, pose.z);
-      m.visual?.updateAnim?.(true, 2.2, dt, pose.walkPhase);
+      m.grp.position.set(pose.x, pose.y || 0, pose.z);
+      m.grp.rotation.y = -(pose.angle ?? 0);
+      m.visual?.updateAnim?.(true, c.fleeing ? 3.8 : 2.2, dt, pose.walkPhase);
     }
     for (const [id, m] of this.civMeshes) {
       if (!activeCiv.has(id)) {
         this.scene.remove(m.grp);
         m.visual?.dispose?.();
         this.civMeshes.delete(id);
+      }
+    }
+
+    // 9b. Strategic Mines
+    const activeMines = this._activeSet;
+    activeMines.clear();
+    const mineList = w.mines || [];
+    for (let i = 0; i < mineList.length; i++) {
+      const mn = mineList[i];
+      if (mn.alive === false) continue;
+      activeMines.add(mn.id);
+      let m = this.mineMeshes.get(mn.id);
+      if (!m) {
+        m = buildMineMesh();
+        m.grp.position.set(mn.x, 0, mn.z);
+        this.scene.add(m.grp);
+        this.mineMeshes.set(mn.id, m);
+      }
+      if (m.led) {
+        const blinkFreq = mn.armed ? 7 : 20;
+        m.led.visible = Math.sin(w.time * blinkFreq + i * 1.1) > -0.15;
+        m.led.material.color.setHex(mn.armed ? 0xff2b22 : 0xffbe32);
+      }
+    }
+    for (const [id, m] of this.mineMeshes) {
+      if (!activeMines.has(id)) {
+        this.scene.remove(m.grp);
+        m.dispose?.();
+        this.mineMeshes.delete(id);
+      }
+    }
+
+    // 9c. Autonomous Attack Drones (AVISPA)
+    const activeDrones = this._activeSet;
+    activeDrones.clear();
+    const droneList = w.drones || [];
+    for (let i = 0; i < droneList.length; i++) {
+      const dr = droneList[i];
+      if (dr.alive === false || (dr.hp !== undefined && dr.hp <= 0)) continue;
+      activeDrones.add(dr.id);
+      let m = this.droneMeshes.get(dr.id);
+      if (!m) {
+        m = buildDroneMesh();
+        this.scene.add(m.grp);
+        this.droneMeshes.set(dr.id, m);
+      }
+      m.grp.position.set(dr.x, dr.y ?? 6.2, dr.z);
+      m.grp.rotation.y = -(dr.angle ?? -Math.PI / 2);
+      if (m.rotors) {
+        const rAng = dr.rotorAngle ?? (w.time * 32);
+        for (let r = 0; r < m.rotors.length; r++) {
+          m.rotors[r].rotation.y = rAng * (r % 2 === 0 ? 1 : -1);
+        }
+      }
+      if (m.beacon) {
+        m.beacon.material.color.setHex((dr.ammo ?? 1) <= 0 ? 0xffb336 : 0x3ef2ff);
+      }
+      if (m.flashSprite) {
+        m.flashSprite.visible = (dr.muzzleTimer || 0) > 0;
+        if (m.flashSprite.visible) m.flashSprite.material.rotation = w.time * 27;
+      }
+    }
+    for (const [id, m] of this.droneMeshes) {
+      if (!activeDrones.has(id)) {
+        this.scene.remove(m.grp);
+        m.dispose?.();
+        this.droneMeshes.delete(id);
+      }
+    }
+
+    // 9d. Field Hospital Medbays
+    const activeMedbays = this._activeSet;
+    activeMedbays.clear();
+    const medList = w.medbays || [];
+    for (let i = 0; i < medList.length; i++) {
+      const mb = medList[i];
+      if (mb.alive === false || (mb.hp !== undefined && mb.hp <= 0)) continue;
+      activeMedbays.add(mb.id);
+      let m = this.medbayMeshes.get(mb.id);
+      if (!m) {
+        m = buildMedbayMesh();
+        m.grp.position.set(mb.x, 0, mb.z);
+        this.scene.add(m.grp);
+        this.medbayMeshes.set(mb.id, m);
+      }
+      if (m.ring) {
+        const pulse = Math.sin(w.time * 3.2 + i) * 0.08;
+        m.ring.material.opacity = Math.min(0.95, 0.36 + (mb.healPulse || 0) * 0.42 + pulse);
+      }
+      if (m.beacon) {
+        m.beacon.material.color.setHex((mb.damageFlash || 0) > 0 ? 0xff3b2f : 0x2eff78);
+      }
+    }
+    for (const [id, m] of this.medbayMeshes) {
+      if (!activeMedbays.has(id)) {
+        this.scene.remove(m.grp);
+        m.dispose?.();
+        this.medbayMeshes.delete(id);
       }
     }
 
@@ -2851,6 +3032,22 @@ export class CityScene {
       this.focusRingMesh.visible = false;
     }
 
+    // Autonomous thrown grenades
+    const gList = w.grenades || [];
+    const gCount = Math.min(MAX_GRENADES, gList.length);
+    for (let i = 0; i < gCount; i++) {
+      const gr = gList[i];
+      dummy.position.set(gr.x, Math.max(0.14, gr.y ?? 1.0), gr.z);
+      const spin = gr.rot || ((gr.age || 0) * 11 + i);
+      dummy.rotation.set(spin, spin * 0.65, spin * 0.4);
+      dummy.scale.setScalar(1.0);
+      dummy.updateMatrix();
+      this.grenadeMesh.setMatrixAt(i, dummy.matrix);
+    }
+    this.grenadeMesh.count = gCount;
+    this.grenadeMesh.visible = gCount > 0;
+    if (gCount > 0) markAttrRange(this.grenadeMesh.instanceMatrix, gCount, 16);
+
     // Emit in simulation time so higher refresh rates and tactical pause
     // don't inflate particle counts. Each flame's footprint reflects its radius.
     if (dt>0) {
@@ -2951,8 +3148,8 @@ export class CityScene {
       r.z += dz * dt;
       if (r.y < 0) {
         r.y = 24 + Math.random() * 4;
-        r.x = (Math.random() - 0.5) * 84;
-        r.z = (Math.random() - 0.5) * 84;
+        r.x = (Math.random() - 0.5) * this.mapWidth;
+        r.z = (Math.random() - 0.5) * this.mapDepth;
       }
       const o = i * 6;
       pos[o] = r.x;
@@ -2971,26 +3168,57 @@ export class CityScene {
     const h = this.tacCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
+    const mapW = this.mapWidth || WORLD_SIZE;
+    const mapD = this.mapDepth || WORLD_SIZE;
+    const halfX = this.mapHalfX || WORLD_HALF;
+    const halfZ = this.mapHalfZ || WORLD_HALF;
     const cellW = w / NOISE_RES;
+    const cellH = h / NOISE_RES;
     const g = this.world.noiseGrid;
     for (let gz = 0; gz < NOISE_RES; gz++) {
       for (let gx = 0; gx < NOISE_RES; gx++) {
         const v = g[gz * NOISE_RES + gx];
         if (v < 0.08) continue;
         ctx.fillStyle = `rgba(245, ${Math.round(190 - v * 140)}, 50, ${Math.min(0.62, v * 0.65)})`;
-        ctx.fillRect(gx * cellW, gz * cellW, cellW, cellW);
+        ctx.fillRect(gx * cellW, gz * cellH, cellW, cellH);
       }
     }
 
-    const toPx = (val) => ((val + WORLD_HALF) / WORLD_SIZE) * w;
+    const toPxX = (val) => ((val + halfX) / mapW) * w;
+    const toPxZ = (val) => ((val + halfZ) / mapD) * h;
+    const scaleX = w / mapW;
+
+    // Corridor defense lines (A -> B -> C)
+    const defLines = this.mapDef?.defenseLines || [];
+    if (defLines.length > 0) {
+      const curZone = this.world.currentZone || 0;
+      for (let i = 0; i < defLines.length; i++) {
+        const ln = defLines[i];
+        const py = toPxZ(ln.z);
+        const breached = i < curZone;
+        const active = i === curZone;
+        ctx.strokeStyle = breached
+          ? 'rgba(255, 76, 62, 0.55)'
+          : (active ? 'rgba(82, 249, 187, 0.92)' : 'rgba(255, 196, 86, 0.55)');
+        ctx.lineWidth = active ? 3 : 2;
+        ctx.setLineDash([8, 5]);
+        ctx.beginPath();
+        ctx.moveTo(toPxX(-14.5), py);
+        ctx.lineTo(toPxX(14.5), py);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
 
     // Supply truck path
+    const tSpawn = this.mapDef?.truckSpawn || KEY_LOCATIONS.truckSpawn;
+    const tStop = this.mapDef?.truckStop || KEY_LOCATIONS.truckStop;
     ctx.strokeStyle = 'rgba(89, 200, 232, 0.85)';
     ctx.lineWidth = 2;
     ctx.setLineDash([6, 4]);
     ctx.beginPath();
-    ctx.moveTo(toPx(KEY_LOCATIONS.truckSpawn.x), toPx(40));
-    ctx.lineTo(toPx(KEY_LOCATIONS.truckStop.x), toPx(KEY_LOCATIONS.truckStop.z));
+    ctx.moveTo(toPxX(tSpawn.x), toPxZ(Math.min(halfZ - 2, tSpawn.z)));
+    ctx.lineTo(toPxX(tStop.x), toPxZ(tStop.z));
     ctx.stroke();
     ctx.setLineDash([]);
 
@@ -2998,29 +3226,56 @@ export class CityScene {
     for (const t of this.world.turrets) {
       ctx.fillStyle = t.ammo > 0 ? 'rgba(88, 227, 140, 0.2)' : 'rgba(235, 77, 61, 0.22)';
       ctx.beginPath();
-      ctx.moveTo(toPx(t.x), toPx(t.z));
-      const rPx = (t.range / WORLD_SIZE) * w;
-      ctx.arc(toPx(t.x), toPx(t.z), rPx, t.baseAngle - t.arc, t.baseAngle + t.arc);
+      ctx.moveTo(toPxX(t.x), toPxZ(t.z));
+      ctx.arc(toPxX(t.x), toPxZ(t.z), t.range * scaleX, t.baseAngle - t.arc, t.baseAngle + t.arc);
       ctx.closePath();
       ctx.fill();
     }
 
+    // Mines, Medbays & Drones tactical markers
+    for (const mn of (this.world.mines || [])) {
+      if (mn.alive === false) continue;
+      ctx.fillStyle = mn.armed ? 'rgba(255, 86, 62, 0.92)' : 'rgba(255, 198, 72, 0.8)';
+      ctx.beginPath();
+      ctx.arc(toPxX(mn.x), toPxZ(mn.z), 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const mb of (this.world.medbays || [])) {
+      if (mb.alive === false) continue;
+      ctx.strokeStyle = 'rgba(46, 255, 126, 0.85)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(toPxX(mb.x), toPxZ(mb.z), (mb.radius || 5.2) * scaleX, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    for (const dr of (this.world.drones || [])) {
+      if (dr.alive === false) continue;
+      ctx.strokeStyle = 'rgba(62, 242, 255, 0.8)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(toPxX(dr.x), toPxZ(dr.z), 4.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
     // Sniper platform coverage rings
-    for (const p of SNIPER_PLATFORMS) {
+    const posts = this.world.sniperPosts || [];
+    for (const p of posts) {
+      if (p.collapsed) continue;
       ctx.strokeStyle = 'rgba(75, 255, 156, 0.45)';
       ctx.lineWidth = 1.5;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
-      ctx.arc(toPx(p.x), toPx(p.z), (38 / WORLD_SIZE) * w, 0, Math.PI * 2);
+      ctx.arc(toPxX(p.x), toPxZ(p.z), 38 * scaleX, 0, Math.PI * 2);
       ctx.stroke();
     }
     ctx.setLineDash([]);
 
     // Generator ring
+    const gen = this.mapDef?.generator || KEY_LOCATIONS.generator;
     ctx.strokeStyle = this.world.power.online ? 'rgba(69, 232, 255, 0.8)' : 'rgba(235, 77, 61, 0.9)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(toPx(KEY_LOCATIONS.generator.x), toPx(KEY_LOCATIONS.generator.z), 46, 0, Math.PI * 2);
+    ctx.arc(toPxX(gen.x), toPxZ(gen.z), 15 * scaleX * 3, 0, Math.PI * 2);
     ctx.stroke();
 
     // Autonomous AI soldier intention lines (color-coded by tactical role/intent)
@@ -3029,6 +3284,8 @@ export class CityScene {
       escort: 'rgba(89, 224, 246, 0.72)',
       revive: 'rgba(255, 92, 92, 0.9)',
       retreat: 'rgba(255, 184, 72, 0.85)',
+      retreatZone: 'rgba(255, 156, 62, 0.95)',
+      healMedbay: 'rgba(46, 255, 126, 0.92)',
       reload: 'rgba(255, 198, 86, 0.78)',
       resupply: 'rgba(255, 198, 86, 0.78)',
       weld: 'rgba(110, 190, 255, 0.85)',
@@ -3047,12 +3304,12 @@ export class CityScene {
       if (dx * dx + dz * dz < 1.2) continue;
       ctx.strokeStyle = intentColors[s.intent] || 'rgba(88, 227, 140, 0.55)';
       ctx.beginPath();
-      ctx.moveTo(toPx(s.x), toPx(s.z));
-      ctx.lineTo(toPx(s.intentGoalX), toPx(s.intentGoalZ));
+      ctx.moveTo(toPxX(s.x), toPxZ(s.z));
+      ctx.lineTo(toPxX(s.intentGoalX), toPxZ(s.intentGoalZ));
       ctx.stroke();
       ctx.fillStyle = ctx.strokeStyle;
       ctx.beginPath();
-      ctx.arc(toPx(s.intentGoalX), toPx(s.intentGoalZ), 2.1, 0, Math.PI * 2);
+      ctx.arc(toPxX(s.intentGoalX), toPxZ(s.intentGoalZ), 2.1, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -3079,7 +3336,9 @@ export class CityScene {
     this._raycaster.setFromCamera(this._ndc, this.camera);
     if (!this._raycaster.ray.intersectPlane(this._groundPlane, this._rayHit)) return null;
     // Clamp extreme horizon intersections when camera is nearly horizontal (free ground level)
-    if (Math.abs(this._rayHit.x) > 80 || Math.abs(this._rayHit.z) > 80) return null;
+    const limX = Math.max(80, (this.mapHalfX || WORLD_HALF) + 25);
+    const limZ = Math.max(80, (this.mapHalfZ || WORLD_HALF) + 25);
+    if (Math.abs(this._rayHit.x) > limX || Math.abs(this._rayHit.z) > limZ) return null;
     return this._rayHit;
   }
 
@@ -3121,6 +3380,24 @@ export class CityScene {
       m.spr.material.dispose();
     }
     this.flareMeshes.clear();
+
+    for (const [, m] of this.mineMeshes) {
+      this.scene.remove(m.grp);
+      m.dispose?.();
+    }
+    this.mineMeshes.clear();
+
+    for (const [, m] of this.droneMeshes) {
+      this.scene.remove(m.grp);
+      m.dispose?.();
+    }
+    this.droneMeshes.clear();
+
+    for (const [, m] of this.medbayMeshes) {
+      this.scene.remove(m.grp);
+      m.dispose?.();
+    }
+    this.medbayMeshes.clear();
 
     for (const [, m] of this.crateMeshes) this.scene.remove(m);
     this.crateMeshes.clear();
@@ -3170,6 +3447,10 @@ export class CityScene {
     this.tankShellMesh.visible = false;
     this.flamePoolMesh.count = 0;
     this.flamePoolMesh.visible = false;
+    if (this.grenadeMesh) {
+      this.grenadeMesh.count = 0;
+      this.grenadeMesh.visible = false;
+    }
     this.focusRingMesh.visible = false;
     if (this.tankMesh) this.tankMesh.grp.visible = false;
     if (this.sniperPlatformMeshes) {
@@ -3199,6 +3480,39 @@ export class CityScene {
 
   dispose() {
     window.removeEventListener('resize', this._onResizeBound);
+    for (const [, m] of this.soldierMeshes) m.dispose?.();
+    for (const [, m] of this.barricadeMeshes) m.dispose?.();
+    for (const [, m] of this.turretMeshes) m.flashSprite?.material?.dispose?.();
+    for (const [, m] of this.flareMeshes) { m.fPool?.material?.dispose?.(); m.spr?.material?.dispose?.(); }
+    for (const [, m] of this.mineMeshes) m.dispose?.();
+    for (const [, m] of this.droneMeshes) m.dispose?.();
+    for (const [, m] of this.medbayMeshes) m.dispose?.();
+    for (const [, m] of this.civMeshes) m.visual?.dispose?.();
+    this.soldierMeshes.clear();
+    this.barricadeMeshes.clear();
+    this.turretMeshes.clear();
+    this.flareMeshes.clear();
+    this.mineMeshes.clear();
+    this.droneMeshes.clear();
+    this.medbayMeshes.clear();
+    this.civMeshes.clear();
+    this.truckTurret?.flashSprite?.material?.dispose?.();
+    this.tacTex?.dispose?.();
+    this.glowOrange?.dispose?.();
+    this.glowWhite?.dispose?.();
+    this.glowRed?.dispose?.();
+    this.glowGreen?.dispose?.();
+    this.glowAmber?.dispose?.();
+    this.glowSpark?.dispose?.();
+    this.glowBlue?.dispose?.();
+    this.glowCyan?.dispose?.();
+    this.glowSodium?.dispose?.();
+    this.acidTex?.dispose?.();
+    this.scorchTex?.dispose?.();
+    this.bloodTex?.dispose?.();
+    this.flashBeamTex?.dispose?.();
+    this.platformTex?.dispose?.();
+    this.metroSignTex?.dispose?.();
     this.burst.dispose();
     this.ink.dispose();
     this.horde.dispose();
@@ -3206,5 +3520,8 @@ export class CityScene {
     this.craters.dispose();
     this.envTex?.dispose();
     this.renderer?.dispose();
+    if (this.renderer?.domElement?.parentNode) {
+      this.renderer.domElement.parentNode.removeChild(this.renderer.domElement);
+    }
   }
 }

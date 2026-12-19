@@ -1,6 +1,7 @@
 import * as THREE from '../../vendor/three.module.js';
 import { createCanvasTexture } from './textures.js';
 import { MeshKit, seeded } from './meshKit.js';
+import { stencil } from './arsenalStyle.js';
 
 const ink = 0x141d2e, steel = 0x344962, edge = 0x738596, warm = 0xffb557;
 const tau = Math.PI * 2;
@@ -453,26 +454,282 @@ function hotel(k,lit) {
   for(let i=-7;i<=7;i++) lit.oval(0xffde81,x+i*.50,2.83,z+1.581,.064,.061,.061,null,6);
 }
 
+function corridorArchitecture(view, k, lit) {
+  const { world } = view;
+  const rand = seeded(6114);
+  const plankCols = [0x8b603c, 0x6f4b2e, 0x9c724b, 0x593a24];
+  const awningCols = [0x8f4338, 0x2d5e66, 0x3b4e68, 0x7b5e36];
+
+  for (const b of world.buildings) {
+    const { cx: x, cz: z, w, h, d } = b;
+    const dx = -Math.sign(x || 1);
+    const fx = x + dx * w * 0.5;
+    const tone = b.style === 'brick' ? 0x9c8b86 : b.style === 'office' ? 0x697890 : 0x82767c;
+    // Parapet lips & corner pilasters framing the canyon silhouette.
+    for (const s of [-1, 1]) {
+      k.box(steel, x + s * w * 0.5, h + 0.78, z, 0.28, 0.56, d);
+      k.box(edge, x + s * w * 0.5, h + 1.09, z, 0.36, 0.10, d + 0.25);
+      k.box(steel, x, h + 0.78, z + s * d * 0.5, w, 0.56, 0.28);
+      k.box(edge, x, h + 1.09, z + s * d * 0.5, w, 0.10, 0.36);
+      k.box(tone, fx, h * 0.5, z + s * (d * 0.5 - 0.18), 0.38, h, 0.42);
+    }
+    for (const [y, c, depth] of [[h - 0.2, ink, 0.34], [h - 0.08, tone, 0.52], [3.6, steel, 0.38]]) {
+      k.box(c, fx, y, z, depth, 0.14, d);
+    }
+
+    // Boarded storefronts & rolled metal shutters running along the canyon face.
+    const bays = Math.max(2, Math.floor(d / 4.2));
+    const step = d / bays;
+    for (let i = 0; i < bays; i++) {
+      const bz = z - d * 0.5 + (i + 0.5) * step;
+      const bw = step * 0.74;
+      k.box(ink, fx + dx * 0.09, 1.55, bz, 0.18, 2.9, bw + 0.18);
+      if ((i + Math.round(z)) % 3 === 0) {
+        // Rolled steel security shutter
+        k.box(0x3a4352, fx + dx * 0.16, 1.55, bz, 0.09, 2.65, bw);
+        for (let sy = 0.55; sy < 2.75; sy += 0.35) {
+          k.box(ink, fx + dx * 0.21, sy, bz, 0.03, 0.05, bw);
+        }
+      } else {
+        // Dark interior recess + diagonal timber boarding planks
+        k.box(0x1f1924, fx + dx * 0.12, 1.55, bz, 0.08, 2.62, bw);
+        for (let p = 0; p < 4; p++) {
+          const py = 0.65 + p * 0.58 + (rand() - 0.5) * 0.1;
+          k.box(plankCols[(p + i) % plankCols.length], fx + dx * 0.20, py, bz, 0.06, 0.22, bw + 0.14, [(rand() - 0.5) * 0.22, 0, 0]);
+        }
+      }
+      // Projecting storefront awning & faint sign strip
+      if (i % 2 === 0) {
+        k.box(awningCols[(i + (x > 0 ? 1 : 0)) % awningCols.length], fx + dx * 0.72, 3.12, bz, 1.38, 0.14, bw + 0.22, [0, 0, -dx * 0.22]);
+        k.box(ink, fx + dx * 1.38, 2.96, bz, 0.12, 0.18, bw + 0.28);
+        lit.box(x < 0 ? 0xffae4a : 0x6ecbff, fx + dx * 1.45, 2.95, bz, 0.04, 0.06, bw * 0.85);
+      }
+    }
+
+    // Fire escape balconies facing the long avenue.
+    if (h >= 12) {
+      const levels = Math.min(3, Math.floor((h - 5.2) / 3.2));
+      const ex = fx + dx * 0.72;
+      for (let j = 0; j < levels; j++) {
+        const ey = 5.0 + j * 3.2;
+        k.box(ink, ex, ey, z, 1.42, 0.16, 4.2);
+        k.box(steel, ex, ey + 0.08, z, 1.44, 0.05, 4.2);
+        k.box(ink, ex + dx * 0.65, ey + 0.55, z, 0.06, 0.06, 4.2);
+        k.box(ink, ex + dx * 0.65, ey + 1.05, z, 0.06, 0.06, 4.2);
+        for (let r = -4; r <= 4; r++) k.box(ink, ex + dx * 0.65, ey + 0.56, z + r * 0.48, 0.04, 1.0, 0.04);
+      }
+    }
+
+    // Occasional rooftop water tower framing the canyon roofline.
+    if (h >= 15 && rand() < 0.45) {
+      const tx = x - dx * w * 0.18, tz = z;
+      for (const i of [-1, 1]) for (const j of [-1, 1]) k.box(ink, tx + i * 0.8, h + 1.4, tz + j * 0.8, 0.16, 1.9, 0.16);
+      k.cylinder(0x7c5444, tx, h + 3.55, tz, 1.48, 2.75, null, 12);
+      k.cylinder(steel, tx, h + 5.4, tz, 1.72, 0.96, null, 12, 0.08);
+    }
+  }
+
+  // Tall silhouette canyon backdrop walls framing the full corridor length (outside playable bounds).
+  for (const s of [-1, 1]) {
+    for (let z = -52; z <= 36; z += 14) {
+      const h = 21 + rand() * 14;
+      const bw = 10;
+      const bd = 12.6;
+      const bx = s * 28.5;
+      k.box(s > 0 ? 0x263246 : 0x2c374c, bx, h * 0.5, z, bw, h, bd);
+      k.box(ink, bx, h + 0.25, z, bw + 0.4, 0.5, bd + 0.4);
+      for (let row = 0; row < 4; row++) {
+        if (rand() < 0.55) continue;
+        lit.box(rand() < 0.35 ? 0x86cce3 : 0xffbe6b, bx - s * (bw * 0.5 + 0.06), 6 + row * 4.2, z + (rand() - 0.5) * 6, 0.06, 1.1, 1.8);
+      }
+    }
+  }
+  // Distant monumental towers framing the north horizon vanish point behind the spawn cordon.
+  for (const [bx, bz, bw, bh, bd] of [[-18, -72, 16, 38, 12], [0, -78, 18, 44, 10], [18, -71, 16, 35, 12]]) {
+    k.box(0x1f2b3f, bx, bh * 0.5, bz, bw, bh, bd);
+    k.box(ink, bx, bh + 0.3, bz, bw + 0.4, 0.6, bd + 0.4);
+    for (let r = 0; r < 5; r++) {
+      lit.box(r % 2 ? 0xff7b4e : 0x7ebde0, bx + (r - 2) * 2.6, 10 + r * 5.2, bz + bd * 0.5 + 0.08, 1.6, 0.9, 0.08);
+    }
+  }
+}
+
+function buildTacticalArch(scene, k, lit, { z, code, caption, color, hex }) {
+  const halfSpan = 14.9;
+  const h = 7.7;
+  // Steel lattice side pillars seated cleanly on the sidewalk curbs outside the 14.2m road.
+  for (const s of [-1, 1]) {
+    const px = s * halfSpan;
+    k.box(ink, px, 0.45, z, 1.05, 0.9, 1.05);
+    k.box(steel, px, 0.45, z, 0.88, 0.82, 0.88);
+    k.box(ink, px, h * 0.5, z, 0.56, h, 0.56);
+    for (const dx of [-0.22, 0.22]) k.box(edge, px + dx, h * 0.5, z + 0.22, 0.09, h, 0.09);
+    // Hazard warning sleeve near street level
+    for (let i = 0; i < 4; i++) {
+      lit.box(i % 2 ? 0x1a1e26 : color, px - s * 0.3, 1.3 + i * 0.42, z, 0.06, 0.32, 0.62);
+    }
+  }
+  // Overhead steel gantry truss beams spanning the avenue.
+  for (const y of [h - 0.35, h + 0.55]) {
+    k.box(ink, 0, y, z, halfSpan * 2 + 0.7, 0.24, 0.64);
+    k.box(steel, 0, y, z, halfSpan * 2 + 0.5, 0.16, 0.54);
+  }
+  const bays = 12;
+  const bw = (halfSpan * 2) / bays;
+  for (let i = 0; i < bays; i++) {
+    const x0 = -halfSpan + i * bw;
+    const x1 = x0 + bw;
+    const y0 = i % 2 ? h - 0.32 : h + 0.52;
+    const y1 = i % 2 ? h + 0.52 : h - 0.32;
+    k.rod(steel, [x0, y0, z], [x1, y1, z], 0.085, 5);
+  }
+  // Glowing tactical strip & directional hazard chevrons on both north/south faces.
+  lit.box(color, 0, h - 0.49, z, halfSpan * 1.9, 0.08, 0.38);
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
+      const cx = side * (6.2 + i * 1.45);
+      for (const dy of [-1, 1]) {
+        lit.box(color, cx, h + 0.1 + dy * 0.16, z + 0.36, 0.22, 0.48, 0.08, [0, 0, -side * dy * 0.65]);
+        lit.box(color, cx, h + 0.1 + dy * 0.16, z - 0.36, 0.22, 0.48, 0.08, [0, 0, side * dy * 0.65]);
+      }
+    }
+  }
+  // Backing housing + crisp double-sided stencil sign plaque.
+  k.box(ink, 0, h + 0.1, z, 7.6, 1.56, 0.68);
+  const plaqueMat = stencil(code, caption, 4.4, hex);
+  for (const side of [1, -1]) {
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 1.38), plaqueMat);
+    sign.position.set(0, h + 0.1, z + side * 0.36);
+    if (side < 0) sign.rotation.y = Math.PI;
+    scene.add(sign);
+  }
+}
+
+function corridorStreet(view, k, lit) {
+  const rand = seeded(4882);
+  // Sidewalk curbs running down both sides of the canyon (break cleanly around bridge z = 27.5..40.5).
+  for (const s of [-1, 1]) {
+    for (let z = -56; z < 44; z += 2) {
+      if (z >= 27 && z < 40.5) continue;
+      const color = Math.floor((z + 56) / 2) % 3 ? 0x9b8e86 : 0x7e7682;
+      k.box(color, s * 14.32, 0.09, z + 1, 0.38, 0.19, 1.94);
+    }
+    // Curb bollards along the long avenue
+    for (let z = -50; z <= 26; z += 6.5) {
+      k.cylinder(ink, s * 14.65, 0.4, z, 0.10, 0.80, null, 8);
+      k.cylinder(steel, s * 14.65, 0.07, z, 0.16, 0.14, null, 8);
+      k.cylinder(0xd99b44, s * 14.65, 0.63, z, 0.105, 0.11, null, 8);
+    }
+    // Alley dumpsters tucked strictly against flanking curb edges
+    for (const z of [-38, -24, -4, 14]) {
+      if (rand() < 0.25) continue;
+      const dx = s * 15.65;
+      k.box(ink, dx, 0.66, z, 1.25, 1.14, 2.24);
+      k.box(0x3a6261, dx, 0.68, z, 1.30, 1.0, 2.12);
+      k.box(ink, dx, 1.26, z, 1.38, 0.16, 2.30);
+    }
+  }
+
+  // Streetlamps wired to view.lampBulbs so blackout/power reacts identically.
+  for (const bulb of view.lampBulbs) {
+    const { x: lx, z } = bulb.position, d = -Math.sign(lx || 1);
+    const x = lx - d * 1.35;
+    k.cylinder(steel, x, 2.77, z, 0.123, 5.54, null, 8, 0.74);
+    k.cylinder(ink, x, 0.115, z, 0.286, 0.23, null, 8);
+    k.cylinder(steel, x, 0.51, z, 0.219, 0.87, null, 8, 0.7);
+    const arc = [[x, 5.48, z], [x, 5.9, z], [x + d * 0.2, 6.24, z], [x + d * 0.65, 6.44, z], [lx - d * 0.2, 6.42, z], [lx, 6.1, z]];
+    for (let i = 1; i < arc.length; i++) k.rod(steel, arc[i - 1], arc[i], 0.095, 8);
+    k.cylinder(ink, lx, 6, z, 0.47, 0.30, null, 12, 0.42);
+    k.cylinder(0xb27943, lx, 5.87, z, 0.455, 0.068, null, 12);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: view.glowSodium, opacity: 0.76, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    halo.scale.set(2.62, 4.52, 1); halo.position.y = -0.09;
+    let haloOnline = null;
+    halo.onBeforeRender = () => {
+      const online = view.world.power.online;
+      if (online === haloOnline) return;
+      haloOnline = online;
+      halo.material.opacity = online ? 0.75 : 0.016;
+    };
+    bulb.add(halo);
+  }
+
+  // Hazard cones & gutter leaf/paper debris down both flanks.
+  for (const s of [-1, 1]) {
+    for (const z of [-15.2, -16.8, 5.2, 6.8, 23.2, 24.8]) {
+      const cx = s * 12.8;
+      k.box(ink, cx, 0.045, z, 0.46, 0.08, 0.46);
+      k.cylinder(0xe86a2f, cx, 0.37, z, 0.19, 0.62, null, 8, 0.14);
+      k.cylinder(0xffefd0, cx, 0.39, z, 0.125, 0.105, null, 8, 0.8);
+    }
+  }
+  const quad = new THREE.PlaneGeometry(1, 1);
+  const debris = [0x9f6b3e, 0xc78042, 0x646946, 0xb39971, 0xffdb9f];
+  for (let i = 0; i < 240; i++) {
+    const s = i % 2 ? 1 : -1;
+    const x = s * (12.4 + rand() * 1.9);
+    const z = -54 + rand() * 94;
+    if (z > 27 && z < 40.5) continue;
+    const w = rand() * 0.22 + 0.06, d = w * 0.74;
+    k.add(quad, debris[Math.floor(rand() * debris.length)], x, 0.027, z, w, d, 1, [-Math.PI * 0.5, 0, rand() * 6.28]);
+  }
+  quad.dispose();
+
+  // Overhead Tactical Arches at LÍNEA A (-16), LÍNEA B (+6), and LÍNEA C (+24).
+  const srcLines = view.world.defenseLines?.length ? view.world.defenseLines : null;
+  const defaults = [
+    { z: -16, code: 'LÍNEA A', caption: 'VANGUARDIA', color: 0xff6a42, hex: '#ff6a42' },
+    { z: 6, code: 'LÍNEA B', caption: 'CONTENCIÓN', color: 0xffbe42, hex: '#ffbe42' },
+    { z: 24, code: 'LÍNEA C', caption: 'BASTIÓN SUR', color: 0x52e89c, hex: '#52e89c' },
+  ];
+  const arches = defaults.map((def, idx) => ({
+    z: srcLines?.[idx]?.z ?? def.z,
+    code: def.code,
+    caption: def.caption,
+    color: def.color,
+    hex: def.hex,
+  }));
+  for (const arch of arches) buildTacticalArch(view.scene, k, lit, arch);
+
+  // North Quarantine Cordon arch at z = -52 framing the horde approach.
+  buildTacticalArch(view.scene, k, lit, { z: -52, code: 'CORDÓN 00', caption: 'ZONA ROJA', color: 0xff3b2f, hex: '#ff4b3a' });
+
+  // Asphalt continuation north & south beyond playable bounds.
+  for (const z of [-68, 60]) {
+    k.box(0x3a3f50, 0, -0.075, z, 28.4, 0.14, 24);
+    for (const s of [-1, 1]) {
+      k.box(0x88868b, s * 15.2, 0.04, z, 2.0, 0.2, 24);
+      k.box(0xe4ac50, s * 0.22, 0.032, z, 0.16, 0.028, 24);
+    }
+  }
+}
+
 export function buildDistrict(view) {
   nightSky(view.scene);
   skyline(view.scene);
-  const solid=new MeshKit(),lit=new MeshKit();
-  architecture(view,solid,lit);
-  street(view,solid,lit);
-  avenueEnds(solid,lit);
-  outpost(solid,lit);
-  metro(view,solid);
-  hotel(solid,lit);
-  const surfaces=solid.mesh(new THREE.MeshLambertMaterial({vertexColors:true}),false);
-  surfaces.name='Arquitectura y mobiliario · sector 04';
+  const solid = new MeshKit(), lit = new MeshKit();
+  const isCorridor = view.world.mapId === 'corredor';
+  if (isCorridor) {
+    corridorArchitecture(view, solid, lit);
+    corridorStreet(view, solid, lit);
+    metro(view, solid);
+  } else {
+    architecture(view, solid, lit);
+    street(view, solid, lit);
+    avenueEnds(solid, lit);
+    outpost(solid, lit);
+    metro(view, solid);
+    hotel(solid, lit);
+  }
+  const surfaces = solid.mesh(new THREE.MeshLambertMaterial({ vertexColors: true }), false);
+  surfaces.name = isCorridor ? 'Arquitectura y mobiliario · corredor largo' : 'Arquitectura y mobiliario · sector 04';
   view.scene.add(surfaces);
-  const signs=lit.mesh(new THREE.MeshBasicMaterial({vertexColors:true,toneMapped:false}),false);
-  signs.name='Escaparates y reflejos';
-  let signsOnline=null;
-  signs.onBeforeRender=()=>{
-    const online=view.world.power.online;
-    if(online===signsOnline) return;
-    signsOnline=online;
+  const signs = lit.mesh(new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }), false);
+  signs.name = 'Escaparates y reflejos';
+  let signsOnline = null;
+  signs.onBeforeRender = () => {
+    const online = view.world.power.online;
+    if (online === signsOnline) return;
+    signsOnline = online;
     signs.material.color.setScalar(online ? 1 : .24);
   };
   view.scene.add(signs);

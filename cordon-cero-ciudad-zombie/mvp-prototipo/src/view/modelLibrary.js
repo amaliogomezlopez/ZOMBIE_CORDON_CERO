@@ -5,6 +5,8 @@ import * as SkeletonUtils from '../../vendor/addons/SkeletonUtils.js';
 // Only download the assets actually used by this district. MeshKit builds
 // the squad, infected, weapons, street lamps and air support locally.
 const CHARACTER_SPECS = {
+  // Civilian.glb raw forward in gltf.scene is +Z (verified via Eye/Eyebrows avg Z=+0.144/+0.156, FootL_end Z=+0.239).
+  // rotY: +Math.PI/2 rotates local +Z to +X so vis.root matches squad.js/horde.js (grp.rotation.y = -pose.angle).
   civilian: { file: 'Civilian.glb', rotY: Math.PI / 2, height: 1.75, tris: 6206 },
 };
 
@@ -253,7 +255,10 @@ export class ModelLibrary {
     if (!entry) return null;
     const spaceRoot = SkeletonUtils.clone(entry.gltf.scene);
     spaceRoot.traverse(o => { if (o.isMesh) o.castShadow = false; });
+    // _wrapNormalized applies entry.rotY (+Math.PI/2), turning Civilian.glb raw +Z forward into +X local.
     const { wrap: root } = this._wrapNormalized(entry, spaceRoot);
+    root.rotation.y = Math.PI / 2;
+    root.updateMatrixWorld(true);
     const bones = findBonesByName(spaceRoot, QUAT_BONE_NAMES);
     const restQuats = captureRestQuats(bones);
     const updateAnim = (moving, speed, dt, phase) => {
@@ -266,7 +271,7 @@ export class ModelLibrary {
       rotateBoneInSpace(bones.UpperLegL, _AXIS_X, -sw, spaceRoot);
       rotateBoneInSpace(bones.UpperLegR, _AXIS_X, sw, spaceRoot);
     };
-    return { root, updateAnim, dispose() {
+    return { root, forwardAxis: '+X', updateAnim, dispose() {
       spaceRoot.traverse(o => o.skeleton?.dispose());
     }};
   }

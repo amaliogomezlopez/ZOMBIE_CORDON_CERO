@@ -32,8 +32,8 @@ function sign(k,tile,x,y,z,w,h,rotation) {
 }
 
 // Extend the canvas roof, mast and entrance built by district.js.
-function command(k,decals) {
-  const base=KEY_LOCATIONS.fobDepot,x=base.x+1.1,z=base.z+1.2;
+function command(k,decals,base) {
+  const x=base.x+1.1,z=base.z+1.2;
   for(const s of [-1,1]) {
     const side=z+s*2.365;
     k.box(ink,x,2.972,side,2.41,.532,.101);
@@ -75,8 +75,8 @@ function command(k,decals) {
   }
 }
 
-function substation(k,decals) {
-  const {x,z}=KEY_LOCATIONS.generator;
+function substation(k,decals,gen) {
+  const {x,z}=gen;
   for(const s of [-1,1]) {
     const face=z+s*1.707;
     k.box(ink,x,1.047,face,.989,1.025,.138);
@@ -108,8 +108,10 @@ function substation(k,decals) {
 
 export function buildOutpost(view) {
   const k=new MeshKit(),decals=new MeshKit();
-  command(k,decals);
-  substation(k,decals);
+  const fob=view?.world?.mapDef?.fobDepot||KEY_LOCATIONS.fobDepot;
+  const gen=view?.world?.mapDef?.generator||KEY_LOCATIONS.generator;
+  command(k,decals,fob);
+  substation(k,decals,gen);
   for(let i=0;i<k.uv.length;i+=2) {k.uv[i]=.5;k.uv[i+1]=.102;}
   const signs=decals.geometry();
   k.add(signs,0xffffff); signs.dispose();

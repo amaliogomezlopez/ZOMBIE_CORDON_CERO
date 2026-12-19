@@ -2,15 +2,17 @@ import { SIM_DT, KEY_LOCATIONS, COSTS, WAVES } from './config.js';
 import {
   createInitialWorld,
   addBarricadeSegment,
+  addConcreteWallSegment,
   deployTurret,
-  throwFlare,
+  placeMinefield,
+  deployDrone,
+  deployMedbay,
   callSupplyTruck,
   callAirstrike,
   sendNextWaveNow,
   dist,
   triggerExplosion,
   recruitSoldier,
-  throwGrenade,
   fireFpvShot,
   restartCurrentLevel,
   callTank,
@@ -20,9 +22,9 @@ import { ZoomAudioEngine } from './audio/zoomAudio.js';
 import { CityScene } from './view/cityScene.js';
 import { TacticalHUD } from './view/hud.js';
 
-let world = createInitialWorld();
+let world = createInitialWorld('encrucijada');
 const viewport = document.getElementById('viewport');
-const scene = new CityScene(viewport, world);
+let scene = new CityScene(viewport, world);
 const audio = new ZoomAudioEngine();
 audio.prepare();
 
@@ -41,12 +43,13 @@ let lastMouse = { x: 0, y: 0 };
 const keys = new Set();
 let aarShown = false;
 
-const dom = scene.renderer.domElement;
+let dom = scene.renderer.domElement;
 
 const hud = new TacticalHUD({
   onStart: () => startGame(),
   onRestart: () => resetGame(),
   onRetryLevel: () => retryLevelNow(),
+  onSelectMap: (mapId) => switchMapTo(mapId),
   onSendNow: () => {
     audio.unlock();
     sendNextWaveNow(world);
@@ -122,7 +125,8 @@ const hud = new TacticalHUD({
 });
 
 // Prepare the ECG strips and labels before the first interactive frame.
-hud.prepare(world,scene);
+hud.setActiveMap?.(world.mapId);
+hud.prepare(world, scene);
 const deployButton = document.getElementById('btn-start');
 deployButton.querySelector('span').textContent = 'Desplegar';
 deployButton.disabled = false;
@@ -133,7 +137,50 @@ function startGame() {
   hud.showGameUI();
   hud.setActiveTool('select');
   setCameraMode('tactical');
-  hud.showLevelBanner(`NIVEL 1: ${WAVES[0].name}`);
+  hud.showLevelBanner(`${world.mapDef?.shortName || 'Sector 04'} · NIVEL 1: ${WAVES[0].name}`);
+}
+
+function switchMapTo(mapId) {
+  const safeId = mapId === 'corredor' ? 'corredor' : 'encrucijada';
+  const wasStarted = Boolean(world.started);
+  if (document.pointerLockElement === dom) {
+    document.exitPointerLock?.();
+  }
+  fpvSoldierId = null;
+  dragStart = null;
+  dragHover = null;
+  panDragging = false;
+  rightDragging = false;
+  rightDragMoved = false;
+  leftFpvDragging = false;
+  leftFpvMoved = false;
+  keys.clear();
+
+  scene.dispose?.();
+  world = createInitialWorld(safeId);
+  scene = new CityScene(viewport, world);
+  dom = scene.renderer.domElement;
+  bindCanvasEvents(dom);
+
+  accumulator = 0;
+  hudTime = -Infinity;
+  aarShown = false;
+  menuReady = false;
+  audio.setFpvMode?.(false);
+  hud.setActiveMap?.(safeId);
+  setTool('select');
+
+  if (wasStarted) {
+    world.started = true;
+    hud.showGameUI();
+    hud.buildSquadCards(world.soldiers);
+    setCameraMode('tactical');
+    hud.setPauseState(false, false);
+    hud.showLevelBanner(`${world.mapDef?.name || safeId} · NIVEL 1: ${WAVES[0].name}`);
+  } else {
+    hud.prepare(world, scene);
+  }
+  return safeId;
 }
 
 function togglePause() {
@@ -342,6 +389,7 @@ window.__CORDON_CERO__ = {
   setGround: () => activateGroundPreset(),
   setPaused: (paused) => setPaused(Boolean(paused)),
   retryLevel: () => retryLevelNow(),
+  setMap: (mapId) => switchMapTo(mapId),
   openWiki: () => hud.openWiki(),
 };
 
@@ -405,13 +453,15 @@ window.addEventListener('keydown', (e) => {
   // Atajos en cámara Táctica / Libre
   if (k === 'escape') setTool('select');
   else if (k === 'b') setTool('barricade');
+  else if (k === 'n') setTool('concreteWall');
   else if (k === 't') setTool('turret');
-  else if (k === 'f') setTool('flare');
   else if (k === 'r') setTool('weld');
+  else if (k === 'm') setTool('mine');
+  else if (k === 'o') setTool('drone');
+  else if (k === 'p') setTool('medbay');
   else if (k === 'g') setTool('airstrike');
   else if (k === 'k') setTool('recruitSniper');
   else if (k === 'j') setTool('recruitRifle');
-  else if (k === 'x') setTool('grenade');
   else if (k === 'u') { audio.unlock(); callTank(world, false); }
   else if (k === 's' && e.shiftKey) callSupplyTruck(world);
   else if (k === 'c') {
@@ -425,104 +475,112 @@ window.addEventListener('keydown', (e) => {
 
 window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
 
-// Ratón sobre viewport 3D
-dom.addEventListener('contextmenu', (e) => e.preventDefault());
+// Ratón sobre viewport 3D (re-enlazable al cambiar de mapa)
+function bindCanvasEvents(el) {
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
 
-dom.addEventListener('wheel', (e) => {
-  e.preventDefault();
-  if (scene.cameraMode === 'fpv') return;
-  const bounds = typeof scene.getCamBounds === 'function'
-    ? scene.getCamBounds()
-    : { minDist: scene.camDistMin, maxDist: scene.camDistMax };
-  const step = Math.sign(e.deltaY) * Math.min(Math.abs(e.deltaY), 180) * 0.0018;
-  const nextDist = scene.camDist * Math.exp(step);
-  scene.camDist = Math.max(bounds.minDist, Math.min(bounds.maxDist, nextDist));
-  audio.setZoom(scene.getZoomT());
-}, { passive: false });
+  el.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (scene.cameraMode === 'fpv') return;
+    const bounds = typeof scene.getCamBounds === 'function'
+      ? scene.getCamBounds()
+      : { minDist: scene.camDistMin, maxDist: scene.camDistMax };
+    const step = Math.sign(e.deltaY) * Math.min(Math.abs(e.deltaY), 180) * 0.0018;
+    const nextDist = scene.camDist * Math.exp(step);
+    scene.camDist = Math.max(bounds.minDist, Math.min(bounds.maxDist, nextDist));
+    audio.setZoom(scene.getZoomT());
+  }, { passive: false });
 
-dom.addEventListener('mousedown', (e) => {
-  if (!world.started || world.ended) return;
-  audio.unlock();
-  lastMouse = { x: e.clientX, y: e.clientY };
+  el.addEventListener('mousedown', (e) => {
+    if (!world.started || world.ended) return;
+    audio.unlock();
+    lastMouse = { x: e.clientX, y: e.clientY };
 
-  // Controles de ratón dentro de FPV
-  if (scene.cameraMode === 'fpv') {
-    if (document.pointerLockElement === dom) {
-      if (e.button === 0) fireManualFpvShot();
+    // Controles de ratón dentro de FPV
+    if (scene.cameraMode === 'fpv') {
+      if (document.pointerLockElement === dom) {
+        if (e.button === 0) fireManualFpvShot();
+        return;
+      }
+      if (e.button === 2 || e.button === 1) {
+        rightDragging = true;
+        rightDragMoved = true;
+        viewport.classList.add('dragging');
+        return;
+      }
+      if (e.button === 0) {
+        leftFpvDragging = true;
+        leftFpvMoved = false;
+        leftDownPos = { x: e.clientX, y: e.clientY };
+      }
       return;
     }
-    if (e.button === 2 || e.button === 1) {
-      rightDragging = true;
-      rightDragMoved = true;
+
+    if (e.button === 1) {
+      panDragging = true;
       viewport.classList.add('dragging');
       return;
     }
+
+    if (e.button === 2) {
+      rightDragging = true;
+      rightDragMoved = false;
+      rightDownPos = { x: e.clientX, y: e.clientY };
+      return;
+    }
+
+    const pt = scene.raycastGround(e.clientX, e.clientY);
+    if (!pt) return;
+
     if (e.button === 0) {
-      leftFpvDragging = true;
-      leftFpvMoved = false;
-      leftDownPos = { x: e.clientX, y: e.clientY };
-    }
-    return;
-  }
-
-  if (e.button === 1) {
-    panDragging = true;
-    viewport.classList.add('dragging');
-    return;
-  }
-
-  if (e.button === 2) {
-    rightDragging = true;
-    rightDragMoved = false;
-    rightDownPos = { x: e.clientX, y: e.clientY };
-    return;
-  }
-
-  const pt = scene.raycastGround(e.clientX, e.clientY);
-  if (!pt) return;
-
-  if (e.button === 0) {
-    if (activeTool === 'barricade') {
-      dragStart = { x: pt.x, z: pt.z };
-    } else if (activeTool === 'turret') {
-      if (deployTurret(world, pt.x, pt.z, pt.x, pt.z - 5)) setTool('select');
-    } else if (activeTool === 'flare') {
-      if (throwFlare(world, pt.x, pt.z)) setTool('select');
-    } else if (activeTool === 'airstrike') {
-      if (callAirstrike(world, pt.x, pt.z)) setTool('select');
-    } else if (activeTool === 'grenade') {
-      if (throwGrenade(world, pt.x, pt.z)) setTool('select');
-    } else if (activeTool === 'recruitSniper') {
-      if (recruitSoldier(world, 'SNP', pt.x, pt.z)) {
-        hud.buildSquadCards(world.soldiers);
-        setTool('select');
-      }
-    } else if (activeTool === 'recruitRifle') {
-      if (recruitSoldier(world, 'FUS', pt.x, pt.z)) {
-        hud.buildSquadCards(world.soldiers);
-        setTool('select');
-      }
-    } else if (activeTool === 'weld') {
-      assignWeldOrderAt(pt.x, pt.z);
-      setTool('select');
-    } else {
-      let picked = null;
-      let best = 2.6;
-      for (const s of world.soldiers) {
-        if (!s.alive) continue;
-        const d = dist(s.x, s.z, pt.x, pt.z);
-        if (d < best) { best = d; picked = s; }
-      }
-      if (picked) {
-        for (const s of world.soldiers) {
-          s.selected = s.id === picked.id ? (e.shiftKey ? !s.selected : true) : (e.shiftKey ? s.selected : false);
+      if (activeTool === 'barricade' || activeTool === 'concreteWall') {
+        dragStart = { x: pt.x, z: pt.z };
+      } else if (activeTool === 'turret') {
+        if (deployTurret(world, pt.x, pt.z, pt.x, pt.z - 5)) setTool('select');
+      } else if (activeTool === 'mine') {
+        if (placeMinefield(world, pt.x, pt.z)) {
+          if (world.supplies < (COSTS.mine ?? 25)) setTool('select');
         }
-      } else if (!e.shiftKey) {
-        for (const s of world.soldiers) s.selected = false;
+      } else if (activeTool === 'drone') {
+        if (deployDrone(world, pt.x, pt.z)) setTool('select');
+      } else if (activeTool === 'medbay') {
+        if (deployMedbay(world, pt.x, pt.z)) setTool('select');
+      } else if (activeTool === 'airstrike') {
+        if (callAirstrike(world, pt.x, pt.z)) setTool('select');
+      } else if (activeTool === 'recruitSniper') {
+        if (recruitSoldier(world, 'SNP', pt.x, pt.z)) {
+          hud.buildSquadCards(world.soldiers);
+          setTool('select');
+        }
+      } else if (activeTool === 'recruitRifle') {
+        if (recruitSoldier(world, 'FUS', pt.x, pt.z)) {
+          hud.buildSquadCards(world.soldiers);
+          setTool('select');
+        }
+      } else if (activeTool === 'weld') {
+        assignWeldOrderAt(pt.x, pt.z);
+        setTool('select');
+      } else {
+        let picked = null;
+        let best = 2.6;
+        for (const s of world.soldiers) {
+          if (!s.alive) continue;
+          const d = dist(s.x, s.z, pt.x, pt.z);
+          if (d < best) { best = d; picked = s; }
+        }
+        if (picked) {
+          for (const s of world.soldiers) {
+            s.selected = s.id === picked.id ? (e.shiftKey ? !s.selected : true) : (e.shiftKey ? s.selected : false);
+          }
+        } else if (!e.shiftKey) {
+          for (const s of world.soldiers) s.selected = false;
+        }
       }
     }
-  }
-});
+  });
+}
+
+bindCanvasEvents(dom);
 
 window.addEventListener('mousemove', (e) => {
   // Pointer lock activo en FPV
@@ -602,15 +660,19 @@ window.addEventListener('mousemove', (e) => {
     return;
   }
   if (activeTool === 'barricade' && dragStart) {
-    scene.updatePreview({ type: 'barricade', x1: dragStart.x, z1: dragStart.z, x2: pt.x, z2: pt.z });
+    scene.updatePreview({ type: 'barricade', x1: dragStart.x, z1: dragStart.z, x2: pt.x, z2: pt.z, color: 0xf2b441, height: 1 });
+  } else if (activeTool === 'concreteWall' && dragStart) {
+    scene.updatePreview({ type: 'barricade', x1: dragStart.x, z1: dragStart.z, x2: pt.x, z2: pt.z, color: 0x59c8e8, height: 1.25 });
   } else if (activeTool === 'turret') {
     scene.updatePreview({ type: 'ring', x: pt.x, z: pt.z, radius: 1.8, color: 0x58e38c });
-  } else if (activeTool === 'flare') {
-    scene.updatePreview({ type: 'ring', x: pt.x, z: pt.z, radius: 4.0, color: 0xeb4d3d });
+  } else if (activeTool === 'mine') {
+    scene.updatePreview({ type: 'ring', x: pt.x, z: pt.z, radius: 2.6, color: 0xff5a3c });
+  } else if (activeTool === 'drone') {
+    scene.updatePreview({ type: 'ring', x: pt.x, z: pt.z, radius: 3.0, color: 0x2ee8ff });
+  } else if (activeTool === 'medbay') {
+    scene.updatePreview({ type: 'ring', x: pt.x, z: pt.z, radius: 5.2, color: 0x2eff78 });
   } else if (activeTool === 'airstrike') {
     scene.updatePreview({ type: 'ring', x: pt.x, z: pt.z, radius: 8.5, color: 0xff8a3d });
-  } else if (activeTool === 'grenade') {
-    scene.updatePreview({ type: 'ring', x: pt.x, z: pt.z, radius: 6.8, color: 0xff5a3c });
   } else if (activeTool === 'recruitSniper') {
     scene.updatePreview({ type: 'ring', x: pt.x, z: pt.z, radius: 1.6, color: 0x59c8e8 });
   } else if (activeTool === 'recruitRifle') {
@@ -659,6 +721,20 @@ window.addEventListener('mouseup', (e) => {
     dragStart = null;
     scene.updatePreview(null);
     if (world.supplies < (COSTS.barricadeSegment ?? 10)) setTool('select');
+  } else if (activeTool === 'concreteWall' && dragStart && dragHover) {
+    const dx = dragHover.x - dragStart.x;
+    const dz = dragHover.z - dragStart.z;
+    const x2 = Math.hypot(dx, dz) < 0.8 ? dragStart.x + 3.4 : dragHover.x;
+    const z2 = Math.hypot(dx, dz) < 0.8 ? dragStart.z : dragHover.z;
+    const added = addConcreteWallSegment(world, dragStart.x, dragStart.z, x2, z2, 0.45, true);
+    if (added > 0) {
+      const eng = world.soldiers.find((s) => s.alive && !s.downed && s.role === 'ING');
+      const lastB = world.barricades[world.barricades.length - 1];
+      if (eng && lastB) eng.order = { type: 'barricade', targetId: lastB.id, source: 'player' };
+    }
+    dragStart = null;
+    scene.updatePreview(null);
+    if (world.supplies < (COSTS.concreteWall ?? 35)) setTool('select');
   }
 });
 
@@ -674,7 +750,8 @@ function assignWeldOrderAt(x, z) {
     unit.order = { type: 'weld', targetId: grate.id, source: 'player' };
     return;
   }
-  if (dist(KEY_LOCATIONS.generator.x, KEY_LOCATIONS.generator.z, x, z) < 5.2) {
+  const gen = world.mapDef?.generator || KEY_LOCATIONS.generator;
+  if (dist(gen.x, gen.z, x, z) < 5.2) {
     unit.order = { type: 'power', source: 'player' };
     return;
   }
@@ -711,7 +788,8 @@ function issueSmartRightClickOrder(x, z) {
     return;
   }
 
-  if (world.grates.some((g) => dist(g.x, g.z, x, z) < 3.6) || dist(KEY_LOCATIONS.generator.x, KEY_LOCATIONS.generator.z, x, z) < 3.6) {
+  const gen = world.mapDef?.generator || KEY_LOCATIONS.generator;
+  if (world.grates.some((g) => dist(g.x, g.z, x, z) < 3.6) || dist(gen.x, gen.z, x, z) < 3.6) {
     assignWeldOrderAt(x, z);
     return;
   }
@@ -856,6 +934,13 @@ function frame(ts) {
           continue;
         } else if (ev.type === 'civTurned') {
           audio.handleEvent({ type: 'scream', x: ev.x, z: ev.z });
+          continue;
+        } else if (ev.type === 'ratsBurst') {
+          audio.handleEvent({ type: 'scream', x: ev.x, z: ev.z });
+          continue;
+        } else if (ev.type === 'lineBreached') {
+          hud.showLevelBanner(ev.label || '¡LÍNEA DEFENSIVA SUPERADA — REPLIEGUE!');
+          audio.handleEvent({ type: 'scream', x: 0, z: ev.z ?? 0 });
           continue;
         } else if (ev.type === 'fusion') {
           audio.handleEvent({ type: 'scream', x: ev.x, z: ev.z });

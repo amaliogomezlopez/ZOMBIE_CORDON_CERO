@@ -1,6 +1,7 @@
 import * as THREE from '../../vendor/three.module.js';
 import { MeshKit, seeded } from './meshKit.js';
 import { createCanvasTexture } from './textures.js';
+import { flashMaterial } from './arsenalStyle.js';
 
 const ink=0x141b27, steel=0x424957, chrome=0xa9aea8, yellow=0xffbc2b;
 let crateGeometry, drumGeometry, paint;
@@ -148,4 +149,332 @@ export function makeBarrels(br) {
   const barrels=new THREE.Mesh(drumGeometry??=buildBarrels(),paint??=makePaint());
   barrels.position.set(br.x,0,br.z);
   return barrels;
+}
+
+// ==================== PROXIMITY MINES, AVISPA DRONE & FIELD HOSPITAL ====================
+
+let mineClusterGeo, mineLedGeo, mineClusterMat;
+let droneBodyGeo, droneRotorGeo, droneBodyMat, droneConeGeo, droneConeTex, dronePoolGeo, dronePoolTex;
+let medbayBodyGeo, medbayBodyMat, medbayCrossGeo, medbayCrossMat, medbayRingGeo, medbayRingTex, medbayBeaconGeo;
+
+function ensureMineAssets() {
+  if (mineClusterGeo) return;
+  const k = new MeshKit();
+  const spots = [[-0.25, 0.14, 0.3], [0.26, 0.11, -0.4], [-0.02, -0.24, 0.9]];
+  // Subtle contact disc keeping the cluster anchored on wet asphalt
+  k.cylinder(ink, 0, 0.008, 0, 0.56, 0.014, null, 8);
+  for (let i = 0; i < spots.length; i++) {
+    const [mx, mz, rot] = spots[i];
+    const bodyCol = i === 1 ? 0x2b333f : 0x5c6942;
+    k.cylinder(ink, mx, 0.032, mz, 0.215, 0.056, [0, rot, 0], 6);
+    k.cylinder(bodyCol, mx, 0.044, mz, 0.19, 0.048, [0, rot, 0], 6);
+    k.cylinder(0x303844, mx, 0.072, mz, 0.11, 0.022, [0, rot, 0], 6);
+    k.cylinder(0x7c8a96, mx, 0.086, mz, 0.05, 0.016, null, 6);
+    // Crisp yellow hazard lug ticks around each mine rim
+    for (let j = 0; j < 3; j++) {
+      const a = rot + (j * Math.PI * 2) / 3;
+      k.box(yellow, mx + Math.cos(a) * 0.145, 0.068, mz + Math.sin(a) * 0.145, 0.052, 0.016, 0.026, [0, -a, 0]);
+    }
+  }
+  mineClusterGeo = k.geometry();
+  mineClusterMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  mineLedGeo = new THREE.SphereGeometry(0.046, 8, 6);
+}
+
+export function buildMineMesh() {
+  ensureMineAssets();
+  const grp = new THREE.Group();
+  const base = new THREE.Mesh(mineClusterGeo, mineClusterMat);
+  base.receiveShadow = true;
+  grp.add(base);
+  const ledMat = new THREE.MeshBasicMaterial({
+    color: 0xff2b22,
+    transparent: true,
+    opacity: 1,
+    toneMapped: false,
+  });
+  const led = new THREE.Mesh(mineLedGeo, ledMat);
+  led.position.set(-0.02, 0.105, -0.24);
+  grp.add(led);
+  return {
+    grp,
+    led,
+    dispose() {
+      ledMat.dispose();
+    },
+  };
+}
+
+function ensureDroneAssets() {
+  if (droneBodyGeo) return;
+  const k = new MeshKit();
+  const darkHull = 0x1e2632, armor = 0x2f3c4c, cyan = 0x2ee8ff, slate = 0x4c5d70;
+  // Armored faceted charcoal/cyan central fuselage facing +X local.
+  k.box(ink, 0, 0.01, 0, 0.72, 0.18, 0.44);
+  k.box(armor, 0, 0.04, 0, 0.64, 0.14, 0.36);
+  k.box(darkHull, -0.08, 0.12, 0, 0.46, 0.075, 0.28);
+  k.box(cyan, 0.06, 0.135, 0, 0.28, 0.026, 0.26);
+  // Slanted sensor nose & cyan optical lens
+  k.box(ink, 0.36, -0.01, 0, 0.18, 0.12, 0.24, [0, 0, -0.25]);
+  k.oval(cyan, 0.45, -0.015, 0, 0.045, 0.045, 0.055, null, 8);
+  // Underslung rapid MG gimbal pointing +X
+  k.box(ink, 0.08, -0.14, 0, 0.22, 0.12, 0.16);
+  k.cylinder(steel, 0.02, -0.22, 0, 0.07, 0.11, [Math.PI / 2, 0, 0], 8);
+  k.cylinder(ink, 0.40, -0.17, 0, 0.032, 0.56, [0, 0, -Math.PI / 2], 7);
+  k.cylinder(cyan, 0.66, -0.17, 0, 0.036, 0.06, [0, 0, -Math.PI / 2], 7);
+  // 4 swept quadcopter struts & brushless motor housings with protective bumper arcs
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const mx = sx * 0.50, mz = sz * 0.50;
+      k.rod(darkHull, [sx * 0.22, 0.02, sz * 0.14], [mx, 0.05, mz], 0.044, 6);
+      k.cylinder(ink, mx, 0.055, mz, 0.105, 0.10, null, 8);
+      k.cylinder(slate, mx, 0.095, mz, 0.075, 0.04, null, 8);
+      k.box(cyan, sx * 0.37, 0.068, sz * 0.33, 0.14, 0.024, 0.048, [0, -Math.sign(sx * sz) * 0.785, 0]);
+      // Sleek outer guard ring
+      const guard = new THREE.TorusGeometry(0.28, 0.02, 5, 14);
+      k.add(guard, darkHull, mx, 0.09, mz, 1, 1, 1, [Math.PI / 2, 0, 0]);
+      guard.dispose();
+    }
+  }
+  droneBodyGeo = k.geometry();
+  droneBodyMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+
+  const rk = new MeshKit();
+  rk.box(0x88f4ff, 0, 0, 0, 0.50, 0.012, 0.068);
+  rk.box(0x162230, 0, 0, 0, 0.068, 0.012, 0.50);
+  rk.cylinder(chrome, 0, 0.016, 0, 0.04, 0.024, null, 6);
+  droneRotorGeo = rk.geometry();
+
+  // Soft vertical-gradient additive searchlight cone (zero extra PointLight).
+  droneConeTex = createCanvasTexture(64, 128, (ctx, w, h) => {
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0.0, 'rgba(92,238,255,0.45)');
+    grad.addColorStop(0.35, 'rgba(72,222,255,0.18)');
+    grad.addColorStop(1.0, 'rgba(72,222,255,0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+  });
+  droneConeGeo = new THREE.CylinderGeometry(0.11, 2.05, 3.6, 16, 1, true);
+  dronePoolTex = createCanvasTexture(128, 128, (ctx, w, h) => {
+    const g = ctx.createRadialGradient(w * 0.5, h * 0.5, 4, w * 0.5, h * 0.5, w * 0.5);
+    g.addColorStop(0.0, 'rgba(96,240,255,0.42)');
+    g.addColorStop(0.55, 'rgba(54,210,255,0.14)');
+    g.addColorStop(1.0, 'rgba(54,210,255,0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  });
+  dronePoolGeo = new THREE.PlaneGeometry(4.2, 4.2);
+}
+
+export function buildDroneMesh() {
+  ensureDroneAssets();
+  const grp = new THREE.Group();
+  const body = new THREE.Mesh(droneBodyGeo, droneBodyMat);
+  grp.add(body);
+
+  const rotors = [];
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const r = new THREE.Mesh(droneRotorGeo, droneBodyMat);
+      r.position.set(sx * 0.50, 0.125, sz * 0.50);
+      grp.add(r);
+      rotors.push(r);
+    }
+  }
+
+  const beaconMat = new THREE.MeshBasicMaterial({
+    color: 0x3ef2ff,
+    transparent: true,
+    opacity: 0.95,
+    toneMapped: false,
+  });
+  const beacon = new THREE.Mesh(mineLedGeo ??= new THREE.SphereGeometry(0.046, 8, 6), beaconMat);
+  beacon.scale.setScalar(1.35);
+  beacon.position.set(-0.18, 0.19, 0);
+  grp.add(beacon);
+
+  const flashSprite = new THREE.Sprite(flashMaterial());
+  flashSprite.position.set(0.76, -0.17, 0);
+  flashSprite.scale.set(0.78, 0.78, 1);
+  flashSprite.visible = false;
+  grp.add(flashSprite);
+
+  const coneMat = new THREE.MeshBasicMaterial({
+    map: droneConeTex,
+    transparent: true,
+    opacity: 0.34,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const cone = new THREE.Mesh(droneConeGeo, coneMat);
+  cone.position.y = -1.92;
+  grp.add(cone);
+
+  const poolMat = new THREE.MeshBasicMaterial({
+    map: dronePoolTex,
+    transparent: true,
+    opacity: 0.28,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const pool = new THREE.Mesh(dronePoolGeo, poolMat);
+  pool.rotation.x = -Math.PI / 2;
+  pool.position.y = -3.45;
+  grp.add(pool);
+
+  return {
+    grp,
+    rotors,
+    beacon,
+    flashSprite,
+    dispose() {
+      beaconMat.dispose();
+      flashSprite.material.dispose();
+      coneMat.dispose();
+      poolMat.dispose();
+    },
+  };
+}
+
+function ensureMedbayAssets() {
+  if (medbayBodyGeo) return;
+  const k = new MeshKit();
+  const canvas = 0xf0ece0, olive = 0x5c6b47, oliveDark = 0x3b4730, matDark = 0x262f3b;
+  const cotSheet = 0xe9eef0, wood = 0x6f553c;
+  // Ground pallet deck + ink perimeter trim
+  k.box(ink, 0, 0.04, 0, 4.15, 0.08, 3.35);
+  k.box(wood, 0, 0.075, 0, 3.92, 0.05, 3.12);
+  // Steel tent frame corner posts & ridge beam
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      k.box(ink, sx * 1.85, 0.96, sz * 1.44, 0.13, 1.92, 0.13);
+      k.box(steel, sx * 1.85, 0.96, sz * 1.44, 0.09, 1.88, 0.09);
+    }
+    // Side walls (white upper canvas + olive reinforced skirting)
+    k.box(canvas, sx * 1.84, 1.24, 0, 0.10, 1.05, 2.86);
+    k.box(olive, sx * 1.84, 0.42, 0, 0.12, 0.64, 2.90);
+    // Pitched white canvas roof slopes with olive eaves & dark ribs
+    k.box(canvas, sx * 1.02, 2.38, 0, 2.26, 0.13, 3.24, [0, 0, -sx * 0.44]);
+    k.box(oliveDark, sx * 1.96, 1.92, 0, 0.22, 0.16, 3.30, [0, 0, -sx * 0.44]);
+    for (const rz of [-1.42, 0, 1.42]) {
+      k.box(ink, sx * 1.02, 2.45, rz, 2.28, 0.07, 0.09, [0, 0, -sx * 0.44]);
+    }
+  }
+  k.rod(ink, [0, 2.87, -1.64], [0, 2.87, 1.64], 0.07, 6);
+  // Closed rear wall (-Z) & open front bay (+Z) with rolled olive canvas flaps
+  k.box(canvas, 0, 1.22, -1.44, 3.68, 2.15, 0.10);
+  k.box(olive, 0, 0.42, -1.44, 3.70, 0.64, 0.12);
+  // Triangular gable fills (rear & high front header)
+  for (let i = 0; i < 4; i++) {
+    const w = 3.55 - i * 0.85;
+    k.box(canvas, 0, 1.98 + i * 0.22, -1.43, w, 0.24, 0.11);
+    if (i >= 1) k.box(olive, 0, 2.02 + i * 0.22, 1.43, w, 0.22, 0.12);
+  }
+  for (const sx of [-1, 1]) {
+    k.box(olive, sx * 1.40, 0.96, 1.44, 0.78, 1.78, 0.14);
+    k.box(oliveDark, sx * 0.98, 1.04, 1.48, 0.22, 1.64, 0.18, [0, 0, sx * 0.08]);
+  }
+  // Open bay interior: medical cot/stretcher + pillow + olive blanket + IV stand + medkit case
+  k.box(matDark, -0.35, 0.42, 0.15, 0.88, 0.10, 1.88);
+  for (const lx of [-0.72, 0.02]) for (const lz of [-0.62, 0.92]) {
+    k.cylinder(chrome, lx, 0.24, lz, 0.032, 0.36, null, 6);
+  }
+  k.box(cotSheet, -0.35, 0.50, -0.45, 0.76, 0.12, 0.52);
+  k.box(olive, -0.35, 0.50, 0.42, 0.80, 0.13, 1.15);
+  // IV stand beside cot
+  k.cylinder(chrome, 0.45, 0.95, -0.25, 0.025, 1.72, null, 6);
+  k.box(chrome, 0.45, 0.10, -0.25, 0.44, 0.04, 0.44);
+  k.box(chrome, 0.45, 1.80, -0.25, 0.36, 0.03, 0.03);
+  k.box(0x88ffce, 0.32, 1.62, -0.25, 0.11, 0.22, 0.06);
+  // Field medkit case
+  k.box(0xcf382e, 0.85, 0.24, 0.45, 0.52, 0.28, 0.38);
+  k.box(0xffffff, 0.85, 0.39, 0.45, 0.24, 0.03, 0.08);
+  k.box(0xffffff, 0.85, 0.39, 0.45, 0.08, 0.03, 0.24);
+  // Top beacon mast
+  k.cylinder(steel, 0, 3.16, 0.35, 0.055, 0.62, null, 6);
+  medbayBodyGeo = k.geometry();
+  medbayBodyMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+
+  // Glowing green medical crosses on both roof slopes & both side walls
+  const ck = new MeshKit();
+  for (const sx of [-1, 1]) {
+    // Roof cross
+    ck.box(0xffffff, sx * 1.04, 2.47, 0, 0.96, 0.05, 0.32, [0, 0, -sx * 0.44]);
+    ck.box(0xffffff, sx * 1.04, 2.47, 0, 0.32, 0.05, 0.96, [0, 0, -sx * 0.44]);
+    // Outer side wall cross
+    ck.box(0xffffff, sx * 1.92, 1.24, 0, 0.05, 0.72, 0.24);
+    ck.box(0xffffff, sx * 1.92, 1.24, 0, 0.05, 0.24, 0.72);
+  }
+  medbayCrossGeo = ck.geometry();
+  medbayCrossMat = new THREE.MeshBasicMaterial({ color: 0x2cff7d, toneMapped: false });
+
+  // Soft additive green healing aura ring (radius 5.2m)
+  medbayRingTex = createCanvasTexture(256, 256, (ctx, w, h) => {
+    const c = w * 0.5;
+    const wash = ctx.createRadialGradient(c, c, c * 0.32, c, c, c);
+    wash.addColorStop(0.0, 'rgba(38,255,126,0.02)');
+    wash.addColorStop(0.76, 'rgba(38,255,126,0.12)');
+    wash.addColorStop(0.92, 'rgba(64,255,148,0.58)');
+    wash.addColorStop(0.97, 'rgba(130,255,180,0.88)');
+    wash.addColorStop(1.0, 'rgba(38,255,126,0.0)');
+    ctx.fillStyle = wash;
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(160,255,196,0.92)';
+    ctx.lineWidth = 4;
+    ctx.setLineDash([18, 12]);
+    ctx.beginPath();
+    ctx.arc(c, c, c - 9, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+  medbayRingGeo = new THREE.PlaneGeometry(10.4, 10.4); // radius 5.2m
+  medbayBeaconGeo = new THREE.SphereGeometry(0.14, 10, 8);
+}
+
+export function buildMedbayMesh() {
+  ensureMedbayAssets();
+  const grp = new THREE.Group();
+  const tent = new THREE.Mesh(medbayBodyGeo, medbayBodyMat);
+  tent.castShadow = false;
+  tent.receiveShadow = true;
+  grp.add(tent);
+
+  const crosses = new THREE.Mesh(medbayCrossGeo, medbayCrossMat);
+  grp.add(crosses);
+
+  const ringMat = new THREE.MeshBasicMaterial({
+    map: medbayRingTex,
+    transparent: true,
+    opacity: 0.58,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const ring = new THREE.Mesh(medbayRingGeo, ringMat);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.06;
+  grp.add(ring);
+
+  const beaconMat = new THREE.MeshBasicMaterial({
+    color: 0x2eff78,
+    transparent: true,
+    opacity: 0.95,
+    toneMapped: false,
+  });
+  const beacon = new THREE.Mesh(medbayBeaconGeo, beaconMat);
+  beacon.position.set(0, 3.52, 0.35);
+  grp.add(beacon);
+
+  return {
+    grp,
+    ring,
+    beacon,
+    dispose() {
+      ringMat.dispose();
+      beaconMat.dispose();
+    },
+  };
 }

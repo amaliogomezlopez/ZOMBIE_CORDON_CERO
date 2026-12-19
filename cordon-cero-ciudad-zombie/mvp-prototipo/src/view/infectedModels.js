@@ -12,10 +12,112 @@ export const strains = {
   charger:  {skin:0x8f5b4e, coat:0x5c2b22, leg:0x2f252b, eye:0xff5a26, lean:.72, reach:.56, width:1.56, gait:.62},
   hurler:   {skin:0x8c9e5c, coat:0x4b5732, leg:0x2f3629, eye:0xd9ff66, lean:.44, reach:.25, width:1.18, gait:.42},
   amalgam:  {skin:0x8c5674, coat:0x4d1d3c, leg:0x2c1b29, eye:0xff2f6d, lean:.28, reach:.42, width:1.72, gait:.30},
+  rat:      {skin:0x4a3529, coat:0x36241b, leg:0x7e544f, eye:0xff3b2f, lean:1.38, reach:.35, width:.48, gait:.95},
 };
 
 const black=0x171821, blood=0x72151b, scab=0x40161a, bone=0xe6dbad, rubber=0x292831;
+
+function ratGeometry(close) {
+  const { skin, coat, leg, eye } = strains.rat;
+  const k = new MeshKit(), rand = seeded(2099);
+  const tailCol = 0x8a5b58, earIn = 0x995854, furDark = 0x261a14, fang = 0xd92626;
+  const rotX = [0, 0, -Math.PI / 2];
+  const luminous = (color, x, y, z, rx, ry, rz, gain = 2.4) => {
+    k.glow = gain;
+    if (close) k.oval(color, x, y, z, rx, ry, rz, null, 4);
+    else k.box(color, x, y, z, rx * 2, ry * 2, rz * 2);
+    k.glow = 0;
+  };
+
+  // Bone 0: Pelvis/rump + long curved hairless infected tail.
+  // Note: rotX = [0, 0, -Math.PI/2] maps (x, y, z) -> (y, -x, z), so negative section x-offset lifts +Y.
+  k.bone = 0;
+  k.loft(furDark, close
+    ? [[-.28, .062, .072, 0, 0, .65], [-.17, .124, .128, -.01], [-.06, .118, .122, -.015]]
+    : [[-.27, .068, .076, 0, 0, .7], [-.09, .122, .124, -.012]], close ? 5 : 4, rotX, [0, .02, 0]);
+  const tailPts = close
+    ? [[-.25, .01, 0], [-.40, .006, .038], [-.57, .048, .062], [-.75, .125, -.018]]
+    : [[-.25, .01, 0], [-.45, .025, .046], [-.67, .095, -.016]];
+  for (let i = 1; i < tailPts.length; i++) {
+    const r0 = .026 - i * (close ? .0048 : .0058);
+    k.rod(i === tailPts.length - 1 ? blood : tailCol, tailPts[i - 1], tailPts[i], Math.max(.008, r0), close ? 4 : 3, .72);
+  }
+
+  // Bone 1: Hunched dark fur-brown torso with scabbed dorsal spine ridge.
+  k.bone = 1;
+  k.fabric = 1;
+  k.loft(skin, close
+    ? [[-.19, .095, .105, -.006, 0, .7], [-.07, .135, .142, -.032], [.05, .145, .14, -.045], [.16, .112, .108, -.024], [.23, .078, .074, -.01]]
+    : [[-.18, .10, .108, -.01, 0, .75], [.03, .145, .142, -.04], [.22, .082, .078, -.012]], close ? 5 : 4, rotX, [0, .02, 0],
+  (p) => { p.x += (rand() - .5) * .012; return .84 + rand() * .28; });
+  k.fabric = 0;
+  // Dorsal fur ridge / infected boils
+  k.box(coat, .02, .17, 0, .27, .058, .062, [0, 0, -.08]);
+  if (close) {
+    for (let i = 0; i < 3; i++) {
+      const tx = -.11 + i * .11;
+      k.rod(furDark, [tx, .16, 0], [tx - .06, .24 + (i % 2) * .02, 0], .024, 3, .18);
+    }
+    k.oval(scab, -.04, .15, .085, .052, .036, .038, null, 4);
+    k.oval(blood, .09, .13, -.092, .045, .032, .034, null, 4);
+  }
+
+  // Bone 2: Pointed skull, snout, red fangs, glowing red eyes & twitching ears.
+  k.bone = 2;
+  k.loft(skin, close
+    ? [[-.05, .068, .074, 0, 0, .78], [.05, .084, .086, .005], [.14, .058, .054, .016], [.24, .028, .024, .026]]
+    : [[-.04, .072, .076, 0, 0, .8], [.09, .072, .068, .01], [.23, .028, .024, .024]], close ? 5 : 4, rotX, [0, .02, 0]);
+  // Wet red-black snout tip & open snarling mouth
+  if (close) k.box(blood, .248, -.006, 0, .05, .04, .042);
+  k.box(black, .155, -.05, 0, .14, .028, .055, [0, 0, -.12]);
+  for (const s of [-1, 1]) {
+    // Glowing red eyes
+    luminous(eye, .085, .045, s * .066, .02, .02, .018, 2.8);
+    // Twitching rounded ears
+    if (close) {
+      k.oval(coat, -.005, .096, s * .076, .026, .058, .042, [.22 * s, -.18 * s, -.25], 4);
+      k.box(earIn, .011, .096, s * .072, .018, .065, .042, [.22 * s, -.18 * s, -.25]);
+      // Red-stained fangs & upper whiskers
+      k.rod(fang, [.19, -.03, s * .022], [.215, -.085, s * .025], .012, 3, .1);
+      k.rod(fang, [.135, -.034, s * .028], [.155, -.072, s * .03], .009, 3, .1);
+      k.rod(bone, [.195, -.01, s * .036], [.19, .014, s * .145], .005, 3, .2);
+    } else {
+      k.box(coat, -.005, .098, s * .074, .046, .095, .065, [.22 * s, -.18 * s, -.25]);
+      k.box(fang, .195, -.054, s * .023, .022, .05, .02);
+    }
+  }
+  if (close) {
+    k.box(blood, .16, -.066, 0, .11, .018, .048, [0, 0, -.05]);
+  }
+
+  // Four scurrying clawed limbs wired to bones 3..10 for full galloping poseAtlas motion.
+  for (const s of [-1, 1]) {
+    const side = s === 1 ? 0 : 1;
+    // Hind thigh & foot (bones 3/4 left, 5/6 right)
+    k.bone = 3 + side * 2;
+    k.rod(coat, [0, .01, 0], [-.02, -.095, s * .018], .042, close ? 4 : 3, .62);
+    k.bone++;
+    k.rod(leg, [0, .01, 0], [.05, -.08, 0], .022, close ? 4 : 3, .68);
+    k.box(leg, .062, -.085, 0, .085, .018, .045);
+
+    // Foreleg upper & clawed paw (bones 7/8 left, 9/10 right)
+    k.bone = 7 + side * 2;
+    k.rod(skin, [0, .01, 0], [.01, -.085, 0], .028, close ? 4 : 3, .66);
+    k.bone++;
+    k.rod(leg, [0, .01, 0], [.042, -.072, 0], .018, close ? 4 : 3, .64);
+    if (close) {
+      for (const c of [-1, 1]) {
+        k.rod(bone, [.045, -.076, c * .014], [.088, -.084, c * .018], .006, 3, .2);
+      }
+    } else {
+      k.box(leg, .052, -.078, 0, .065, .016, .036);
+    }
+  }
+  return k.geometry(true);
+}
+
 export function infectedGeometry(type,close) {
+  if (type === 'rat') return ratGeometry(close);
   const {skin,coat,leg,eye,width:w}=strains[type];
   const brute=type==='brute', runner=type==='runner', suit=type==='hazmat', acid=type==='spitter';
   const howl=type==='screamer', crawl=type==='crawler';

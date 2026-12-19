@@ -36,6 +36,9 @@ const shortState = {
   'Agachado':'Agachado', 'Cuerpo a tierra':'Tierra', 'Aturdido':'Aturdido',
   'Foco coloso':'FOCO', 'Repara torre':'Torre', 'Repara tanque':'Tanque',
   'Quema horda':'Fuego',
+  'A hospital':'Hospital', 'Curándose':'Curando', 'Lanzando granada':'¡Granada!',
+  'Retirada zona':'Repliegue', 'A línea B':'Línea B', 'A línea C':'Línea C',
+  'Muro listo':'Muro OK',
 };
 
 function createEcgBuffer(size, fillVal) {
@@ -68,6 +71,7 @@ export class TacticalHUD {
       civs: document.getElementById('hud-civs'),
       kills: document.getElementById('hud-kills'),
       tier: document.getElementById('hud-tier'),
+      zone: document.getElementById('hud-zone'),
       clock: document.getElementById('hud-clock'),
       btnTank: document.getElementById('btn-tank'),
       tankStatus: document.getElementById('tank-status'),
@@ -89,6 +93,7 @@ export class TacticalHUD {
       aarTitle: document.getElementById('aar-title'),
       btnRetryLevel: document.getElementById('btn-retry-level'),
       btnRestart: document.getElementById('btn-restart'),
+      btnAarSwitchMap: document.getElementById('btn-aar-switch-map'),
       aarMetrics: document.getElementById('aar-metrics'),
       aarMedals: document.getElementById('aar-medals-list'),
       aarCanvas: document.getElementById('aar-canvas'),
@@ -130,6 +135,11 @@ export class TacticalHUD {
       btn,
       speed: Number(btn.dataset.speed),
     }));
+    this.mapBtns = [...document.querySelectorAll('[data-map]')];
+    this.activeMapId = 'encrucijada';
+    this.lastAppliedMapId = '';
+    this.lastZoneTxt = '';
+    this.lastZoneCls = '';
     this.tags = [];
     this.tagState = [];
     this.aarInterval = null;
@@ -158,7 +168,24 @@ export class TacticalHUD {
 
     outfitDock(document.getElementById('tool-dock'));
     this.syncCostLabels();
+    this.setActiveMap(this.activeMapId);
     this.bindControls();
+  }
+
+  setActiveMap(mapId) {
+    const id = mapId === 'corredor' ? 'corredor' : 'encrucijada';
+    this.activeMapId = id;
+    if (this.lastAppliedMapId === id) return;
+    this.lastAppliedMapId = id;
+    for (const btn of this.mapBtns) {
+      const active = btn.dataset.map === id;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    if (this.el.btnAarSwitchMap) {
+      const nextLbl = id === 'corredor' ? 'Mapa 1 · Encrucijada' : 'Mapa 2 · Avenida';
+      setText(this.el.btnAarSwitchMap, nextLbl);
+    }
   }
 
   syncCostLabels() {
@@ -167,20 +194,24 @@ export class TacticalHUD {
       if (el) el.textContent = txt;
     };
     const barCost = COSTS.barricadeSegment ?? 10;
+    const concCost = COSTS.concreteWall ?? 35;
     const turCost = COSTS.turret ?? 60;
-    const flrCost = COSTS.flare ?? 10;
-    const airCost = COSTS.airstrike ?? 75;
+    const mineCost = COSTS.mine ?? 25;
+    const droneCost = COSTS.drone ?? 70;
+    const medCost = COSTS.medbay ?? 80;
+    const airCost = COSTS.airstrike ?? 95;
     const snpCost = COSTS.recruitSnp ?? 85;
     const rifCost = COSTS.recruitFus ?? 55;
-    const grnCost = COSTS.grenade ?? 30;
     const tankCost = COSTS.tank ?? 120;
     setTxt('key-barricade', `B · ${barCost}`);
+    setTxt('key-concrete', `N · ${concCost}`);
     setTxt('key-turret', `T · ${turCost}`);
-    setTxt('key-flare', `F · ${flrCost}`);
+    setTxt('key-mine', `M · ${mineCost}`);
+    setTxt('key-drone', `O · ${droneCost}`);
+    setTxt('key-medbay', `P · ${medCost}`);
     setTxt('key-airstrike', `G · ${airCost}`);
     setTxt('key-sniper', `K · ${snpCost}`);
     setTxt('key-rifle', `J · ${rifCost}`);
-    setTxt('key-grenade', `X · ${grnCost}`);
     setTxt('key-tank', `U · ${tankCost}`);
   }
 
@@ -195,6 +226,18 @@ export class TacticalHUD {
     document.getElementById('btn-audio').addEventListener('click', () => this.cb.onToggleAudio());
     document.getElementById('btn-retry-level').addEventListener('click', () => this.cb.onRetryLevel());
     document.getElementById('btn-restart').addEventListener('click', () => this.cb.onRestart());
+    this.el.btnAarSwitchMap?.addEventListener('click', () => {
+      const nextMap = this.activeMapId === 'corredor' ? 'encrucijada' : 'corredor';
+      this.setActiveMap(nextMap);
+      this.cb.onSelectMap?.(nextMap);
+    });
+    for (const btn of this.mapBtns) {
+      btn.addEventListener('click', () => {
+        const mapId = btn.dataset.map;
+        this.setActiveMap(mapId);
+        this.cb.onSelectMap?.(mapId);
+      });
+    }
     document.getElementById('btn-aar-replay').addEventListener('click', () => this.replayAAR());
     document.getElementById('btn-cam-ground').addEventListener('click', () => this.cb.onGroundPreset());
 
@@ -274,6 +317,7 @@ export class TacticalHUD {
         <div class="unit-head">
           <span class="unit-role ${roleCls}">${s.role}</span>
           <span class="unit-name">${callsign}</span>
+          <span class="grenade-pip${!s.isElevated && (s.grenades || 0) > 0 ? ' ready' : ''}" aria-hidden="true" title="${s.isElevated ? 'Sin granada (azotea)' : ((s.grenades || 0) > 0 ? 'Granada lista' : 'Granada usada')}"></span>
           <button type="button" class="unit-fpv-btn" aria-label="Primera persona de ${s.name.replaceAll('"','')}" title="Ver en 1ª Persona (V / doble clic)">${EYE_SVG}</button>
         </div>
         <div class="unit-mid">
@@ -314,6 +358,7 @@ export class TacticalHUD {
         hpBar: card.querySelector('.bar-hp > div'),
         ammoBar: card.querySelector('.bar-ammo > div'),
         state: card.querySelector('.unit-state'),
+        grenadePip: card.querySelector('.grenade-pip'),
         lastSelected: null,
         lastFpvTarget: null,
         lastDowned: null,
@@ -321,6 +366,7 @@ export class TacticalHUD {
         lastPanic: null,
         lastElevated: null,
         lastPosture: null,
+        lastGrenadeReady: null,
         lastBpmInt: null,
         lastBpmCls: null,
         lastHpPct: null,
@@ -338,23 +384,27 @@ export class TacticalHUD {
       btn.classList.toggle('active', btn.dataset.tool === tool);
     });
     const barCost = COSTS.barricadeSegment ?? 10;
+    const concCost = COSTS.concreteWall ?? 35;
     const turCost = COSTS.turret ?? 60;
-    const flrCost = COSTS.flare ?? 10;
-    const airCost = COSTS.airstrike ?? 75;
+    const mineCost = COSTS.mine ?? 25;
+    const droneCost = COSTS.drone ?? 70;
+    const medCost = COSTS.medbay ?? 80;
+    const airCost = COSTS.airstrike ?? 95;
     const snpCost = COSTS.recruitSnp ?? 85;
     const rifCost = COSTS.recruitFus ?? 55;
-    const grnCost = COSTS.grenade ?? 30;
     const tankCost = COSTS.tank ?? 120;
     const labels = {
       select: '',
       barricade: `MODO BARRICADA · Arrastra una línea en la calle (${barCost} sum/tramo) · ESC para salir`,
+      concreteWall: `MURO DE HORMIGÓN · Arrastra o clic para levantar cobertura pesada (${concCost} sum)`,
       turret: `MODO TORRETA · Clic en la posición deseada (${turCost} sum, máx ${COSTS.maxTurrets ?? 3})`,
-      flare: `MODO BENGALA · Clic donde quieras iluminar y desviar la horda (${flrCost} sum)`,
       weld: 'MODO SOLDAR/REPARAR · Clic en boca de metro, generador o barricada',
+      mine: `CAMPO DE MINAS · Clic en la calle para plantar mina antipersonal (${mineCost} sum)`,
+      drone: `DRON AVISPA · Clic para desplegar apoyo aéreo autónomo (${droneCost} sum)`,
+      medbay: `HOSPITAL DE CAMPAÑA · Clic para desplegar estación médica (${medCost} sum)`,
       airstrike: `APOYO AÉREO NAPALM · Clic en el punto de impacto (${airCost} sum)`,
       recruitSniper: `RECLUTAR FRANCOTIRADOR (SNP) · Clic en punto o nido libre (${snpCost} sum)`,
       recruitRifle: `RECLUTAR FUSILERO (FUS) · Clic donde quieras desplegar refuerzo (${rifCost} sum)`,
-      grenade: `GRANADA / C4 EXPLOSIVA · Clic en el objetivo (${grnCost} sum · radio 6.8m)`,
       tank: `TANQUE CENTAURO · Clic para desplegar o fijar fuego (${tankCost} sum)`,
     };
     const msg = labels[tool] || '';
@@ -485,6 +535,44 @@ export class TacticalHUD {
       this.el.tier.parentElement?.setAttribute('title', `Armamento escuadra · Nivel ${tier} / 5`);
     }
     setText(this.el.clock, formatClock(world.clockHour));
+
+    const worldMapId = world.mapId || world.activeMap || world.map;
+    if (worldMapId && worldMapId !== this.activeMapId) {
+      this.setActiveMap(worldMapId);
+    }
+    if (this.el.zone) {
+      let zoneTxt = 'CRUCE';
+      let zoneCls = 'mono cyan';
+      if (this.activeMapId === 'corredor') {
+        const raw = world.defenseZone ?? world.activeZone ?? world.currentZone ?? world.zoneIndex ?? world.zone;
+        let letter = 'A';
+        if (typeof raw === 'number') {
+          letter = raw >= 2 ? 'C' : (raw === 1 ? 'B' : 'A');
+        } else if (typeof raw === 'string' && raw.trim()) {
+          const clean = raw.trim().toUpperCase().replace(/^ZONA\s*/, '');
+          letter = clean.startsWith('C') ? 'C' : (clean.startsWith('B') ? 'B' : 'A');
+        } else if (raw && typeof raw === 'object') {
+          const clean = String(raw.label || raw.id || 'A').trim().toUpperCase().replace(/^ZONA\s*/, '');
+          letter = clean.startsWith('C') ? 'C' : (clean.startsWith('B') ? 'B' : 'A');
+        }
+        zoneTxt = `ZONA ${letter}`;
+        zoneCls = letter === 'C' ? 'mono danger-text' : (letter === 'B' ? 'mono amber' : 'mono ok');
+      }
+      if (this.lastZoneTxt !== zoneTxt) {
+        this.lastZoneTxt = zoneTxt;
+        setText(this.el.zone, zoneTxt);
+        this.el.zone.parentElement?.setAttribute(
+          'title',
+          this.activeMapId === 'corredor'
+            ? `Avenida Larga · Línea defensiva activa (${zoneTxt})`
+            : 'Encrucijada · Defensa perimetral 360°'
+        );
+      }
+      if (this.lastZoneCls !== zoneCls) {
+        this.lastZoneCls = zoneCls;
+        this.el.zone.className = zoneCls;
+      }
+    }
 
     if (this.el.btnTank) {
       const tank = world.tank;
@@ -624,6 +712,16 @@ export class TacticalHUD {
           ref.lastPosture = posture;
           ref.card.classList.toggle('posture-crouch', posture === 'crouch');
           ref.card.classList.toggle('posture-prone', posture === 'prone');
+        }
+
+        const grenadeReady = isAlive && !s.isElevated && (s.grenades || 0) > 0;
+        if (ref.grenadePip && ref.lastGrenadeReady !== grenadeReady) {
+          ref.lastGrenadeReady = grenadeReady;
+          ref.grenadePip.classList.toggle('ready', grenadeReady);
+          ref.grenadePip.setAttribute(
+            'title',
+            s.isElevated ? 'Sin granada (azotea)' : (grenadeReady ? 'Granada lista' : 'Granada usada')
+          );
         }
 
         const bpmInt = isAlive ? Math.round(s.bpm) : -1;
@@ -864,9 +962,28 @@ export class TacticalHUD {
     }
 
     if (!world.power.online) {
-      const pt = scene.projectToScreen(KEY_LOCATIONS.generator.x, 3.3, KEY_LOCATIONS.generator.z);
+      const gen = (world.generator && typeof world.generator.x === 'number') ? world.generator : KEY_LOCATIONS.generator;
+      const pt = scene.projectToScreen(gen.x, 3.3, gen.z);
       if (pt) {
         add(pt,`world-tag empty`,`GENERADOR · ${Math.round(world.power.hp)}%`);
+      }
+    }
+
+    if (Array.isArray(world.medbays)) {
+      for (const m of world.medbays) {
+        if (!m || m.alive === false || (typeof m.hp === 'number' && m.hp <= 0)) continue;
+        const maxHp = Number(m.maxHp) || 100;
+        const pct = Math.max(0, Math.min(100, Math.round((Number(m.hp ?? maxHp) / maxHp) * 100)));
+        const pt = scene.projectToScreen(m.x, (m.y || 0) + 2.8, m.z);
+        if (pt) add(pt, `world-tag medbay${pct <= 35 ? ' low' : ''}`, `HOSPITAL · ${pct}%`);
+      }
+    }
+
+    if (Array.isArray(world.drones)) {
+      for (const d of world.drones) {
+        if (!d || d.alive === false || (typeof d.hp === 'number' && d.hp <= 0)) continue;
+        const pt = scene.projectToScreen(d.x, (d.y || 3.4) + 0.85, d.z);
+        if (pt) add(pt, 'world-tag drone', 'AVISPA');
       }
     }
 

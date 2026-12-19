@@ -18,7 +18,7 @@ function poseAtlas() {
   for (const [index,type] of types.entries()) {
     const {width,lean,reach,gait}=strains[type];
     const crawl=type==='crawler', sprint=type==='runner', howl=type==='screamer';
-    const charge=type==='charger', hurl=type==='hurler', amalgam=type==='amalgam';
+    const charge=type==='charger', hurl=type==='hurler', amalgam=type==='amalgam', rat=type==='rat';
     for(let i=0;i<=frames;i++) {
       const phase=i/frames*TAU, sw=Math.sin(phase), c=Math.cos(phase);
       function joint(id,parent,x,y,z,rx,ry,rz) {
@@ -27,6 +27,25 @@ function poseAtlas() {
         if(parent!==null) mat.premultiply(transforms[parent]);
         const pos=((index*stride+i)*bones+id)*12;
         for(let r=0;r<3;r++) for(let col=0;col<4;col++) values[pos+r*4+col]=mat.elements[col*4+r];
+      }
+      if (rat) {
+        // Fast quadrupedal bounding gallop with tail whip, arched spine, and lunging head.
+        const bound = Math.max(0, Math.sin(phase));
+        const lift = 0.145 + 0.115 * bound * bound;
+        const spinePitch = 0.18 * c;
+        joint(0, null, 0, lift, 0.022 * c, 0.05 * sw, 0.14 * sw, spinePitch * 0.4);
+        joint(1, 0, 0, 0, 0, -0.04 * sw, -0.10 * sw, spinePitch * 0.65);
+        joint(2, 1, 0.22, 0.045, 0, 0.08 * sw, 0.08 * c, -0.12 - 0.18 * bound);
+        for (const s of [-1, 1]) {
+          const side = s === 1 ? 0 : 1;
+          const hindKick = -0.65 + 0.95 * Math.sin(phase - 0.35 + s * 0.18);
+          joint(3 + side * 2, 0, -0.14, -0.01, s * 0.092, -s * 0.08, 0, hindKick);
+          joint(4 + side * 2, 3 + side * 2, 0, -0.09, 0, 0, 0, 0.35 - 0.55 * bound);
+          const foreReach = 0.55 - 0.92 * Math.sin(phase + 1.1 + s * 0.18);
+          joint(7 + side * 2, 1, 0.16, -0.005, s * 0.082, -s * 0.06, 0, foreReach);
+          joint(8 + side * 2, 7 + side * 2, 0, -0.075, 0, 0, 0, 0.28 + 0.42 * bound);
+        }
+        continue;
       }
       const lift=crawl?.201+.036*c*c:amalgam?.815+.055*c*c:.853+(.046+(sprint||charge?.045:0))*c*c;
       joint(0,null,crawl?-.25:0,lift,.038*c,(amalgam?.052:.026)*c,(amalgam?.09:.065)*sw,0);
@@ -184,7 +203,8 @@ export class Horde {
       if(visCount>=MAX_ZOMBIES) break;
       const pose=motion ? motion.sample(z) : z;
       const y=pose.y!==undefined ? pose.y : (z.y||0);
-      const pos=this.bounds.center.set(pose.x,y+.94,pose.z);
+      const isRat=z.type==='rat';
+      const pos=this.bounds.center.set(pose.x,y+(isRat?.34:.94),pose.z);
       if(!this.frustum.intersectsSphere(this.bounds)) continue;
       const s=visCount++;
       this.visZ[s]=z;
@@ -233,10 +253,11 @@ export class Horde {
       m.elements[15]=1;
       m.setPosition(x,y,zz);
       mesh.setMatrixAt(index,m);
-      const shadowY=y<1.8?y+.024:.024;
+      const isRat=z.type==='rat';
+      const shadowY=(isRat||z.vaulting||z.leaping||z.state==='vault') ? .024 : (y<1.8?y+.024:.024);
       const shadowFade=y<1.8?Math.max(.55,1-y*.14):Math.max(.32,1-y*.14);
       m.makeRotationY(-angle);
-      m.scale(this.shadowScale.set((z.lowProfile?2.6:1.55)*sc*shadowFade,1,sc*shadowFade));
+      m.scale(this.shadowScale.set((isRat?1.18:z.lowProfile?2.6:1.55)*sc*shadowFade,1,(isRat?.62:1)*sc*shadowFade));
       m.setPosition(x+.08,shadowY,zz-.07);
       this.shadow.setMatrixAt(this.shadow.count++,m);
     }

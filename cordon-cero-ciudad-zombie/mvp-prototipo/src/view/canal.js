@@ -144,7 +144,113 @@ function launch() {
   return assembly(k,false);
 }
 
+function corridorTide(view) {
+  const map = createCanvasTexture(1024, 384, (c, w, h) => {
+    const rand = seeded(917);
+    const gradient = c.createLinearGradient(0, 0, 0, h);
+    for (const [t, color] of [[0, '#0e2031'], [.2, '#193d52'], [.55, '#24556a'], [1, '#102637']])
+      gradient.addColorStop(t, color);
+    c.fillStyle = gradient;
+    c.fillRect(0, 0, w, h);
+    const colors = ['#19334899', '#69cce84d', '#0d192e88', '#3181a366', '#99eade88'];
+    for (let i = 0; i < 1200; i++) {
+      const x = rand() * w, y = rand() * h, r = rand() * 20 + 3, d = rand() * 3 + 1;
+      c.fillStyle = colors[i % 5];
+      c.beginPath(); c.moveTo(x - r, y); c.lineTo(x + r * 0.7, y - d); c.lineTo(x + r, y); c.lineTo(x, y + d * 0.5); c.closePath(); c.fill();
+    }
+    for (const z of [0, .5, 1]) for (let i = 0; i < 42; i++) {
+      const t = rand();
+      c.globalAlpha = .82 - t * .68;
+      c.fillStyle = i % 3 ? '#5ad6cf' : '#ffdc76';
+      c.fillRect(6 + t * 140, z * h + (rand() - .5) * 44, rand() * 22 + 4, 2.5);
+    }
+  }, { anisotropy: 2 });
+  const material = new THREE.MeshBasicMaterial({ map, toneMapped: false });
+  const tick = { value: 0 };
+  material.onBeforeCompile = shader => {
+    shader.uniforms.tideTime = tick;
+    shader.vertexShader = 'uniform float tideTime;\n' + shader.vertexShader.replace(
+      '#include <uv_vertex>', `#include <uv_vertex>
+        vMapUv.x += .005*sin(uv.y*57.0+tideTime*1.9)+.003*cos(uv.x*32.0-uv.y*25.0+tideTime);
+        vMapUv.y += .004*sin(uv.x*48.0+tideTime*1.4);
+      `);
+  };
+  const k = new MeshKit();
+  // Corridor road spans x = [-14.2, +14.2]; bridge sits centered around z = 32 (27.5..40.5).
+  const plane = new THREE.PlaneGeometry(20, 13, 14, 28);
+  k.add(plane, 0xffffff, 24.5, 0.145, 34, 1, 1, 1, [-Math.PI / 2, 0, 0]);
+  const uv = plane.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setX(i, 1 - uv.getX(i));
+  k.add(plane, 0xffffff, -24.5, 0.145, 34, 1, 1, 1, [-Math.PI / 2, 0, 0]);
+  plane.dispose();
+  const water = k.mesh(material, false);
+  water.receiveShadow = false;
+  water.onBeforeRender = () => { tick.value = view.world.time; };
+  water.name = 'Canal · corredor puente sur';
+  return water;
+}
+
+function detailCorridorBridge(view) {
+  const solid = new MeshKit(), lit = new MeshKit();
+  for (const s of [-1, 1]) {
+    // Seawall lips & bollards flanking the corridor canal
+    solid.box(dark, 24.5 * s, 0.28, 40.8, 20, 0.88, 0.72);
+    solid.box(rim, 24.5 * s, 0.77, 40.8, 20, 0.13, 0.79);
+    solid.box(steel, 24.5 * s, 0.24, 27.6, 20, 0.42, 0.22);
+    for (let j = 0; j < 5; j++) {
+      const x = (16.5 + j * 3.8) * s;
+      solid.cylinder(ink, x, 0.59, 40.25, 0.19, 1.14, null, 8);
+      solid.cylinder(yellow, x, 1.02, 40.25, 0.20, 0.13, null, 8);
+      solid.cylinder(steel, x, 1.17, 40.25, 0.23, 0.09, null, 8);
+      if (j % 2 === 1) {
+        solid.box(ink, x, 1.72, 40.78, 0.15, 1.9, 0.15);
+        solid.box(dark, x, 2.6, 40.6, 0.7, 0.25, 0.52);
+        lit.box(0x7affea, x, 2.56, 40.32, 0.56, 0.15, 0.07);
+      }
+    }
+    // Corridor bridge concrete parapets, impact stripes & steel truss railing at x = ±14.6, z = 27.5..40.5
+    const px = 14.6 * s;
+    solid.box(ink, px, 0.7, 34, 0.92, 1.4, 13.4);
+    solid.box(steel, px, 0.74, 34, 0.76, 1.24, 13.1);
+    solid.box(rim, px, 1.42, 34, 0.98, 0.14, 13.5);
+    for (let j = 0; j < 4; j++) {
+      const z = 28.4 + j * 3.75;
+      for (let i = -2; i <= 2; i++) {
+        solid.box(yellow, px - s * 0.41, 0.72, z + i * 0.5, 0.05, 0.52, 0.22, [s * 0.48, 0, 0]);
+      }
+      solid.box(ink, px, 2.15, z, 0.28, 1.6, 0.28);
+      lit.box(0x52f9bb, px - s * 0.18, 2.55, z, 0.08, 0.28, 0.48);
+    }
+    // Steel side truss framing anchoring the bridge at z = 32
+    solid.box(steel, px, 3.05, 34, 0.26, 0.26, 13.6);
+    solid.rod(steel, [px, 1.45, 27.6], [px, 3.05, 32.0], 0.12, 6);
+    solid.rod(steel, [px, 1.45, 40.4], [px, 3.05, 36.0], 0.12, 6);
+    lit.box(0x52e89c, px - s * 0.18, 3.05, 34, 0.08, 0.10, 12.6);
+  }
+  const dock = assembly(solid, false);
+  const signals = lit.mesh(new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }), false);
+  const boat = launch();
+  boat.name = 'Canal · lancha de rescate';
+  boat.position.set(-22.5, 0.156, 34.5);
+  boat.rotation.y = 0.08;
+  let lastBoatTime = NaN;
+  boat.onBeforeRender = () => {
+    const t = view.world.time;
+    if (t === lastBoatTime) return;
+    lastBoatTime = t;
+    boat.position.y = 0.156 + 0.047 * Math.sin(1.7 * t);
+    boat.rotation.x = 0.037 * Math.sin(t * 1.35);
+    boat.rotation.z = 0.019 * Math.cos(t * 1.71);
+    boat.updateMatrixWorld();
+  };
+  view.scene.add(corridorTide(view), dock, signals, boat);
+}
+
 export function detailBridge(view) {
+  if (view.world.mapId === 'corredor') {
+    detailCorridorBridge(view);
+    return;
+  }
   const solid=new MeshKit(),lit=new MeshKit();
   for(const s of [-1,1]) quay(solid,lit,s);
   const dock=assembly(solid,false);

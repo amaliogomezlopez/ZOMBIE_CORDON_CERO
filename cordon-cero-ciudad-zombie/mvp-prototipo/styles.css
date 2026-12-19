@@ -197,6 +197,22 @@ body.fpv-active #hud-top {
   color: #ffb3df;
   animation: pulse-fusion 0.6s ease-in-out infinite;
 }
+.world-tag.medbay {
+  border-color: var(--phosphor);
+  background: rgba(10, 34, 24, 0.92);
+  color: #8fffcf;
+}
+.world-tag.medbay.low {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+.world-tag.drone {
+  padding: 1px 4px;
+  font-size: 9px;
+  border-color: var(--cyan);
+  background: rgba(8, 28, 38, 0.9);
+  color: #8ef0ff;
+}
 
 /* Utilidades */
 .hidden {
@@ -381,6 +397,51 @@ button {
   text-wrap:pretty;
 }
 .briefing-lead strong { color:#ffd67c; white-space:nowrap; }
+.map-selector {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: max-content;
+  max-width: min(430px, calc(100vw - 48px));
+  margin: 0 0 14px;
+}
+.map-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 11px;
+  border: 1.5px solid #556a88;
+  border-radius: 5px;
+  background: rgba(15, 25, 42, 0.88);
+  color: #d7e3f4;
+  text-align: left;
+  transform: skewX(-6deg);
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+}
+.map-pill strong {
+  font-size: clamp(11.5px, 0.92vw, 13px);
+  font-weight: 800;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.map-pill span {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.map-pill:hover {
+  border-color: #9ec5ee;
+  background: rgba(29, 46, 74, 0.95);
+}
+.map-pill.active {
+  border-color: var(--amber);
+  background: rgba(66, 46, 18, 0.94);
+  box-shadow: inset 0 0 0 1px rgba(255, 214, 110, 0.45), 0 3px #050713;
+}
+.map-pill.active strong { color: #ffe18f; }
+.map-pill.active span { color: #f1cc7e; }
 .briefing-actions { display:grid; gap:13px; width:clamp(210px,19vw,288px); }
 .briefing-actions button {
   display:flex;
@@ -420,6 +481,8 @@ button:focus-visible { outline:3px solid #94eeff; outline-offset:2px; }
 }
 @media (max-height:520px) {
   .briefing-title { font-size:12vh; }
+  .map-selector { margin-bottom:10px; width:max-content; max-width:90vw; }
+  .map-pill { padding:5px 9px; }
   .briefing-actions { display:flex; width:max-content; gap:8px; }
   .briefing-actions button, .briefing-actions .btn-primary { min-height:38px; padding:7px 12px; }
   .briefing-lead { margin-bottom:12px; font-size:13px; max-width:32ch; }
@@ -480,6 +543,11 @@ button:focus-visible { outline:3px solid #94eeff; outline-offset:2px; }
   white-space:nowrap;
 }
 .tier-cell { min-width: 52px; }
+.zone-cell { min-width: 60px; }
+#hud-zone { color: var(--cyan); }
+#hud-zone.ok { color: var(--phosphor); }
+#hud-zone.amber { color: var(--amber); }
+#hud-zone.danger-text { color: var(--red); }
 #hud-tier { color: var(--ink); }
 #hud-tier.cyan { color: var(--cyan); }
 #hud-tier.tier-3 { color: var(--phosphor); }
@@ -546,7 +614,8 @@ button:focus-visible { outline:3px solid #94eeff; outline-offset:2px; }
 }
 
 .speed-strip,
-.cam-strip {
+.cam-strip,
+.map-switch {
   display: flex;
   border: 1px solid var(--panel-bright);
   border-radius: 2px;
@@ -555,7 +624,8 @@ button:focus-visible { outline:3px solid #94eeff; outline-offset:2px; }
 }
 
 .speed-btn,
-.cam-btn {
+.cam-btn,
+.map-mini-btn {
   height: 100%;
   padding: 0 7px;
   border: none;
@@ -570,12 +640,14 @@ button:focus-visible { outline:3px solid #94eeff; outline-offset:2px; }
 }
 
 .speed-btn:last-child,
-.cam-btn:last-child {
+.cam-btn:last-child,
+.map-mini-btn:last-child {
   border-right: none;
 }
 
 .speed-btn:hover,
-.cam-btn:hover {
+.cam-btn:hover,
+.map-mini-btn:hover {
   background: #273c62;
   color: var(--ink);
 }
@@ -583,6 +655,11 @@ button:focus-visible { outline:3px solid #94eeff; outline-offset:2px; }
 .speed-btn.active {
   background: var(--amber);
   color: #16140c;
+}
+
+.map-mini-btn.active {
+  background: #163640;
+  color: var(--cyan);
 }
 
 .cam-btn.active {
@@ -949,6 +1026,20 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
   text-overflow: ellipsis;
 }
 
+.grenade-pip {
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2b3546;
+  border: 1px solid #485870;
+}
+.grenade-pip.ready {
+  background: var(--amber);
+  border-color: #ffe39a;
+  box-shadow: 0 0 5px rgba(255, 191, 55, 0.72);
+}
+
 .unit-fpv-btn {
   flex: 0 0 auto;
   display: inline-flex;
@@ -1028,7 +1119,7 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
 .bar-hp > div { background: var(--phosphor); }
 .bar-ammo > div { background: var(--amber); }
 
-/* Dock táctico compacto (5×2 + divisor + postura 1×2) */
+/* Dock táctico compacto (6×2 + divisor + tanque + divisor + postura 1×2) */
 #tool-dock {
   display: flex;
   align-items: stretch;
@@ -1038,9 +1129,9 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
 
 .tool-grid {
   display: grid;
-  grid-template-columns: repeat(5, clamp(64px,5vw,86px));
-  grid-template-rows: repeat(2,51px);
-  gap:4px;
+  grid-template-columns: repeat(6, clamp(68px, 4.7vw, 86px));
+  grid-template-rows: repeat(2, 51px);
+  gap: 4px;
 }
 
 .tool-divider {
@@ -1049,7 +1140,7 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
   margin: 2px 1px;
 }
 
-.tank-btn {
+.tool-btn.tank-btn {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1062,28 +1153,34 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
   border-color: #3c6e80;
   background: #172736;
 }
-.tank-btn svg {
+.tool-btn.tank-btn svg {
   width: 22px;
   height: 22px;
   color: #7ee3ff;
+  flex: none;
 }
-.tank-btn .tool-key {
+.tool-btn.tank-btn .tool-key {
   color: #7ee3ff;
+  line-height: 1;
 }
-.tank-btn:hover {
+.tool-btn.tank-btn .tool-name {
+  grid-column: auto;
+  line-height: 1.05;
+}
+.tool-btn.tank-btn:hover {
   border-color: #9ceaff;
   background: #1f394b;
 }
-.tank-btn.active {
+.tool-btn.tank-btn.active {
   border-color: var(--cyan);
   background: #123642;
   color: #ccf4ff;
 }
-.tank-btn.deployed {
+.tool-btn.tank-btn.deployed {
   border-color: var(--phosphor);
   background: #122d34;
 }
-.tank-btn.deployed svg {
+.tool-btn.tank-btn.deployed svg {
   color: var(--phosphor);
 }
 .tank-status {
@@ -1145,6 +1242,9 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
 .tool-btn svg { width:20px; height:20px; color:#d5e0fb; }
 .tool-btn.danger svg { color:#ff8069; }
 .tool-btn.recruit svg { color:#82dcff; }
+.tool-btn.tech svg { color:#7ee3ff; }
+.tool-btn.med svg { color:#55e9b5; }
+.tool-btn.fortify svg { color:#d8c49a; }
 .tool-btn.active svg { color:inherit; }
 .tool-btn:hover { background:#34496c; border-color:#c5d6ef; }
 .tool-btn:active { transform:translateY(1px); }
@@ -1169,6 +1269,30 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
   background: #14303a;
   color: #ccf4ff;
 }
+.tool-btn.tech {
+  border-color: #316b85;
+}
+.tool-btn.tech.active {
+  border-color: var(--cyan);
+  background: #123442;
+  color: #d4f5ff;
+}
+.tool-btn.med {
+  border-color: #2f785c;
+}
+.tool-btn.med.active {
+  border-color: var(--phosphor);
+  background: #12362d;
+  color: #d8ffef;
+}
+.tool-btn.fortify {
+  border-color: #6b6352;
+}
+.tool-btn.fortify.active {
+  border-color: var(--amber);
+  background: #463720;
+  color: #ffe3a8;
+}
 .tool-btn.stance.active {
   border-color: var(--phosphor);
   background: #12363b;
@@ -1184,6 +1308,9 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
   white-space: nowrap;
 }
 .tool-btn.recruit .tool-key { color: #7ce2ff; }
+.tool-btn.tech .tool-key { color: #8cf0ff; }
+.tool-btn.med .tool-key { color: #7df2a8; }
+.tool-btn.fortify .tool-key { color: #f2cf8a; }
 .tool-btn.stance.active .tool-key { color: var(--phosphor); }
 .tool-btn.danger .tool-key { color: #ff8f83; }
 
@@ -1676,6 +1803,7 @@ code {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .aar-head h2 {
@@ -1772,23 +1900,37 @@ code {
 @media (max-width:1450px) {
   :root { --portrait:34px; }
   .hud-bar { padding:5px 8px; gap:4px; }
-  .hud-cell { min-width:48px; padding:0 6px; }
-  .hud-btn, .speed-btn, .cam-btn { padding:0 6px; }
-  .pause-btn { min-width:70px; }
+  .hud-cell { min-width:46px; padding:0 5px; }
+  .hud-btn, .speed-btn, .cam-btn, .map-mini-btn { padding:0 6px; }
+  .pause-btn { min-width:68px; }
   .unit-head, .unit-mid { gap:3px; }
   .unit-ecg { flex-basis:24px; width:24px; }
+  .tool-grid { grid-template-columns:repeat(6, 68px); }
+  .tool-btn svg { width:18px; height:18px; }
+  .tool-btn.tank-btn { width:64px; min-width:64px; }
+  .stance-stack { grid-template-columns:56px; }
 }
 @media (max-width:1380px) {
   :root { --portrait:30px; }
   .hud-group { gap:2px; }
-  .hud-cell { padding:0 5px; }
-  .hud-cell strong { font-size:13px; }
-  .cell-label, .phase-tag { font-size:9px; }
-  .speed-btn, .cam-btn, .hud-btn { padding:0 5px; font-size:9.5px; }
+  .hud-cell { min-width:42px; padding:0 4px; }
+  .zone-cell { min-width:50px; }
+  .hud-cell strong { font-size:12.5px; }
+  .cell-label, .phase-tag { font-size:8.5px; }
+  .speed-btn, .cam-btn, .hud-btn, .map-mini-btn { padding:0 4.5px; font-size:9px; }
+  .pause-btn { min-width:60px; }
   .unit-card .unit-role { font-size:8px; }
   .unit-name { font-size:10px; }
-  .tool-btn svg { width:16px; height:16px; }
-  .tool-grid { grid-template-columns:repeat(5,59px); }
+  #tool-dock { gap:3px; }
+  .tool-divider { margin:2px 0; }
+  .tool-btn { padding:2px 2px; column-gap:2px; }
+  .tool-btn svg { width:14px; height:14px; }
+  .tool-key { font-size:8.5px; }
+  .tool-name { font-size:9.5px; }
+  .tool-grid { grid-template-columns:repeat(6, 58px); gap:3px; }
+  .tool-btn.tank-btn { width:58px; min-width:58px; padding:3px 2px; }
+  .tool-btn.tank-btn svg { width:18px; height:18px; }
+  .stance-stack { grid-template-columns:48px; gap:3px; }
   .unit-card .unit-ecg { display:none; }
   .unit-card .unit-state { font-size:8px; }
 }
@@ -1804,15 +1946,26 @@ code {
   .fpv-bracket.tl, .fpv-bracket.tr { top:140px; }
   #squad-strip { max-height:128px; }
   .unit-card { height:40px; padding-block:2px; gap:1px; }
-  .tool-grid, .stance-stack { grid-template-rows:repeat(2,62px); }
+  .tool-btn svg { width:13px; height:13px; }
+  .tool-key { font-size:8px; }
+  .tool-name { font-size:9px; }
+  .tool-grid { grid-template-columns:repeat(6, 56px); grid-template-rows:repeat(2,62px); gap:3px; }
+  .tool-btn.tank-btn { width:54px; min-width:54px; }
+  .tool-btn.tank-btn svg { width:17px; height:17px; }
+  .stance-stack { grid-template-columns:44px; grid-template-rows:repeat(2,62px); gap:3px; }
 }
 @media (max-width:930px) {
   :root { --portrait:26px; }
-  .unit-card { padding-left:34px; }
-  .unit-card .unit-state { font-size:8px; }
-  .unit-card .unit-fpv-btn { padding-inline:2px; }
-  .tank-btn { width:54px; min-width:54px; }
-  .stance-stack { grid-template-columns:44px; }
+  .unit-card { padding:2px 3px 2px 32px; }
+  .unit-head { gap:2px; }
+  .unit-card .unit-state { font-size:7.5px; }
+  .unit-card .unit-fpv-btn { padding-inline:1.5px; }
+  .unit-fpv-btn svg { width:11px; height:11px; }
+  .grenade-pip { flex-basis:5px; width:5px; height:5px; }
+  .tool-btn svg { width:12px; height:12px; }
+  .tool-grid { grid-template-columns:repeat(6, 54px); gap:3px; }
+  .tool-btn.tank-btn { width:52px; min-width:52px; }
+  .stance-stack { grid-template-columns:42px; }
   .bestiary { grid-template-columns:repeat(4,1fr); }
   .wiki-content,.aar-body { grid-template-columns:1fr; }
   .hud-controls button { padding-inline:5px; }

@@ -659,3 +659,158 @@ export function createMetroSignTexture() {
     ctx.fillText('METRO', w / 2, 206);
   }, { anisotropy: 4 });
 }
+
+export function createCorridorGroundTextures(worldWidth = 68, worldDepth = 112, defenseLines = []) {
+  const rand = mulberry32(70741);
+  const cw = 1024;
+  const ch = 1536;
+  const halfX = worldWidth * 0.5;
+  const halfZ = worldDepth * 0.5;
+  const surface = makeCanvas(cw, ch, () => {});
+  const rough = makeCanvas(512, 768, () => {});
+  const g = surface.getContext('2d');
+  const r = rough.getContext('2d');
+  for (const ctx of [g, r]) {
+    const sx = ctx.canvas.width / worldWidth;
+    const sz = ctx.canvas.height / worldDepth;
+    ctx.setTransform(sx, 0, 0, sz, halfX * sx, halfZ * sz);
+  }
+
+  const roadHalf = 14.2;
+  r.fillStyle = '#d4d4d4';
+  r.fillRect(-halfX, -halfZ, worldWidth, worldDepth);
+  r.fillStyle = '#929292';
+  r.fillRect(-roadHalf, -halfZ, roadHalf * 2, worldDepth);
+
+  // Sidewalk tiles flanking the canyon avenue
+  g.fillStyle = '#191927';
+  g.fillRect(-halfX, -halfZ, worldWidth, worldDepth);
+  const blocks = ['#837780', '#90848a', '#7a717b', '#84787e'];
+  for (let x = -Math.floor(halfX); x < halfX; x += 2) {
+    for (let z = -Math.floor(halfZ); z < halfZ; z += 2) {
+      if (x >= -roadHalf && x < roadHalf) continue;
+      g.fillStyle = blocks[Math.floor(rand() * 4)];
+      g.fillRect(x + 0.06, z + 0.06, 1.88, 1.88);
+    }
+  }
+
+  // Asphalt avenue
+  g.fillStyle = '#3b4052';
+  g.fillRect(-roadHalf, -halfZ, roadHalf * 2, worldDepth);
+
+  // Curb bevel strips
+  g.fillStyle = '#10193299';
+  g.fillRect(-roadHalf, -halfZ, 0.9, worldDepth);
+  g.fillRect(roadHalf - 0.9, -halfZ, 0.9, worldDepth);
+  g.fillStyle = '#9aa6b4';
+  g.fillRect(-roadHalf - 0.3, -halfZ, 0.35, worldDepth);
+  g.fillRect(roadHalf - 0.05, -halfZ, 0.35, worldDepth);
+
+  // Tar patches & tyre tracks
+  for (let i = 0; i < 240; i++) {
+    const x = (rand() - 0.5) * (roadHalf * 1.85);
+    const z = (rand() - 0.5) * (worldDepth - 6);
+    const a = rand() * 2.8 + 0.4;
+    const b = rand() * 2.2 + 0.3;
+    g.fillStyle = i % 2 ? '#11192f38' : '#7b9bbc18';
+    g.fillRect(x - a * 0.5, z - b * 0.5, a, b);
+  }
+  for (const lx of [-10.2, -5.0, 5.0, 10.2]) {
+    g.fillStyle = '#10172c50';
+    g.fillRect(lx - 0.95, -halfZ, 0.38, worldDepth);
+    g.fillRect(lx + 0.57, -halfZ, 0.38, worldDepth);
+  }
+
+  // Double yellow median line & dashed lane dividers
+  g.fillStyle = '#e5af53';
+  g.fillRect(-0.34, -halfZ + 2, 0.24, worldDepth - 4);
+  g.fillRect(0.10, -halfZ + 2, 0.24, worldDepth - 4);
+  g.fillStyle = '#d4c6b8aa';
+  for (let z = -halfZ + 3; z < halfZ - 3; z += 5.5) {
+    g.fillRect(-7.2, z, 0.22, 2.8);
+    g.fillRect(7.0, z, 0.22, 2.8);
+  }
+
+  // Grit specks
+  for (let i = 0; i < 4500; i++) {
+    g.fillStyle = i % 3 ? '#101b2c44' : '#93adca38';
+    g.fillRect((rand() - 0.5) * worldWidth, (rand() - 0.5) * worldDepth, 0.08 + rand() * 0.25, 0.08 + rand() * 0.2);
+  }
+
+  // Sequential defense line markings (ZONA A / B / C) + crosswalks
+  const lines = defenseLines.length > 0 ? defenseLines : [
+    { z: -16, label: 'ZONA A · VANGUARDIA' },
+    { z: 6, label: 'ZONA B · CONTENCIÓN' },
+    { z: 24, label: 'ZONA C · BASTIÓN SUR' },
+  ];
+  const lineColors = ['#ff6a42', '#ffbe42', '#52e89c'];
+  lines.forEach((ln, idx) => {
+    const col = lineColors[idx % lineColors.length];
+    // Hazard bar
+    g.fillStyle = col;
+    for (let x = -roadHalf + 0.8; x < roadHalf - 1.2; x += 2.2) {
+      g.fillRect(x, ln.z - 0.42, 1.35, 0.84);
+    }
+    // Crosswalk south of line
+    g.fillStyle = '#d4c6b866';
+    for (let x = -roadHalf + 1.4; x < roadHalf - 1.4; x += 2.0) {
+      g.fillRect(x, ln.z + 1.4, 1.0, 2.4);
+    }
+    // Bold stencil label on road
+    g.save();
+    g.fillStyle = col;
+    g.font = 'bold 2.1px "Segoe UI", sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(idx === 0 ? 'LÍNEA A' : (idx === 1 ? 'LÍNEA B' : 'LÍNEA C'), 0, ln.z + 5.6);
+    g.restore();
+  });
+
+  // Helipad circle on south bridge
+  g.strokeStyle = '#52c8ffaa';
+  g.lineWidth = 0.42;
+  g.beginPath();
+  g.arc(0, 35.5, 5.2, 0, Math.PI * 2);
+  g.stroke();
+  g.fillStyle = '#52c8ffaa';
+  g.font = 'bold 3.6px "Segoe UI", sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText('H', 0, 35.6);
+
+  // Subtle asphalt emissive map (lane markers glow slightly when grid online)
+  const em = makeCanvas(512, 768, (ctx) => {
+    const sx = 512 / worldWidth;
+    const sz = 768 / worldDepth;
+    ctx.setTransform(sx, 0, 0, sz, halfX * sx, halfZ * sz);
+    ctx.fillStyle = '#080b12';
+    ctx.fillRect(-halfX, -halfZ, worldWidth, worldDepth);
+    lines.forEach((ln, idx) => {
+      ctx.fillStyle = idx === 0 ? '#662818' : (idx === 1 ? '#5c4212' : '#124a32');
+      ctx.fillRect(-roadHalf + 1, ln.z - 0.3, roadHalf * 2 - 2, 0.6);
+    });
+    ctx.fillStyle = '#183a52';
+    ctx.beginPath();
+    ctx.arc(0, 35.5, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // Aggregate noise tile (same shader interface as createGroundTextures)
+  const agg = makeCanvas(256, 256, (ctx) => {
+    for (let i = 0; i < 6000; i++) {
+      const v = 90 + Math.floor(rand() * 140);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(rand() * 256, rand() * 256, 2, 2);
+    }
+  });
+
+  const map = new THREE.CanvasTexture(surface);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+  const emissiveMap = new THREE.CanvasTexture(em);
+  emissiveMap.colorSpace = THREE.SRGBColorSpace;
+  const roughnessMap = new THREE.CanvasTexture(rough);
+  const aggregate = new THREE.CanvasTexture(agg);
+  aggregate.wrapS = aggregate.wrapT = THREE.RepeatWrapping;
+  return { map, emissiveMap, roughnessMap, aggregate };
+}

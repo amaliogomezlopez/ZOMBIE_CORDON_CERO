@@ -5,6 +5,7 @@ import { createCanvasTexture } from './textures.js';
 
 const canvasTints = [0xddbd85, 0xaca56f, 0xc3ac77, 0xe7d29a, 0xc3b27e];
 let cloth, intactMat, damagedMat;
+let concreteTex, concreteIntactMat, concreteDamagedMat;
 
 function barricadeMats() {
   if (!intactMat) {
@@ -13,6 +14,71 @@ function barricadeMats() {
     damagedMat = new THREE.MeshLambertMaterial({vertexColors:true, map, color:0x9c6044});
   }
   return { intactMat, damagedMat };
+}
+
+function concreteMap() {
+  if (concreteTex) return concreteTex;
+  concreteTex = createCanvasTexture(512, 512, (c, w, h) => {
+    const rand = seeded(809);
+    // Top half (UV v: 0.5..1.0): weathered reinforced concrete with comic formwork seams & chips.
+    c.fillStyle = '#c8cdd1';
+    c.fillRect(0, 0, w, 256);
+    for (let i = 0; i < 2400; i++) {
+      c.fillStyle = i % 3 ? '#3b424c1d' : '#f4f7fa28';
+      c.fillRect(rand() * w, rand() * 256, 2 + rand() * 10, 1 + rand() * 3);
+    }
+    // Formwork panel seams & bolt dimples
+    c.fillStyle = '#5f6770';
+    for (const y of [4, 128, 248]) c.fillRect(0, y, w, 4);
+    for (let x = 0; x < w; x += 128) {
+      c.fillRect(x, 0, 3, 256);
+      for (const dy of [36, 212]) {
+        c.fillStyle = '#2b323b';
+        c.beginPath(); c.arc(x + 22, dy, 4, 0, Math.PI * 2); c.fill();
+        c.beginPath(); c.arc(x + 106, dy, 4, 0, Math.PI * 2); c.fill();
+      }
+      c.fillStyle = '#5f6770';
+    }
+    // Rain streaks & hairline comic cracks
+    c.strokeStyle = '#282d38aa';
+    c.lineWidth = 2.5;
+    for (let i = 0; i < 7; i++) {
+      let cx = 36 + rand() * (w - 72), cy = rand() * 120;
+      c.beginPath(); c.moveTo(cx, cy);
+      for (let s = 0; s < 4; s++) {
+        cx += (rand() - 0.5) * 26; cy += 18 + rand() * 22;
+        c.lineTo(cx, cy);
+      }
+      c.stroke();
+    }
+    // Middle band (UV v: 0.25..0.5): bold yellow/black diagonal hazard chevron stripe.
+    c.save();
+    c.beginPath(); c.rect(0, 256, w, 128); c.clip();
+    c.fillStyle = '#181c24'; c.fillRect(0, 256, w, 128);
+    c.fillStyle = '#ffbe32';
+    for (let x = -128; x < w + 128; x += 64) {
+      c.beginPath();
+      c.moveTo(x, 384); c.lineTo(x + 32, 384);
+      c.lineTo(x + 84, 256); c.lineTo(x + 52, 256);
+      c.closePath(); c.fill();
+    }
+    c.strokeStyle = '#10141c'; c.lineWidth = 10;
+    c.strokeRect(0, 260, w, 120);
+    c.restore();
+    // Bottom quarter (UV v: 0.0..0.25): pure white swatch for vertex-coloured steel/ink/base trim.
+    c.fillStyle = '#ffffff';
+    c.fillRect(0, 384, w, 128);
+  }, { wrap: true, anisotropy: 2 });
+  return concreteTex;
+}
+
+function concreteMats() {
+  if (!concreteIntactMat) {
+    const map = concreteMap();
+    concreteIntactMat = new THREE.MeshLambertMaterial({ vertexColors: true, map, color: 0xffffff });
+    concreteDamagedMat = new THREE.MeshLambertMaterial({ vertexColors: true, map, color: 0x8d6e66 });
+  }
+  return { concreteIntactMat, concreteDamagedMat };
 }
 
 // Two continuous strips wrap the sacks. The darkest marks are kept chunky
@@ -133,7 +199,129 @@ function razorWire(length) {
   return assembly(k, false);
 }
 
+function concreteRebarTop(length) {
+  const k = new MeshKit();
+  const end = length * 0.5 - 0.14;
+  // Steel top tie-bar anchored across concrete ridge with exposed lifting loops & comic rebar studs.
+  k.box(ink, 0, 0.02, 0, length - 0.18, 0.045, 0.18);
+  k.box(steel, 0, 0.048, 0, length - 0.24, 0.036, 0.12);
+  const loops = Math.max(2, Math.round(length / 1.45));
+  for (let i = 0; i < loops; i++) {
+    const lx = loops === 1 ? 0 : -end + 0.35 + (i / (loops - 1)) * (length - 0.98);
+    k.rod(ink, [lx - 0.11, 0.02, 0], [lx - 0.08, 0.17, 0], 0.022, 5);
+    k.rod(ink, [lx + 0.11, 0.02, 0], [lx + 0.08, 0.17, 0], 0.022, 5);
+    k.rod(rim, [lx - 0.085, 0.17, 0], [lx + 0.085, 0.17, 0], 0.022, 5);
+  }
+  for (const s of [-1, 1]) {
+    k.box(yellow, s * (end - 0.04), 0.068, 0, 0.12, 0.06, 0.16);
+    k.rod(ink, [s * end, 0.02, 0], [s * end, 0.23, 0], 0.024, 5);
+  }
+  return assembly(k, false);
+}
+
+function addJerseyBlock(k, width) {
+  // Trapezoidal Jersey barrier cross-section spanning y = [-0.46, +0.46] along X.
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.38, -0.46);
+  shape.lineTo(0.38, -0.46);
+  shape.lineTo(0.38, -0.34);
+  shape.lineTo(0.21, -0.14);
+  shape.lineTo(0.12, 0.46);
+  shape.lineTo(-0.12, 0.46);
+  shape.lineTo(-0.21, -0.14);
+  shape.lineTo(-0.38, -0.34);
+  shape.closePath();
+
+  const extrude = new THREE.ExtrudeGeometry(shape, {
+    depth: width,
+    bevelEnabled: true,
+    bevelThickness: 0.02,
+    bevelSize: 0.015,
+    bevelSegments: 1,
+    curveSegments: 1,
+  });
+  extrude.translate(0, 0, -width * 0.5);
+  extrude.rotateY(Math.PI * 0.5);
+  // Map body UVs strictly to the top concrete half (v: 0.52..0.98).
+  const pos = extrude.attributes.position;
+  const uv = extrude.attributes.uv;
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i), py = pos.getY(i);
+    uv.setXY(i, (px / Math.max(1, width)) + 0.5, 0.52 + ((py + 0.46) / 0.92) * 0.46);
+  }
+  k.add(extrude, 0xd8dce0);
+  extrude.dispose();
+
+  // Hazard diagonal yellow/black stripe panels along both sloped faces (UV v: 0.26..0.49).
+  const stripLen = Math.max(0.4, width - 0.14);
+  for (const s of [-1, 1]) {
+    const plane = new THREE.PlaneGeometry(stripLen, 0.24);
+    const puv = plane.attributes.uv;
+    for (let i = 0; i < puv.count; i++) {
+      puv.setXY(i, puv.getX(i) * (stripLen * 0.65), 0.26 + puv.getY(i) * 0.23);
+    }
+    const ry = s > 0 ? 0 : Math.PI;
+    // Beveled outer sloped face sits at z ~ ±0.171 at y = 0.22 with slope atan2(0.09, 0.60) ≈ 0.149 rad.
+    k.add(plane, 0xffffff, 0, 0.22, s * 0.19, 1, 1, 1, [-0.149, ry, 0]);
+    plane.dispose();
+  }
+
+  // Steel base plates, bolt studs, expansion seams & dark contact shadow (white swatch v: 0.05..0.20).
+  const trimStart = k.uv.length;
+  k.box(ink, 0, -0.451, 0, width + 0.06, 0.018, 0.84);
+  for (const s of [-1, 1]) {
+    const px = s * (width * 0.5 - 0.22);
+    k.box(ink, px, -0.425, 0, 0.34, 0.065, 0.90);
+    k.box(steel, px, -0.40, 0, 0.28, 0.036, 0.84);
+    for (const sz of [-0.34, 0.34]) {
+      k.cylinder(rim, px, -0.372, sz, 0.025, 0.032, null, 6);
+    }
+    // End steel cap bevel
+    k.box(ink, s * (width * 0.5 - 0.02), -0.02, 0, 0.05, 0.88, 0.42);
+  }
+  // Vertical expansion seam grooves on long faces
+  const seams = Math.max(1, Math.floor(width / 1.8));
+  for (let i = 1; i <= seams; i++) {
+    const sx = -width * 0.5 + (i / (seams + 1)) * width;
+    k.box(ink, sx, -0.06, 0, 0.038, 0.78, 0.44);
+  }
+  for (let i = trimStart; i < k.uv.length; i += 2) {
+    k.uv[i] = 0.25;
+    k.uv[i + 1] = 0.12;
+  }
+}
+
+function buildConcreteBarricade(b) {
+  const grp = new THREE.Group();
+  const k = new MeshKit();
+  const width = b.length;
+  addJerseyBlock(k, width);
+  const { concreteIntactMat: cIntact, concreteDamagedMat: cDamaged } = concreteMats();
+  let damaged = false;
+  const bags = k.mesh(cIntact, false);
+  const wire = concreteRebarTop(width);
+  bags.position.y = 0.46;
+  wire.position.y = 0.92;
+  grp.add(bags, wire);
+  grp.position.set(b.x, 0, b.z);
+  grp.rotation.y = -b.angle;
+  return {
+    grp, bags, wire,
+    setDamaged(isDamaged) {
+      const flag = Boolean(isDamaged);
+      if (flag === damaged) return;
+      damaged = flag;
+      bags.material = flag ? cDamaged : cIntact;
+    },
+    dispose() {
+      bags.geometry.dispose();
+      wire.geometry.dispose();
+    }
+  };
+}
+
 export function buildBarricade(b) {
+  if (b.kind === 'concrete') return buildConcreteBarricade(b);
   const grp = new THREE.Group();
   const k = new MeshKit();
   const rand = seeded(Math.floor(b.x*7381+b.z*3217));

@@ -26,8 +26,40 @@ for (let i = 0; i < STEER_DIRS; i++) {
 const INTEREST = new Float32Array(STEER_DIRS);
 const DANGER = new Float32Array(STEER_DIRS);
 
-// Fixed tactical navigation graph around Sector 04 buildings & canal.
-const NAV_NODES = [
+const DEFAULT_BOUNDS = {
+  minX: -36.5,
+  maxX: 36.5,
+  minZ: -35.5,
+  maxZ: 37.5,
+  halfX: 42,
+  halfZ: 42,
+  canalZ: 27.0,
+  bridgeHalfW: 10.2,
+};
+
+export function getMapBounds(world) {
+  return world?.mapDef?.bounds || DEFAULT_BOUNDS;
+}
+
+export function getFobDepot(world) {
+  return world?.mapDef?.fobDepot || KEY_LOCATIONS.fobDepot;
+}
+
+export function getGenerator(world) {
+  return world?.mapDef?.generator || KEY_LOCATIONS.generator;
+}
+
+export function getCurrentDefenseZ(world) {
+  const lines = world?.mapDef?.defenseLines;
+  if (lines && lines.length > 0) {
+    const idx = clamp(world.currentZone || 0, 0, lines.length - 1);
+    return lines[idx].z;
+  }
+  return 12.5;
+}
+
+// Default Map 1 tactical navigation graph (fallback if world.mapDef omits it).
+const DEFAULT_NAV_NODES = [
   { x: -7.5, z: -26.0 },  // 0 north-west ave
   { x: 0.0, z: -26.0 },   // 1 north center ave
   { x: 7.5, z: -26.0 },   // 2 north-east ave
@@ -50,7 +82,7 @@ const NAV_NODES = [
   { x: 0.0, z: 24.5 },    // 19 bridge funnel
 ];
 
-const NAV_RAW_EDGES = [
+const DEFAULT_NAV_RAW_EDGES = [
   [0, 1], [1, 2],
   [0, 3], [0, 4], [1, 4], [2, 4], [2, 5],
   [3, 4], [4, 5],
@@ -65,23 +97,38 @@ const NAV_RAW_EDGES = [
   [13, 17],
 ];
 
-const NAV_ADJ = Array.from({ length: NAV_NODES.length }, () => []);
-let navReady = false;
-const DIJK_DIST = new Float32Array(NAV_NODES.length);
-const DIJK_PREV = new Int8Array(NAV_NODES.length);
-const DIJK_USED = new Uint8Array(NAV_NODES.length);
+// Dynamic nav graph cache keyed by world.mapId
+let navMapId = null;
+let activeNavNodes = DEFAULT_NAV_NODES;
+let activeNavAdj = [];
+let dijkDist = new Float32Array(0);
+let dijkPrev = new Int16Array(0);
+let dijkUsed = new Uint8Array(0);
 
 function ensureNavGraph(world) {
-  if (navReady) return;
-  navReady = true;
-  for (let i = 0; i < NAV_RAW_EDGES.length; i++) {
-    const [a, b] = NAV_RAW_EDGES[i];
-    const na = NAV_NODES[a];
-    const nb = NAV_NODES[b];
+  const mid = world?.mapId || world?.mapDef?.id || 'encrucijada';
+  const nodes = world?.mapDef?.navNodes?.length ? world.mapDef.navNodes : DEFAULT_NAV_NODES;
+  const rawEdges = world?.mapDef?.navEdges?.length ? world.mapDef.navEdges : DEFAULT_NAV_RAW_EDGES;
+  if (navMapId === mid && activeNavNodes === nodes && activeNavAdj.length === nodes.length) return;
+  navMapId = mid;
+  activeNavNodes = nodes;
+  activeNavAdj = Array.from({ length: nodes.length }, () => []);
+  if (dijkDist.length < nodes.length) {
+    dijkDist = new Float32Array(nodes.length);
+    dijkPrev = new Int16Array(nodes.length);
+    dijkUsed = new Uint8Array(nodes.length);
+  }
+  for (let i = 0; i < rawEdges.length; i++) {
+    const pair = rawEdges[i];
+    const a = pair[0];
+    const b = pair[1];
+    if (a < 0 || b < 0 || a >= nodes.length || b >= nodes.length) continue;
+    const na = nodes[a];
+    const nb = nodes[b];
     if (!hasLineOfSight(world, na.x, na.z, nb.x, nb.z)) continue;
     const cost = Math.hypot(nb.x - na.x, nb.z - na.z);
-    NAV_ADJ[a].push({ to: b, cost });
-    NAV_ADJ[b].push({ to: a, cost });
+    activeNavAdj[a].push({ to: b, cost });
+    activeNavAdj[b].push({ to: a, cost });
   }
 }
 
@@ -95,7 +142,7 @@ const TOP_SLOTS = 5;
 const topSlotRefs = new Array(TOP_SLOTS);
 const topSlotScores = new Float32Array(TOP_SLOTS);
 
-const STATIC_CORNERS = [
+const DEFAULT_STATIC_CORNERS = [
   { id: 'cor-mw-s', x: -12.8, z: -6.8, faceX: -0.35, faceZ: -0.94, kind: 'corner' },
   { id: 'cor-me-s', x: 14.5, z: 7.4, faceX: 0.45, faceZ: -0.89, kind: 'corner' },
   { id: 'cor-nw-in', x: -8.6, z: 11.4, faceX: 0.0, faceZ: -1.0, kind: 'corner' },
@@ -119,7 +166,7 @@ const STATIC_CORNERS = [
   { id: 'cor-e-deep', x: 16.8, z: 1.5, faceX: 0.85, faceZ: -0.52, kind: 'corner' },
 ];
 
-const STATIC_FLANKS = [
+const DEFAULT_STATIC_FLANKS = [
   { id: 'flk-w-1', x: -13.6, z: -1.4, faceX: -0.45, faceZ: -0.89, kind: 'flank' },
   { id: 'flk-e-1', x: 13.6, z: -1.4, faceX: 0.45, faceZ: -0.89, kind: 'flank' },
   { id: 'flk-w-2', x: -18.0, z: 4.5, faceX: -0.92, faceZ: -0.39, kind: 'flank' },
@@ -137,19 +184,29 @@ const STATIC_FLANKS = [
   { id: 'flk-se-adv', x: 14.2, z: 9.8, faceX: 0.45, faceZ: -0.89, kind: 'flank' },
 ];
 
-function getSector(x, z) {
+function hashShort(str) {
+  let h = 2166136261 | 0;
+  for (let i = 0; i < str.length; i++) {
+    h = Math.imul(h ^ str.charCodeAt(i), 16777619);
+  }
+  return h;
+}
+
+function getSector(x, z, midZ = 14.5) {
   if (x < -8.0) return 'west';
   if (x > 8.0) return 'east';
-  if (z >= 14.5) return 'south';
+  if (z >= midZ) return 'south';
   return 'north';
 }
 
 function getBarricadeSig(world) {
-  let sig = world.barricades.length * 131;
+  const mid = world.mapId || world.mapDef?.id || 'encrucijada';
+  let sig = (world.barricades.length * 131 + hashShort(mid) + (world.currentZone || 0) * 1993) | 0;
   for (let i = 0; i < world.barricades.length; i++) {
     const b = world.barricades[i];
     const ok = b.built >= 0.45 && b.hp > 25 ? 1 : 0;
-    sig = ((sig * 31) + Math.round(b.x * 10) + Math.round(b.z * 10) * 7 + ok * 997) | 0;
+    const isConc = b.kind === 'concrete' ? 2 : 0;
+    sig = ((sig * 31) + Math.round(b.x * 10) + Math.round(b.z * 10) * 7 + (ok + isConc) * 997) | 0;
   }
   const vehicles = world.vehicles || [];
   for (let i = 0; i < vehicles.length; i++) {
@@ -197,7 +254,9 @@ function isNearHazard(world, x, z, pad = 1.6) {
 }
 
 function isSlotSafePosition(world, x, z) {
-  if (Math.abs(x) > 34.0 || z < -32.0 || z > 26.2) return false;
+  const b = getMapBounds(world);
+  const southLimit = Number.isFinite(b.canalZ) ? b.canalZ - 0.8 : b.maxZ - 5.0;
+  if (x < b.minX + 2.0 || x > b.maxX - 2.0 || z < b.minZ + 3.0 || z > southLimit) return false;
   if (isInsideBuilding(world, x, z, 0.72)) return false;
   const fires = world.fires || [];
   for (let i = 0; i < fires.length; i++) {
@@ -211,16 +270,20 @@ function isSlotSafePosition(world, x, z) {
 
 function rebuildCoverSlots(world, bb) {
   const slots = [];
+  const staticCorners = world?.mapDef?.staticCorners?.length ? world.mapDef.staticCorners : DEFAULT_STATIC_CORNERS;
+  const staticFlanks = world?.mapDef?.staticFlanks?.length ? world.mapDef.staticFlanks : DEFAULT_STATIC_FLANKS;
+  const midZ = (world?.mapDef?.defenseLines?.length > 0) ? (getCurrentDefenseZ(world) + 2.0) : 14.5;
 
-  // 1) Intact barricades
+  // 1) Intact barricades (sandbag & concrete)
   for (let i = 0; i < world.barricades.length; i++) {
     const b = world.barricades[i];
     if (b.built < 0.45 || b.hp <= 25) continue;
     const nx = -Math.sin(b.angle);
     const nz = Math.cos(b.angle);
     const sideSign = nz >= 0 ? 1 : -1;
-    const sx = b.x + nx * sideSign * 1.38;
-    const sz = b.z + nz * sideSign * 1.38;
+    const offset = b.kind === 'concrete' ? 1.52 : 1.38;
+    const sx = b.x + nx * sideSign * offset;
+    const sz = b.z + nz * sideSign * offset;
     if (isSlotSafePosition(world, sx, sz)) {
       slots.push({
         id: `b-${b.id}`,
@@ -231,13 +294,14 @@ function rebuildCoverSlots(world, bb) {
         faceX: -nx * sideSign,
         faceZ: -nz * sideSign,
         kind: 'barricade',
-        sector: getSector(sx, sz),
+        coverKind: b.kind || 'sandbag',
+        sector: getSector(sx, sz, midZ),
       });
     }
     // For roughly vertical barricades, add opposite flank side too.
     if (Math.abs(nz) < 0.35) {
-      const ox = b.x - nx * sideSign * 1.38;
-      const oz = b.z - nz * sideSign * 1.38;
+      const ox = b.x - nx * sideSign * offset;
+      const oz = b.z - nz * sideSign * offset;
       if (isSlotSafePosition(world, ox, oz)) {
         slots.push({
           id: `b2-${b.id}`,
@@ -248,7 +312,8 @@ function rebuildCoverSlots(world, bb) {
           faceX: nx * sideSign,
           faceZ: nz * sideSign,
           kind: 'barricade',
-          sector: getSector(ox, oz),
+          coverKind: b.kind || 'sandbag',
+          sector: getSector(ox, oz, midZ),
         });
       }
     }
@@ -288,42 +353,42 @@ function rebuildCoverSlots(world, bb) {
         faceX: o.fx / fl,
         faceZ: o.fz / fl,
         kind: 'vehicle',
-        sector: getSector(sx, sz),
+        sector: getSector(sx, sz, midZ),
       });
     }
   }
 
   // 3) Static corners near grates & central choke
-  for (let i = 0; i < STATIC_CORNERS.length; i++) {
-    const c = STATIC_CORNERS[i];
+  for (let i = 0; i < staticCorners.length; i++) {
+    const c = staticCorners[i];
     if (!isSlotSafePosition(world, c.x, c.z)) continue;
     slots.push({
       id: c.id,
       x: c.x,
       z: c.z,
-      anchorX: c.x + c.faceX * 2.0,
-      anchorZ: c.z + c.faceZ * 2.0,
-      faceX: c.faceX,
-      faceZ: c.faceZ,
+      anchorX: c.x + (c.faceX ?? 0) * 2.0,
+      anchorZ: c.z + (c.faceZ ?? -1) * 2.0,
+      faceX: c.faceX ?? 0,
+      faceZ: c.faceZ ?? -1,
       kind: 'corner',
-      sector: getSector(c.x, c.z),
+      sector: getSector(c.x, c.z, midZ),
     });
   }
 
   // 4) Flank vantage points
-  for (let i = 0; i < STATIC_FLANKS.length; i++) {
-    const f = STATIC_FLANKS[i];
+  for (let i = 0; i < staticFlanks.length; i++) {
+    const f = staticFlanks[i];
     if (!isSlotSafePosition(world, f.x, f.z)) continue;
     slots.push({
       id: f.id,
       x: f.x,
       z: f.z,
-      anchorX: f.x + f.faceX * 2.0,
-      anchorZ: f.z + f.faceZ * 2.0,
-      faceX: f.faceX,
-      faceZ: f.faceZ,
+      anchorX: f.x + (f.faceX ?? 0) * 2.0,
+      anchorZ: f.z + (f.faceZ ?? -1) * 2.0,
+      faceX: f.faceX ?? 0,
+      faceZ: f.faceZ ?? -1,
       kind: 'flank',
-      sector: getSector(f.x, f.z),
+      sector: getSector(f.x, f.z, midZ),
     });
   }
 
@@ -334,6 +399,7 @@ function createBlackboard() {
   return {
     lastRefresh: -999,
     lastTickTime: -999,
+    lastMapId: null,
     barricadeSig: -1,
     lastGlobalBark: -999,
     focusTargetId: null,
@@ -368,6 +434,7 @@ function createBlackboard() {
     livingSgt: null,
     specialistToEscort: null,
     sepBuckets: null,
+    sepGrid: null,
     SEP_RES: 14,
     SEP_CELL: 6,
     SEP_OFFSET: 42,
@@ -381,6 +448,7 @@ function updateFocusTarget(world, bb) {
   let bestDist2 = Infinity;
   const posts = world.sniperPosts || [];
   const zombies = world.zombies || [];
+  const refZ = getCurrentDefenseZ(world) + 2.0;
 
   for (let i = 0; i < zombies.length; i++) {
     const z = zombies[i];
@@ -405,7 +473,7 @@ function updateFocusTarget(world, bb) {
       prio = 2.5;
     }
     if (prio <= 0) continue;
-    const d2 = dist2(z.x, z.z, 0, 14);
+    const d2 = dist2(z.x, z.z, 0, refZ);
     if (prio > bestPrio || (prio === bestPrio && d2 < bestDist2)) {
       bestPrio = prio;
       bestDist2 = d2;
@@ -460,6 +528,7 @@ function refreshClaimsAndSquad(world, bb) {
   bb.livingSgt = null;
   bb.specialistToEscort = null;
 
+  const midZ = (world?.mapDef?.defenseLines?.length > 0) ? (getCurrentDefenseZ(world) + 2.0) : 14.5;
   for (let i = 0; i < world.soldiers.length; i++) {
     const s = world.soldiers[i];
     if (!s.alive) continue;
@@ -472,7 +541,7 @@ function refreshClaimsAndSquad(world, bb) {
     if (s.role === 'SGT' && !bb.livingSgt) bb.livingSgt = s;
 
     if (!s.isElevated) {
-      const sec = getSector(s.x, s.z);
+      const sec = getSector(s.x, s.z, midZ);
       bb.sectorCount[sec]++;
     }
     if (s.coverSlotId) {
@@ -512,17 +581,26 @@ function refreshClaimsAndSquad(world, bb) {
   }
 }
 
-export function buildSquadBlackboard(world, sepBuckets, SEP_RES, SEP_CELL, SEP_OFFSET) {
+export function buildSquadBlackboard(world, sepBuckets, SEP_RES, SEP_CELL, SEP_OFFSET, sepGrid = null) {
   let bb = blackboardCache.get(world);
   if (!bb) {
     bb = createBlackboard();
     blackboardCache.set(world, bb);
   }
 
+  const curMapId = world.mapId || world.mapDef?.id || 'encrucijada';
+  if (bb.lastMapId !== curMapId) {
+    bb.lastMapId = curMapId;
+    bb.barricadeSig = -1;
+    bb.lastRefresh = -999;
+    bb.slotAssignTime.clear();
+  }
+
   bb.sepBuckets = sepBuckets;
   bb.SEP_RES = SEP_RES;
   bb.SEP_CELL = SEP_CELL;
   bb.SEP_OFFSET = SEP_OFFSET;
+  bb.sepGrid = sepGrid;
 
   // Handle level retry / clock reset cleanly
   if (world.time < bb.lastTickTime) {
@@ -547,7 +625,7 @@ export function buildSquadBlackboard(world, sepBuckets, SEP_RES, SEP_CELL, SEP_O
     updateFocusTarget(world, bb);
   }
 
-  // Rebuild cover slots only when barricade signature changes
+  // Rebuild cover slots only when barricade signature / map / zone changes
   const sig = getBarricadeSig(world);
   if (sig !== bb.barricadeSig || bb.coverSlots.length === 0) {
     bb.barricadeSig = sig;
@@ -557,23 +635,29 @@ export function buildSquadBlackboard(world, sepBuckets, SEP_RES, SEP_CELL, SEP_O
   // Refresh threat pressure field ~4.5 Hz (every 0.22s)
   if (world.time - bb.lastRefresh >= 0.22) {
     bb.lastRefresh = world.time;
+    const midZ = (world?.mapDef?.defenseLines?.length > 0) ? (getCurrentDefenseZ(world) + 2.0) : 14.5;
+    const res = sepGrid ? sepGrid.res : SEP_RES;
+    const minX = sepGrid ? sepGrid.minX : -SEP_OFFSET;
+    const minZ = sepGrid ? sepGrid.minZ : -SEP_OFFSET;
+    const cellX = sepGrid ? sepGrid.cellX : SEP_CELL;
+    const cellZ = sepGrid ? sepGrid.cellZ : SEP_CELL;
     let north = 0, west = 0, east = 0, south = 0;
     let sumX = 0, sumZ = 0, total = 0;
-    const totalCells = SEP_RES * SEP_RES;
+    const totalCells = res * res;
     for (let i = 0; i < totalCells; i++) {
       const cell = sepBuckets[i];
       const cnt = cell.length;
       if (cnt === 0) continue;
-      const gx = i % SEP_RES;
-      const gz = (i - gx) / SEP_RES;
-      const cx = (gx + 0.5) * SEP_CELL - SEP_OFFSET;
-      const cz = (gz + 0.5) * SEP_CELL - SEP_OFFSET;
+      const gx = i % res;
+      const gz = (i - gx) / res;
+      const cx = minX + (gx + 0.5) * cellX;
+      const cz = minZ + (gz + 0.5) * cellZ;
       sumX += cx * cnt;
       sumZ += cz * cnt;
       total += cnt;
       if (cx < -8.0) west += cnt;
       else if (cx > 8.0) east += cnt;
-      else if (cz >= 14.5) south += cnt;
+      else if (cz >= midZ) south += cnt;
       else north += cnt;
     }
     bb.sectorPressure.north = north;
@@ -586,7 +670,7 @@ export function buildSquadBlackboard(world, sepBuckets, SEP_RES, SEP_CELL, SEP_O
       bb.threatZ = sumZ / total;
     } else {
       bb.threatX = 0;
-      bb.threatZ = -16;
+      bb.threatZ = getMapBounds(world).minZ + 18;
     }
   }
 
@@ -612,17 +696,22 @@ export function tryContextualBark(world, s, key, tone, ttl, priority, bb, minGlo
 }
 
 function queryLocalZombieDanger(x, z, radius, bb) {
-  const { sepBuckets, SEP_RES, SEP_CELL, SEP_OFFSET } = bb;
+  const { sepBuckets, sepGrid, SEP_RES, SEP_CELL, SEP_OFFSET } = bb;
   if (!sepBuckets) return { count: 0, minDist2: 9999 };
   const r2 = radius * radius;
-  const gx0 = clamp(Math.floor((x - radius + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
-  const gx1 = clamp(Math.floor((x + radius + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
-  const gz0 = clamp(Math.floor((z - radius + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
-  const gz1 = clamp(Math.floor((z + radius + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
+  const res = sepGrid ? sepGrid.res : SEP_RES;
+  const minX = sepGrid ? sepGrid.minX : -SEP_OFFSET;
+  const minZ = sepGrid ? sepGrid.minZ : -SEP_OFFSET;
+  const cellX = sepGrid ? sepGrid.cellX : SEP_CELL;
+  const cellZ = sepGrid ? sepGrid.cellZ : SEP_CELL;
+  const gx0 = clamp(Math.floor((x - radius - minX) / cellX), 0, res - 1);
+  const gx1 = clamp(Math.floor((x + radius - minX) / cellX), 0, res - 1);
+  const gz0 = clamp(Math.floor((z - radius - minZ) / cellZ), 0, res - 1);
+  const gz1 = clamp(Math.floor((z + radius - minZ) / cellZ), 0, res - 1);
   let count = 0;
   let minDist2 = 9999;
   for (let gz = gz0; gz <= gz1; gz++) {
-    const row = gz * SEP_RES;
+    const row = gz * res;
     for (let gx = gx0; gx <= gx1; gx++) {
       const cell = sepBuckets[row + gx];
       for (let i = 0; i < cell.length; i++) {
@@ -681,6 +770,10 @@ function pickBestCoverSlot(world, s, bb, preferRear = false, preferSector = null
   const totalT = Math.max(1, bb.totalThreats);
   const urgentSector = preferSector || findUnderdefendedHighPressureSector(bb);
   const curSlotAge = s.coverSlotId ? (world.time - (bb.slotAssignTime.get(s.coverSlotId) ?? world.time)) : 0;
+  const bounds = getMapBounds(world);
+  const hasLines = Boolean(world?.mapDef?.defenseLines?.length > 0);
+  const defZ = getCurrentDefenseZ(world);
+  const distNorm = (bounds.maxZ - bounds.minZ) > 80 ? 50 : 36;
 
   let topCount = 0;
   for (let i = 0; i < TOP_SLOTS; i++) {
@@ -712,9 +805,19 @@ function pickBestCoverSlot(world, s, bb, preferRear = false, preferSector = null
     const dotProt = (slot.faceX * (dxT / dT)) + (slot.faceZ * (dzT / dT));
     let score = 0.24 + clamp(dotProt, -0.4, 1.0) * 0.16 - dangerPen - crowdPen;
 
+    // Extra preference for concrete walls on contested lines
+    if (slot.coverKind === 'concrete') score += 0.07;
+
+    // Map 2 active defense line discipline (stay behind or on current zone line!)
+    if (hasLines) {
+      if ((world.currentZone || 0) > 0 && slot.z < defZ - 5.5) score -= 0.55;
+      else if (slot.z >= defZ - 1.5 && slot.z <= defZ + 11.0) score += 0.18;
+      else if (slot.z > defZ + 18.0 && !preferRear) score -= 0.14;
+    }
+
     // Distance from soldier (responsive shifts without locking at spawn)
     const dSelf = Math.hypot(slot.x - s.x, slot.z - s.z);
-    score += clamp(1 - dSelf / 36, 0, 1) * 0.11;
+    score += clamp(1 - dSelf / distNorm, 0, 1) * 0.11;
 
     // Sector pressure balance (pull squad toward underdefended active fronts)
     const secPressure = bb.sectorPressure[slot.sector] / totalT;
@@ -724,7 +827,8 @@ function pickBestCoverSlot(world, s, bb, preferRear = false, preferSector = null
     score += clamp(secPressure * 0.22 - Math.max(0, secUnits - 2) * 0.065, -0.20, 0.20);
 
     // Encourage dynamic forward push into choke lanes when threats are present
-    if (!preferRear && bb.totalThreats > 0 && slot.z < 11.2 && zCheck.minDist2 > 4.2 * 4.2) {
+    const fwdZ = hasLines ? (defZ - 1.5) : 11.2;
+    if (!preferRear && bb.totalThreats > 0 && (!hasLines || (world.currentZone || 0) === 0) && slot.z < fwdZ && zCheck.minDist2 > 4.2 * 4.2) {
       if (s.role === 'PYRO') score += clamp(1 - Math.abs(dT - 7.5) / 14, 0, 1) * 0.22;
       else if (s.role === 'FUS' || s.role === 'TAC' || s.role === 'HVY') score += 0.08;
     }
@@ -742,14 +846,14 @@ function pickBestCoverSlot(world, s, bb, preferRear = false, preferSector = null
       if (slot.kind === 'barricade' || slot.kind === 'corner') score += 0.07;
     } else if (s.role === 'PYRO') {
       if (slot.kind === 'flank' || slot.kind === 'corner') score += 0.12;
-      if (slot.z < 10.0) score += 0.08;
+      if (slot.z < defZ - 2.0) score += 0.08;
     } else if (s.role === 'EXO') {
       if (Math.abs(slot.x) < 10.0) score += 0.10;
       if (slot.kind === 'barricade' || slot.kind === 'corner') score += 0.06;
     } else if (s.role === 'SGT') {
-      if (Math.abs(slot.x) < 9.5 && slot.z >= 5.5 && slot.z <= 15.0) score += 0.11;
+      if (Math.abs(slot.x) < 9.5 && slot.z >= defZ - 7.0 && slot.z <= defZ + 4.0) score += 0.11;
     } else if (s.role === 'MED' || s.role === 'ING') {
-      if (slot.z >= 10.5 && slot.z <= 19.0) score += 0.09;
+      if (slot.z >= defZ - 2.0 && slot.z <= defZ + 8.0) score += 0.09;
     } else if (s.role === 'FUS') {
       if (slot.kind === 'barricade' || slot.kind === 'corner' || slot.kind === 'flank') score += 0.06;
     }
@@ -807,7 +911,7 @@ function pickBestCoverSlot(world, s, bb, preferRear = false, preferSector = null
   return bestSlot ? { slot: bestSlot, score: clamp(bestFinal, 0.2, 0.80) } : null;
 }
 
-function mirrorPlayerOrderIntent(s) {
+function mirrorPlayerOrderIntent(world, s) {
   const o = s.order;
   if (!o) return;
   if (o.type === 'move') {
@@ -815,11 +919,16 @@ function mirrorPlayerOrderIntent(s) {
     s.intentGoalX = o.x ?? null;
     s.intentGoalZ = o.z ?? null;
     s.intentTone = 'cover';
-  } else if (o.type === 'revive') {
-    s.intent = 'revive';
+  } else if (o.type === 'revive' || o.type === 'healMedbay') {
+    s.intent = o.type === 'healMedbay' ? 'healMedbay' : 'revive';
     s.intentGoalX = o.x ?? null;
     s.intentGoalZ = o.z ?? null;
     s.intentTone = 'rescue';
+  } else if (o.type === 'retreatZone') {
+    s.intent = 'retreat';
+    s.intentGoalX = o.x ?? null;
+    s.intentGoalZ = o.z ?? null;
+    s.intentTone = 'retreat';
   } else if (o.type === 'weld' || o.type === 'power' || o.type === 'barricade' || o.type === 'repairTower' || o.type === 'repairTank') {
     s.intent = o.type;
     s.intentGoalX = o.x ?? null;
@@ -831,9 +940,10 @@ function mirrorPlayerOrderIntent(s) {
     s.intentGoalZ = o.z ?? null;
     s.intentTone = 'support';
   } else if (o.type === 'resupplySelf') {
+    const fob = getFobDepot(world);
     s.intent = 'resupply';
-    s.intentGoalX = KEY_LOCATIONS.fobDepot.x;
-    s.intentGoalZ = KEY_LOCATIONS.fobDepot.z;
+    s.intentGoalX = fob.x;
+    s.intentGoalZ = fob.z;
     s.intentTone = 'support';
   }
 }
@@ -896,10 +1006,11 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
 
   // Respect player right-click orders until finished or cancelled
   if (s.order && s.order.source === 'player') {
-    mirrorPlayerOrderIntent(s);
+    mirrorPlayerOrderIntent(world, s);
     return;
   }
 
+  const midZ = (world?.mapDef?.defenseLines?.length > 0) ? (getCurrentDefenseZ(world) + 2.0) : 14.5;
   const inHazard = isNearHazard(world, s.x, s.z, 1.5);
   const crowded = countAlliesNear(world, s.id, s.x, s.z, 2.6) >= 2;
   const focusObj = bb.focusTargetObj && bb.focusTargetObj.alive ? bb.focusTargetObj : null;
@@ -907,7 +1018,7 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
     ? (bb.totalThreats > 0 && !hasLineOfSight(world, s.x, s.z, bb.threatX, bb.threatZ))
     : !hasLineOfSight(world, s.x, s.z, focusObj.x, focusObj.z);
   const urgentSector = findUnderdefendedHighPressureSector(bb);
-  const needSectorShift = Boolean(urgentSector && getSector(s.x, s.z) !== urgentSector && !s.order);
+  const needSectorShift = Boolean(urgentSector && getSector(s.x, s.z, midZ) !== urgentSector && !s.order);
 
   // Critical emergencies bypass decisionTimer & decisionLock (throttled via emergencyCooldown)
   const isCriticalEmergency = s.emergencyCooldown <= 0 && (
@@ -915,7 +1026,7 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
     (nearDangerDist < 4.2 && s.intent !== 'retreat') ||
     (s.panic && s.intent !== 'retreat') ||
     (s.ammo < 12 && s.order?.type !== 'resupplySelf') ||
-    (s.hp < s.maxHp * 0.36 && nearDangerDist < 6.5 && s.intent !== 'retreat') ||
+    (s.hp < s.maxHp * 0.36 && nearDangerDist < 6.5 && s.intent !== 'retreat' && s.order?.type !== 'healMedbay') ||
     (bb.downedAllies.length > 0 && s.role === 'MED' && s.order?.type !== 'revive')
   );
 
@@ -929,6 +1040,8 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
   const curOrder = s.order;
   if (curOrder && !isCriticalEmergency) {
     if (
+      curOrder.type === 'retreatZone' ||
+      curOrder.type === 'healMedbay' ||
       curOrder.type === 'reloadTurret' ||
       curOrder.type === 'revive' ||
       curOrder.type === 'power' ||
@@ -975,6 +1088,12 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
     }
   };
 
+  const bounds = getMapBounds(world);
+  const fob = getFobDepot(world);
+  const gen = getGenerator(world);
+  const defZ = getCurrentDefenseZ(world);
+  const southSafe = Number.isFinite(bounds.canalZ) ? bounds.canalZ - 2.5 : bounds.maxZ - 8;
+
   // 1) Survival / Retreat (also escape fusion vortexes / incoming rocks / burning cars)
   let retreatScore = 0;
   if (s.panic) {
@@ -993,7 +1112,7 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
   if (retreatScore > 0.42) {
     const rear = pickBestCoverSlot(world, s, bb, true);
     const rx = rear ? rear.slot.x : clamp(s.homeX, -9, 9);
-    const rz = rear ? rear.slot.z : clamp(Math.max(s.z + 6.5, 16.5), 12, 24.5);
+    const rz = rear ? rear.slot.z : clamp(Math.max(s.z + 6.5, defZ + 2.5), bounds.minZ + 10, southSafe);
     const rSlot = rear ? rear.slot.id : null;
     consider(
       'retreat',
@@ -1005,6 +1124,34 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
       rSlot,
       s.hp < s.maxHp * 0.35 ? { key: 'lowHp', tone: 'red', prio: 3 } : { key: 'retreat', tone: 'amber', prio: 2 }
     );
+  }
+
+  // 1b) Heal inside deployed Medbay when hp < 55% and safe
+  if (s.hp < s.maxHp * 0.55 && world.medbays && world.medbays.length > 0 && !s.panic) {
+    let bestMed = null;
+    let bestMedD2 = Infinity;
+    for (let i = 0; i < world.medbays.length; i++) {
+      const m = world.medbays[i];
+      if (!m || m.hp <= 0) continue;
+      if (isNearHazard(world, m.x, m.z, 1.0)) continue;
+      const mdanger = queryLocalZombieDanger(m.x, m.z, 5.5, bb);
+      if (mdanger.count >= 5) continue;
+      const d2 = dist2(s.x, s.z, m.x, m.z);
+      if (d2 < bestMedD2) { bestMedD2 = d2; bestMed = m; }
+    }
+    if (bestMed) {
+      const medScore = clamp(0.84 + (1 - s.hp / s.maxHp) * 0.14, 0.85, 0.97);
+      consider(
+        'healMedbay',
+        medScore,
+        { type: 'healMedbay', targetId: bestMed.id, x: bestMed.x, z: bestMed.z, source: 'ai' },
+        bestMed.x,
+        bestMed.z,
+        'rescue',
+        null,
+        null
+      );
+    }
   }
 
   // 2) Revive downed ally
@@ -1086,8 +1233,8 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
         'power',
         s.role === 'ING' ? 0.90 : 0.78,
         { type: 'power', source: 'ai' },
-        KEY_LOCATIONS.generator.x,
-        KEY_LOCATIONS.generator.z,
+        gen.x,
+        gen.z,
         'support',
         null,
         null
@@ -1148,11 +1295,12 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
       }
       for (let i = 0; i < world.barricades.length; i++) {
         const b = world.barricades[i];
-        if (b.built >= 1 && b.hp >= b.maxHp * 0.70) continue;
+        if (b.built >= 1 && b.hp >= b.maxHp * 0.75) continue;
         if (bb.claims.barricades.has(b.id) && !(curOrder?.type === 'barricade' && curOrder.targetId === b.id)) continue;
+        const barScore = b.kind === 'concrete' ? 0.74 : 0.68;
         consider(
           'barricade',
-          0.66,
+          barScore,
           { type: 'barricade', targetId: b.id, source: 'ai' },
           b.x,
           b.z,
@@ -1194,8 +1342,8 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
       'resupply',
       0.91,
       { type: 'resupplySelf', source: 'ai' },
-      KEY_LOCATIONS.fobDepot.x,
-      KEY_LOCATIONS.fobDepot.z,
+      fob.x,
+      fob.z,
       'support',
       null,
       { key: 'needAmmo', tone: 'amber', prio: 2 }
@@ -1205,8 +1353,8 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
       'resupply',
       0.70,
       { type: 'resupplySelf', source: 'ai' },
-      KEY_LOCATIONS.fobDepot.x,
-      KEY_LOCATIONS.fobDepot.z,
+      fob.x,
+      fob.z,
       'support',
       null,
       null
@@ -1271,8 +1419,11 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
   // 9) Calm / Prep patrol fallback
   if (world.phase === 'prep' || bb.totalThreats === 0) {
     const targetSec = s.assignedSector;
+    const hasLines = Boolean(world?.mapDef?.defenseLines?.length > 0);
     const patrolX = targetSec === 'west' ? -11.8 : (targetSec === 'east' ? 11.8 : clamp(s.homeX, -8, 8));
-    const patrolZ = targetSec === 'south' ? 15.8 : clamp(s.homeZ, 10.5, 16.0);
+    const patrolZ = hasLines
+      ? (defZ + (targetSec === 'south' ? 3.5 : 1.5))
+      : (targetSec === 'south' ? 15.8 : clamp(s.homeZ, 10.5, 16.0));
     const dPat = Math.hypot(patrolX - s.x, patrolZ - s.z);
     consider(
       'patrol',
@@ -1354,7 +1505,8 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
 
 function findNextWaypoint(world, sx, sz, tx, tz) {
   ensureNavGraph(world);
-  const n = NAV_NODES.length;
+  const nodes = activeNavNodes;
+  const n = nodes.length;
 
   let startIdx = -1;
   let startBest = Infinity;
@@ -1362,7 +1514,7 @@ function findNextWaypoint(world, sx, sz, tx, tz) {
   let goalBest = Infinity;
 
   for (let i = 0; i < n; i++) {
-    const node = NAV_NODES[i];
+    const node = nodes[i];
     const ds = dist2(sx, sz, node.x, node.z);
     if (ds < startBest && hasLineOfSight(world, sx, sz, node.x, node.z)) {
       startBest = ds;
@@ -1376,59 +1528,63 @@ function findNextWaypoint(world, sx, sz, tx, tz) {
   }
 
   if (startIdx < 0 || goalIdx < 0) return { x: tx, z: tz };
-  if (startIdx === goalIdx) return NAV_NODES[startIdx];
+  if (startIdx === goalIdx) return nodes[startIdx];
 
   for (let i = 0; i < n; i++) {
-    DIJK_DIST[i] = 1e9;
-    DIJK_PREV[i] = -1;
-    DIJK_USED[i] = 0;
+    dijkDist[i] = 1e9;
+    dijkPrev[i] = -1;
+    dijkUsed[i] = 0;
   }
-  DIJK_DIST[startIdx] = 0;
+  dijkDist[startIdx] = 0;
 
   for (let iter = 0; iter < n; iter++) {
     let u = -1;
     let bestD = 1e9;
     for (let i = 0; i < n; i++) {
-      if (!DIJK_USED[i] && DIJK_DIST[i] < bestD) {
-        bestD = DIJK_DIST[i];
+      if (!dijkUsed[i] && dijkDist[i] < bestD) {
+        bestD = dijkDist[i];
         u = i;
       }
     }
     if (u < 0 || u === goalIdx) break;
-    DIJK_USED[u] = 1;
-    const edges = NAV_ADJ[u];
+    dijkUsed[u] = 1;
+    const edges = activeNavAdj[u];
     for (let e = 0; e < edges.length; e++) {
       const { to, cost } = edges[e];
-      if (DIJK_USED[to]) continue;
+      if (dijkUsed[to]) continue;
       const nd = bestD + cost;
-      if (nd < DIJK_DIST[to]) {
-        DIJK_DIST[to] = nd;
-        DIJK_PREV[to] = u;
+      if (nd < dijkDist[to]) {
+        dijkDist[to] = nd;
+        dijkPrev[to] = u;
       }
     }
   }
 
-  if (DIJK_PREV[goalIdx] < 0) return { x: tx, z: tz };
+  if (dijkPrev[goalIdx] < 0) return { x: tx, z: tz };
   let cur = goalIdx;
-  while (DIJK_PREV[cur] !== -1 && DIJK_PREV[cur] !== startIdx) {
-    cur = DIJK_PREV[cur];
+  while (dijkPrev[cur] !== -1 && dijkPrev[cur] !== startIdx) {
+    cur = dijkPrev[cur];
   }
   // If already right on top of startIdx, advance to the next hop immediately
-  if (startBest < 2.2 * 2.2) return NAV_NODES[cur];
-  return NAV_NODES[startIdx];
+  if (startBest < 2.2 * 2.2) return nodes[cur];
+  return nodes[startIdx];
 }
 
-export function steerSoldierTowards(world, s, tx, tz, speed, dt, stopRadius, sepBuckets, SEP_RES, SEP_CELL, SEP_OFFSET) {
+export function steerSoldierTowards(world, s, tx, tz, speed, dt, stopRadius, sepBuckets, SEP_RES, SEP_CELL, SEP_OFFSET, sepGrid = null) {
   if (s.isElevated) return false;
   const dxGoal = tx - s.x;
   const dzGoal = tz - s.z;
   const dGoal = Math.hypot(dxGoal, dzGoal);
   if (!Number.isFinite(dGoal) || dGoal <= stopRadius) return false;
 
+  const bounds = getMapBounds(world);
+  const canalZ = Number.isFinite(bounds.canalZ) ? bounds.canalZ : 9999;
+  const bridgeHalfW = Number.isFinite(bounds.bridgeHalfW) ? bounds.bridgeHalfW : 10.2;
+
   // Macro urban waypoint when direct line is blocked by buildings or canal edge (cached 0.35s)
   let wx = tx;
   let wz = tz;
-  const crossesCanal = (s.z > 25.8 && Math.abs(s.x) > 9.5) || (tz > 26.2 && Math.abs(tx) > 9.5);
+  const crossesCanal = (s.z > canalZ - 1.2 && Math.abs(s.x) > bridgeHalfW - 0.7) || (tz > canalZ - 0.8 && Math.abs(tx) > bridgeHalfW - 0.7);
   if (crossesCanal || !hasLineOfSight(world, s.x, s.z, tx, tz)) {
     let cached = navWpCache.get(s);
     const goalMoved = !cached || dist2(cached.gx, cached.gz, tx, tz) > 6.25;
@@ -1538,15 +1694,20 @@ export function steerSoldierTowards(world, s, tx, tz, speed, dt, stopRadius, sep
     }
   }
 
-  // Danger from nearby zombies via sepBuckets (3x3 neighborhood), extra push vs chargers
+  // Danger from nearby zombies via sepBuckets (dynamic grid), extra push vs chargers/rats
   if (sepBuckets) {
-    const gx0 = clamp(Math.floor((s.x - 5.8 + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
-    const gx1 = clamp(Math.floor((s.x + 5.8 + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
-    const gz0 = clamp(Math.floor((s.z - 5.8 + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
-    const gz1 = clamp(Math.floor((s.z + 5.8 + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
+    const res = sepGrid ? sepGrid.res : SEP_RES;
+    const minX = sepGrid ? sepGrid.minX : -SEP_OFFSET;
+    const minZ = sepGrid ? sepGrid.minZ : -SEP_OFFSET;
+    const cellX = sepGrid ? sepGrid.cellX : SEP_CELL;
+    const cellZ = sepGrid ? sepGrid.cellZ : SEP_CELL;
+    const gx0 = clamp(Math.floor((s.x - 5.8 - minX) / cellX), 0, res - 1);
+    const gx1 = clamp(Math.floor((s.x + 5.8 - minX) / cellX), 0, res - 1);
+    const gz0 = clamp(Math.floor((s.z - 5.8 - minZ) / cellZ), 0, res - 1);
+    const gz1 = clamp(Math.floor((s.z + 5.8 - minZ) / cellZ), 0, res - 1);
     const dangerMult = s.intent === 'retreat' ? 0.95 : 0.42;
     for (let gz = gz0; gz <= gz1; gz++) {
-      const row = gz * SEP_RES;
+      const row = gz * res;
       for (let gx = gx0; gx <= gx1; gx++) {
         const cell = sepBuckets[row + gx];
         for (let i = 0; i < cell.length; i++) {
@@ -1571,18 +1732,40 @@ export function steerSoldierTowards(world, s, tx, tz, speed, dt, stopRadius, sep
     }
   }
 
-  // Danger from buildings, vehicles (burning cars get wide berth), tank, south canal, and map boundary
+  // Danger from buildings, concrete walls, vehicles (burning cars get wide berth), tank, canal, and map boundary
   const tk = world.tank;
+  const checkConcrete = dGoal > 2.2 && world.barricades && world.barricades.length > 0;
   for (let k = 0; k < STEER_DIRS; k++) {
     const px = s.x + DIR_COS[k] * 2.05;
     const pz = s.z + DIR_SIN[k] * 2.05;
-    if (Math.abs(px) > 35.4 || pz < -34.4 || pz > 36.4 || (pz > 26.4 && Math.abs(px) > 9.8)) {
+    if (px < bounds.minX + 1.1 || px > bounds.maxX - 1.1 || pz < bounds.minZ + 1.1 || pz > bounds.maxZ - 1.1 || (pz > canalZ - 0.6 && Math.abs(px) > bridgeHalfW - 0.4)) {
       DANGER[k] += 1.6;
       continue;
     }
     if (isInsideBuilding(world, px, pz, 0.58)) {
       DANGER[k] += 1.5;
       continue;
+    }
+    if (checkConcrete) {
+      const bxProbe = s.x + DIR_COS[k] * 1.45;
+      const bzProbe = s.z + DIR_SIN[k] * 1.45;
+      for (let bi = 0; bi < world.barricades.length; bi++) {
+        const b = world.barricades[bi];
+        if (b.kind !== 'concrete' || b.hp <= 0 || b.built < 0.4) continue;
+        if (s.order?.type === 'barricade' && s.order.targetId === b.id) continue;
+        const hl = (b.length || 2.2) * 0.5;
+        const bc = Math.cos(b.angle || 0);
+        const bs = Math.sin(b.angle || 0);
+        const lx = bxProbe - b.x;
+        const lz = bzProbe - b.z;
+        const proj = clamp(lx * bc + lz * bs, -hl, hl);
+        const ddx = bxProbe - (b.x + bc * proj);
+        const ddz = bzProbe - (b.z + bs * proj);
+        if (ddx * ddx + ddz * ddz < 0.92 * 0.92) {
+          DANGER[k] += 1.35;
+          break;
+        }
+      }
     }
     if (tk && tk.active && s.order?.type !== 'repairTank') {
       if (dist2(px, pz, tk.x, tk.z) < 3.1 * 3.1) {
@@ -1693,9 +1876,25 @@ function scoreZombieCandidate(world, zm, x, z, d2, range, coneCenter, halfArc, r
     else if (zm.type === 'runner') weight *= 0.82;
     else if (zm.type === 'spitter') weight *= 0.85;
     else if (zm.type === 'hazmat') weight *= 0.88;
+    else if (zm.type === 'rat') weight *= 0.86;
     else if (zm.type === 'crawler') weight *= 0.93;
     if ((isMg || role === 'HVY' || role === 'PYRO') && cellLen > 1) {
       weight *= clamp(1 - (cellLen - 1) * 0.055, 0.66, 1.0);
+    }
+  }
+
+  // Urgent priority against swarming rat zombies within 5.2m of a soldier or civilian
+  if (zm.type === 'rat') {
+    if (d < 5.2) {
+      weight *= 0.34;
+    } else if (bb) {
+      let ratNearCiv = false;
+      for (let i = 0; i < bb.activeCivs.length; i++) {
+        const cv = bb.activeCivs[i];
+        if (dist2(zm.x, zm.z, cv.x, cv.z) < 5.2 * 5.2) { ratNearCiv = true; break; }
+      }
+      if (ratNearCiv) weight *= 0.36;
+      else if (d < 10.5) weight *= 0.74;
     }
   }
 
@@ -1775,13 +1974,18 @@ export function pickTacticalTarget(world, x, z, range, coneCenter = null, halfAr
   };
 
   if (bb && bb.sepBuckets && range < 28) {
-    const { sepBuckets, SEP_RES, SEP_CELL, SEP_OFFSET } = bb;
-    const gx0 = clamp(Math.floor((x - range + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
-    const gx1 = clamp(Math.floor((x + range + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
-    const gz0 = clamp(Math.floor((z - range + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
-    const gz1 = clamp(Math.floor((z + range + SEP_OFFSET) / SEP_CELL), 0, SEP_RES - 1);
+    const { sepBuckets, sepGrid, SEP_RES, SEP_CELL, SEP_OFFSET } = bb;
+    const res = sepGrid ? sepGrid.res : SEP_RES;
+    const minX = sepGrid ? sepGrid.minX : -SEP_OFFSET;
+    const minZ = sepGrid ? sepGrid.minZ : -SEP_OFFSET;
+    const cellX = sepGrid ? sepGrid.cellX : SEP_CELL;
+    const cellZ = sepGrid ? sepGrid.cellZ : SEP_CELL;
+    const gx0 = clamp(Math.floor((x - range - minX) / cellX), 0, res - 1);
+    const gx1 = clamp(Math.floor((x + range - minX) / cellX), 0, res - 1);
+    const gz0 = clamp(Math.floor((z - range - minZ) / cellZ), 0, res - 1);
+    const gz1 = clamp(Math.floor((z + range - minZ) / cellZ), 0, res - 1);
     for (let gz = gz0; gz <= gz1; gz++) {
-      const row = gz * SEP_RES;
+      const row = gz * res;
       for (let gx = gx0; gx <= gx1; gx++) {
         const cell = sepBuckets[row + gx];
         const len = cell.length;

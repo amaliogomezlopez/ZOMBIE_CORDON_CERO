@@ -3,7 +3,7 @@ export const WORLD_HALF = WORLD_SIZE / 2;
 export const SIM_HZ = 20;
 export const SIM_DT = 1 / SIM_HZ;
 export const NOISE_RES = 28; // celda de 3m x 3m
-export const MAX_ZOMBIES = 440;
+export const MAX_ZOMBIES = 520;
 export const MAX_CRATERS = 28;
 export const MAX_BLOOD_DECALS = 180;
 export const MAX_DEBRIS = 220;
@@ -16,14 +16,20 @@ export const MUZZLE = {
 
 export const COSTS = {
   barricadeSegment: 10,
+  concreteWall: 35,
+  mine: 25,
   turret: 60,
+  drone: 70,
+  maxDrones: 3,
+  medbay: 80,
+  maxMedbays: 2,
   flare: 10,
   grenade: 40,
   airstrike: 95,
   recruitFus: 55,
   recruitSnp: 85,
   tank: 120,
-  maxTurrets: 3,
+  maxTurrets: 4,
   maxSoldiers: 22,
   supplyCooldown: 28,
 };
@@ -138,21 +144,22 @@ export const SQUAD_ROSTER = [
   { id: 's12', role: 'SNP', name: 'Duarte "Sombra"', hp: 95, maxHp: 95, ammo: 60, maxAmmo: 60, fireRate: 0.95, damage: 125, range: 38, speed: 4.0, spread: 0.008, noise: 0.92, x: 13.8, y: 4.5, z: 12.8, isElevated: true, postId: 'post-se', stance: 'hold' },
 ];
 
-// 10 arquetipos de zombi
+// 11 arquetipos de zombi
 export const ZOMBIE_TYPES = {
-  walker:   { hp: 84,  speed: 2.18, dmg: 10, bDmg: 11, scale: 1.00, color: 0x5c6661, eyeColor: 0xcfe8c8, label: 'Caminante' },
-  runner:   { hp: 54,  speed: 4.42, dmg: 12, bDmg: 10, scale: 0.94, color: 0x7e423d, eyeColor: 0xff8f78, label: 'Corredor' },
-  brute:    { hp: 390, speed: 1.68, dmg: 26, bDmg: 36, scale: 1.44, color: 0x3b4450, eyeColor: 0xffb347, label: 'Bruto' },
-  hazmat:   { hp: 104, speed: 1.92, dmg: 12, bDmg: 15, scale: 1.08, color: 0xe3b224, eyeColor: 0xfff08a, label: 'Hazmat' },
-  spitter:  { hp: 92,  speed: 1.92, dmg: 9,  bDmg: 15, scale: 1.02, color: 0x4ca64a, eyeColor: 0x9bff4d, range: 21.5, spitCooldown: 3.0, label: 'Escupidor' },
-  crawler:  { hp: 64,  speed: 3.60, dmg: 13, bDmg: 12, scale: 0.88, lowProfile: true, color: 0x5a4e48, eyeColor: 0xffcc99, label: 'Rastrero' },
-  screamer: { hp: 115, speed: 2.14, dmg: 11, bDmg: 11, scale: 1.06, color: 0x8f2842, eyeColor: 0xff4070, screamCooldown: 6.6, label: 'Aullador' },
-  charger:  { hp: 235, speed: 2.35, chargeSpeed: 9.8, dmg: 22, bDmg: 58, scale: 1.28, color: 0x6b2824, eyeColor: 0xff5a26, chargeCooldown: 6.2, label: 'Embestidor' },
-  hurler:   { hp: 165, speed: 1.85, dmg: 12, bDmg: 28, scale: 1.22, range: 27, hurlCooldown: 4.2, color: 0x4b5c42, eyeColor: 0xd9ff66, label: 'Lanzador' },
-  amalgam:  { hp: 980, speed: 1.48, dmg: 38, bDmg: 75, scale: 2.05, color: 0x441c2c, eyeColor: 0xff2f6d, label: 'Coloso' },
+  walker:   { hp: 84,   speed: 2.18, dmg: 10, bDmg: 11, scale: 1.00, color: 0x5c6661, eyeColor: 0xcfe8c8, label: 'Caminante' },
+  runner:   { hp: 54,   speed: 4.42, dmg: 12, bDmg: 10, scale: 0.94, color: 0x7e423d, eyeColor: 0xff8f78, label: 'Corredor' },
+  brute:    { hp: 640,  speed: 1.68, dmg: 26, bDmg: 36, scale: 1.44, color: 0x3b4450, eyeColor: 0xffb347, label: 'Bruto' },
+  hazmat:   { hp: 104,  speed: 1.92, dmg: 12, bDmg: 15, scale: 1.08, color: 0xe3b224, eyeColor: 0xfff08a, label: 'Hazmat' },
+  spitter:  { hp: 92,   speed: 1.92, dmg: 9,  bDmg: 15, scale: 1.02, color: 0x4ca64a, eyeColor: 0x9bff4d, range: 21.5, spitCooldown: 3.0, label: 'Escupidor' },
+  crawler:  { hp: 64,   speed: 3.60, dmg: 13, bDmg: 12, scale: 0.88, lowProfile: true, color: 0x5a4e48, eyeColor: 0xffcc99, label: 'Rastrero' },
+  screamer: { hp: 115,  speed: 2.14, dmg: 11, bDmg: 11, scale: 1.06, color: 0x8f2842, eyeColor: 0xff4070, screamCooldown: 6.6, label: 'Aullador' },
+  charger:  { hp: 380,  speed: 2.35, chargeSpeed: 9.8, dmg: 22, bDmg: 58, scale: 1.28, color: 0x6b2824, eyeColor: 0xff5a26, chargeCooldown: 6.2, label: 'Embestidor' },
+  hurler:   { hp: 165,  speed: 1.85, dmg: 12, bDmg: 28, scale: 1.22, range: 27, hurlCooldown: 4.2, color: 0x4b5c42, eyeColor: 0xd9ff66, label: 'Lanzador' },
+  amalgam:  { hp: 1650, speed: 1.48, dmg: 38, bDmg: 75, scale: 2.05, color: 0x441c2c, eyeColor: 0xff2f6d, label: 'Coloso' },
+  rat:      { hp: 24,   speed: 5.6,  dmg: 6,  bDmg: 4,  scale: 0.44, lowProfile: true, jumpHeight: 0.72, color: 0x3b2c2a, eyeColor: 0xff3b2f, label: 'Ratita' },
 };
 
-// 5 niveles masivos: 91, 142, 204, 286, 379 infectados
+// 5 niveles masivos: 107, 170, 241, 329, 437 infectados (+ ratitas de cadáveres grandes)
 export const WAVES = [
   {
     num: 1,
@@ -161,10 +168,10 @@ export const WAVES = [
     duration: 54,
     reward: 125,
     clockHour: 20.15,
-    counts: { walker: 42, runner: 20, brute: 3, hazmat: 5, spitter: 5, crawler: 10, screamer: 2, charger: 2, hurler: 2, amalgam: 0 },
+    counts: { walker: 48, runner: 24, brute: 4, hazmat: 6, spitter: 6, crawler: 12, screamer: 2, charger: 3, hurler: 2, amalgam: 0 },
     openGrates: true,
     blackout: false,
-    civs: 4,
+    civs: 6,
     radio: '¡Avenida norte y metro oeste en ruptura! CENTAURO-1 en ruta, sostened el cruce.',
   },
   {
@@ -174,10 +181,10 @@ export const WAVES = [
     duration: 60,
     reward: 150,
     clockHour: 21.6,
-    counts: { walker: 56, runner: 34, brute: 6, hazmat: 8, spitter: 8, crawler: 16, screamer: 4, charger: 5, hurler: 4, amalgam: 1 },
+    counts: { walker: 66, runner: 40, brute: 7, hazmat: 10, spitter: 10, crawler: 20, screamer: 5, charger: 6, hurler: 5, amalgam: 1 },
     openGrates: true,
     blackout: false,
-    civs: 5,
+    civs: 7,
     radio: '¡Las dos bocas de metro ceden! Detección de Embestidores, Lanzadores y un Coloso.',
   },
   {
@@ -187,11 +194,11 @@ export const WAVES = [
     duration: 66,
     reward: 175,
     clockHour: 23.3,
-    counts: { walker: 78, runner: 48, brute: 10, hazmat: 11, spitter: 13, crawler: 22, screamer: 6, charger: 8, hurler: 7, amalgam: 1 },
+    counts: { walker: 92, runner: 56, brute: 12, hazmat: 13, spitter: 15, crawler: 26, screamer: 7, charger: 10, hurler: 8, amalgam: 2 },
     openGrates: true,
     blackout: true,
-    civs: 5,
-    radio: '¡Se ha caído la subestación! Usad bengalas y reparad el generador.',
+    civs: 7,
+    radio: '¡Se ha caído la subestación! Reparad el generador o apoyad con drones.',
   },
   {
     num: 4,
@@ -200,11 +207,11 @@ export const WAVES = [
     duration: 72,
     reward: 210,
     clockHour: 1.25,
-    counts: { walker: 105, runner: 68, brute: 16, hazmat: 16, spitter: 18, crawler: 30, screamer: 9, charger: 12, hurler: 10, amalgam: 2 },
+    counts: { walker: 122, runner: 78, brute: 18, hazmat: 18, spitter: 20, crawler: 34, screamer: 10, charger: 14, hurler: 12, amalgam: 3 },
     openGrates: true,
     blackout: false,
-    civs: 4,
-    radio: '¡Horda masiva en los tres accesos! Granadas listas y priorizad Colosos y brutos.',
+    civs: 6,
+    radio: '¡Horda masiva en los accesos! Granadas listas y priorizad Colosos y brutos.',
   },
   {
     num: 5,
@@ -213,10 +220,10 @@ export const WAVES = [
     duration: 80,
     reward: 0,
     clockHour: 4.85,
-    counts: { walker: 136, runner: 88, brute: 22, hazmat: 22, spitter: 24, crawler: 42, screamer: 12, charger: 16, hurler: 14, amalgam: 3 },
+    counts: { walker: 156, runner: 102, brute: 25, hazmat: 26, spitter: 28, crawler: 48, screamer: 14, charger: 18, hurler: 16, amalgam: 4 },
     openGrates: true,
     blackout: false,
-    civs: 3,
+    civs: 4,
     extraction: true,
     radio: 'ÁGUILA-1 en descenso sobre el puente sur. ¡Sostened 80 segundos hasta embarcar!',
   },
@@ -232,7 +239,7 @@ export const BARKS = {
   grateOpen: ['¡SALEN DEL METRO!', '¡CERRAD LA REJILLA!'],
   grateSealed: ['Rejilla soldada', 'Metro sellado'],
   welding: ['Soldando...', 'Chispa fuera, cubridme'],
-  blackout: ['¡SIN LUZ! ¡BENGALAS!', '¡Apagón en el cruce!'],
+  blackout: ['¡SIN LUZ! ¡MANTENED LÍNEA!', '¡Apagón en el cruce!'],
   powerFixed: ['¡Corriente restaurada!', 'Farolas en línea'],
   downed: ['¡MÉDICO! ¡CAÍDO!', '¡Me han dado! ¡Ayuda!'],
   revived: ['¡De pie, gracias!', 'Estabilizado, sigue'],
@@ -282,4 +289,14 @@ export const BARKS = {
   pyroFire: ['¡Purgando con fuego!', '¡Que ardan!', '¡Línea incendiaria activa!'],
   crouch: ['Agachando perfil', 'Bajo cobertura', 'Rodilla en tierra'],
   prone: ['Cuerpo a tierra', 'Perfil mínimo', '¡Rastreo bajo!'],
+  grenadeCluster: ['¡Lanzando fragmentación!', '¡Granada al grupo!', '¡Fuego en el agujero!'],
+  droneDeploy: ['¡Dron centinela en el aire!', 'Apoyo aéreo ligero en línea'],
+  medbayHeal: ['¡Puesto médico operativo!', 'Curando bajas en el radio'],
+  mineBoom: ['¡Mina detonada!', '¡Trampa activada!'],
+  ratsBurst: ['¡RATAS SALIENDO DEL CUERPO!', '¡Enjambre bajo, fuego al suelo!'],
+  lineBreached: ['¡LÍNEA ROTA! ¡Replegad!', '¡Han atravesado la barrera!'],
+  retreatZone: ['¡RETIRADA A LA SIGUIENTE LÍNEA!', '¡Ceded metros, salvad el puente!'],
+  civFlee: ['¡Corre, civil, al puente!', '¡Vienen por aquí, huida!'],
+  civSaved: ['¡Civil evacuado con éxito!', '¡Uno más a salvo!'],
+  concreteBuilt: ['Muro de hormigón asegurado', 'Barrera pesada en posición'],
 };

@@ -200,6 +200,16 @@
       <div class="district-mark"><i></i> OPERACIÓN · SECTOR 04</div>
       <h1 class="briefing-title">Cordón <span>Cero</span></h1>
       <p class="briefing-lead">Protege el puente y evacúa a los civiles. Resiste cinco oleadas hasta que llegue <strong>Águila-1.</strong></p>
+      <div class="map-selector" role="group" aria-label="Seleccionar sector de operaciones">
+        <button type="button" class="map-pill active" data-map="encrucijada" aria-pressed="true">
+          <strong>Mapa 1 · Encrucijada</strong>
+          <span>2 calles, defensa 360°</span>
+        </button>
+        <button type="button" class="map-pill" data-map="corredor" aria-pressed="false">
+          <strong>Mapa 2 · Avenida Larga</strong>
+          <span>retirada escalonada A→B→C</span>
+        </button>
+      </div>
       <div class="briefing-actions">
         <button id="btn-start" class="btn-primary" disabled>
           <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 2l16 10L5 22z"/></svg>
@@ -234,6 +244,10 @@
       <button id="btn-send-now" class="hud-btn accent" title="Lanzar siguiente horda ahora y ganar suministros">
         Adelantar
       </button>
+      <div class="map-switch" role="group" aria-label="Cambiar mapa">
+        <button type="button" class="map-mini-btn active" data-map="encrucijada" aria-pressed="true" title="Mapa 1 · Encrucijada (2 calles, defensa 360°)">M1</button>
+        <button type="button" class="map-mini-btn" data-map="corredor" aria-pressed="false" title="Mapa 2 · Avenida Larga (retirada escalonada A→B→C)">M2</button>
+      </div>
     </div>
 
     <div class="hud-group hud-stats">
@@ -260,6 +274,10 @@
       <div class="hud-cell stat-cell tier-cell" title="Nivel de armamento del pelotón (NV.1–NV.5)">
         <span class="cell-label">ARMAS</span>
         <strong id="hud-tier" class="mono">NV.1</strong>
+      </div>
+      <div class="hud-cell stat-cell zone-cell" title="Línea defensiva activa">
+        <span class="cell-label">ZONA</span>
+        <strong id="hud-zone" class="mono cyan">CRUCE</strong>
       </div>
       <div class="hud-cell stat-cell">
         <span class="cell-label">RELOJ</span>
@@ -330,25 +348,54 @@
           <span class="tool-key" id="key-barricade">B · 10</span>
           <span class="tool-name">Barricada</span>
         </button>
+        <button data-tool="concreteWall" class="tool-btn fortify" title="Levantar muro de hormigón pesado (N)">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 19h18l-2-6-1-7H6L5 13l-2 6z"/>
+            <path d="M5 13h14M12 6v13M8 13v6M16 13v6"/>
+          </svg>
+          <span class="tool-key" id="key-concrete">N · 35</span>
+          <span class="tool-name">Muro H.</span>
+        </button>
         <button data-tool="turret" class="tool-btn" title="Colocar torreta centinela de 500 balas (T · máx 3)">
           <span class="tool-key" id="key-turret">T · 60</span>
           <span class="tool-name">Torreta</span>
-        </button>
-        <button data-tool="flare" class="tool-btn" title="Lanzar bengala roja: ilumina y desvía horda (F)">
-          <span class="tool-key" id="key-flare">F · 10</span>
-          <span class="tool-name">Bengala</span>
         </button>
         <button data-tool="weld" class="tool-btn" title="Ordenar sellar metro o reparar generador/barricada (R)">
           <span class="tool-key">R</span>
           <span class="tool-name">Soldar</span>
         </button>
+        <button data-tool="mine" class="tool-btn danger" title="Plantar mina antipersonal explosiva en la calle (M)">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <ellipse cx="12" cy="16" rx="8" ry="3.5"/>
+            <path d="M7 15v-2.5c0-1.4 2.2-2.5 5-2.5s5 1.1 5 2.5V15"/>
+            <path d="M12 4v3M6.5 6.5l2 2M17.5 6.5l-2 2"/>
+          </svg>
+          <span class="tool-key" id="key-mine">M · 25</span>
+          <span class="tool-name">Minas</span>
+        </button>
+        <button data-tool="drone" class="tool-btn tech" title="Desplegar dron de ataque autónomo AVISPA (O)">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="5.5" cy="6.5" r="3"/>
+            <circle cx="18.5" cy="6.5" r="3"/>
+            <circle cx="5.5" cy="17.5" r="3"/>
+            <circle cx="18.5" cy="17.5" r="3"/>
+            <path d="M7.6 8.6l2.4 2.4m6.4-2.4-2.4 2.4m-6.4 4.4 2.4-2.4m6.4 2.4-2.4-2.4"/>
+            <rect x="9.5" y="10" width="5" height="4" rx="1.2"/>
+          </svg>
+          <span class="tool-key" id="key-drone">O · 70</span>
+          <span class="tool-name">Dron</span>
+        </button>
+        <button data-tool="medbay" class="tool-btn med" title="Desplegar hospital de campaña para curar heridos (P)">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3.5" y="5" width="17" height="15" rx="2"/>
+            <path d="M12 9v7M8.5 12.5h7"/>
+          </svg>
+          <span class="tool-key" id="key-medbay">P · 80</span>
+          <span class="tool-name">Hospital</span>
+        </button>
         <button data-tool="supply" class="tool-btn" title="Llamar camión de suministros al FOB (Shift+S · 28 s de espera)">
           <span class="tool-key">⇧S</span>
           <span class="tool-name">Convoy</span>
-        </button>
-        <button data-tool="airstrike" class="tool-btn danger" title="Ataque de napalm táctico en un punto (G)">
-          <span class="tool-key" id="key-airstrike">G · 75</span>
-          <span class="tool-name">Napalm</span>
         </button>
         <button data-tool="recruitSniper" class="tool-btn recruit" title="Reclutar Francotirador (SNP) en punto o nido elevado libre (K)">
           <span class="tool-key" id="key-sniper">K · 85</span>
@@ -358,9 +405,9 @@
           <span class="tool-key" id="key-rifle">J · 55</span>
           <span class="tool-name">Refuerzo</span>
         </button>
-        <button data-tool="grenade" class="tool-btn danger" title="Lanzar granada / carga C4 explosiva donde hagas clic (X)">
-          <span class="tool-key" id="key-grenade">X · 30</span>
-          <span class="tool-name">Granada</span>
+        <button data-tool="airstrike" class="tool-btn danger" title="Ataque de napalm táctico en un punto (G)">
+          <span class="tool-key" id="key-airstrike">G · 95</span>
+          <span class="tool-name">Napalm</span>
         </button>
       </div>
       <div class="tool-divider"></div>
@@ -441,6 +488,7 @@
         <div class="aar-actions">
           <button id="btn-retry-level" class="btn-primary hidden">Reintentar Nivel 1</button>
           <button id="btn-restart" class="btn-secondary">Reiniciar desde Nivel 1</button>
+          <button id="btn-aar-switch-map" type="button" class="btn-secondary" title="Cambiar al otro mapa">Mapa 2 · Avenida</button>
         </div>
       </div>
       <div class="aar-body">
