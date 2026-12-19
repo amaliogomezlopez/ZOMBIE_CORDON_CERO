@@ -6,6 +6,21 @@
 
 import { StreetAmbience, seamlessLoop } from './ambience.js';
 
+const VOLUME_STORAGE_KEY = 'cordon_cero_volume';
+
+function loadSavedVolume() {
+  try {
+    if (typeof localStorage === 'undefined') return 1.0;
+    const raw = localStorage.getItem(VOLUME_STORAGE_KEY);
+    if (raw === null || raw === '') return 1.0;
+    const num = Number(raw);
+    if (!Number.isFinite(num)) return 1.0;
+    return Math.max(0, Math.min(1, num));
+  } catch {
+    return 1.0;
+  }
+}
+
 const GUN_MIX = {
   rifle: { gap: 0.055, volume: 0.42, echo: 0.22 },
   pistol: { gap: 0.072, volume: 0.35, echo: 0.18 },
@@ -58,6 +73,8 @@ export class ZoomAudioEngine {
   constructor() {
     this.ctx = null;
     this.enabled = true;
+    this.baseGain = 0.56;
+    this.volume = loadSavedVolume();
     this.initialized = false;
     this.loadingStarted = false;
     this.loadedCount = 0;
@@ -132,7 +149,7 @@ export class ZoomAudioEngine {
 
     // Master + compresor/limitador suave para mantener pegada sin clip con horda y explosiones
     this.master = this.ctx.createGain();
-    this.master.gain.value = this.enabled ? 0.56 : 0.0;
+    this.master.gain.value = this.enabled ? this.baseGain * this.volume : 0.0;
     this.master.connect(this.ctx.destination);
 
     this.compressor = this.ctx.createDynamicsCompressor();
@@ -447,6 +464,29 @@ export class ZoomAudioEngine {
     }
   }
 
+  getVolume() {
+    return this.volume;
+  }
+
+  setVolume(v) {
+    const num = Number(v);
+    if (!Number.isFinite(num)) return this.volume;
+    this.volume = Math.max(0, Math.min(1, num));
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(VOLUME_STORAGE_KEY, String(this.volume));
+      }
+    } catch {}
+    if (this.master && this.ctx) {
+      this.master.gain.setTargetAtTime(
+        this.enabled ? this.baseGain * this.volume : 0.0,
+        this.ctx.currentTime,
+        0.03
+      );
+    }
+    return this.volume;
+  }
+
   setEnabled(on) {
     this.enabled = Boolean(on);
     if (!this.enabled && this.ctx) this._silenceScene();
@@ -455,7 +495,7 @@ export class ZoomAudioEngine {
       if (this.enabled && this.ctx.state === 'suspended') {
         this.ctx.resume?.().catch(() => {});
       }
-      this.master.gain.setTargetAtTime(this.enabled ? 0.56 : 0.0, this.ctx.currentTime, 0.05);
+      this.master.gain.setTargetAtTime(this.enabled ? this.baseGain * this.volume : 0.0, this.ctx.currentTime, 0.05);
     }
   }
 

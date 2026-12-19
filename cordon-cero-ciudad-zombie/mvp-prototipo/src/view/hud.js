@@ -39,7 +39,52 @@ const shortState = {
   'A hospital':'Hospital', 'Curándose':'Curando', 'Lanzando granada':'¡Granada!',
   'Retirada zona':'Repliegue', 'A línea B':'Línea B', 'A línea C':'Línea C',
   'Muro listo':'Muro OK',
+  'Pidiendo apoyo':'Radio', 'Arrastrando':'Arrastra', 'Siendo arrastrado':'Rescate',
+  'Repliegue herido':'Herido', 'Proteg. VIP':'Escolta', 'Devorado':'¡Atacado!',
+  'Rastreando sector':'Rastreo', 'Rastreando blanco':'Blanco', 'Apoyo aéreo':'Apoyo',
+  'A rescate':'Rescate', '¡Soltado!':'Alerta', 'Fuego pesado':'Pesado', 'Rayo EXO':'EXO',
 };
+
+function getAccuracyTier(acc) {
+  if (!Number.isFinite(acc)) return '';
+  if (acc >= 0.82) return 'Élite';
+  if (acc >= 0.70) return 'Vet.';
+  if (acc >= 0.60) return 'Tirador';
+  return 'Novato';
+}
+
+function getSoldierTooltipSig(s) {
+  const accPct = Number.isFinite(s.accuracy) ? Math.round(s.accuracy * 100) : '';
+  return `${s.role}|${s.name}|${s.rankTitle || ''}|${s.isVIP ? 1 : 0}|${s.isElevated ? 1 : 0}|${accPct}|${s.headshots || 0}`;
+}
+
+function formatSoldierTooltip(s) {
+  const parts = [`${s.role} · ${s.name}`];
+  if (s.rankTitle) parts.push(s.rankTitle);
+  if (s.isVIP) parts.push('VIP');
+  if (s.isElevated) parts.push('Azotea +4.5m');
+  if (Number.isFinite(s.accuracy)) {
+    parts.push(`Prec. ${getAccuracyTier(s.accuracy)} (${Math.round(s.accuracy * 100)}%)`);
+  }
+  if (Number.isFinite(s.headshots) && s.headshots > 0) {
+    parts.push(`${s.headshots} HS`);
+  }
+  parts.push('Doble clic o ojo para 1ª Persona');
+  return parts.join(' · ');
+}
+
+function loadInitialVolume() {
+  try {
+    if (typeof localStorage === 'undefined') return 1.0;
+    const raw = localStorage.getItem('cordon_cero_volume');
+    if (raw === null || raw === '') return 1.0;
+    const num = Number(raw);
+    if (!Number.isFinite(num)) return 1.0;
+    return Math.max(0, Math.min(1, num));
+  } catch {
+    return 1.0;
+  }
+}
 
 function createEcgBuffer(size, fillVal) {
   const data = new Float32Array(size);
@@ -84,6 +129,13 @@ export class TacticalHUD {
       btnPause: document.getElementById('btn-pause'),
       btnTac: document.getElementById('btn-tacview'),
       btnAudio: document.getElementById('btn-audio'),
+      volumeControl: document.getElementById('volume-control'),
+      btnVolume: document.getElementById('btn-volume'),
+      volumeLabel: document.getElementById('volume-label'),
+      volumePopover: document.getElementById('volume-popover'),
+      volumePct: document.getElementById('volume-pct'),
+      volumeSlider: document.getElementById('volume-slider'),
+      btnVolumeMute: document.getElementById('btn-volume-mute'),
       btnSendNow: document.getElementById('btn-send-now'),
       btnCamGround: document.getElementById('btn-cam-ground'),
       btnAuto: document.getElementById('btn-order-auto'),
@@ -136,6 +188,10 @@ export class TacticalHUD {
       speed: Number(btn.dataset.speed),
     }));
     this.mapBtns = [...document.querySelectorAll('[data-map]')];
+    this.volumePresets = [...document.querySelectorAll('[data-vol-preset]')];
+    this.volumeLevel = loadInitialVolume();
+    this.audioEnabled = true;
+    this.volumeOpen = false;
     this.activeMapId = 'encrucijada';
     this.lastAppliedMapId = '';
     this.lastZoneTxt = '';
@@ -169,6 +225,7 @@ export class TacticalHUD {
     outfitDock(document.getElementById('tool-dock'));
     this.syncCostLabels();
     this.setActiveMap(this.activeMapId);
+    this.setVolumeUI(this.volumeLevel, false);
     this.bindControls();
   }
 
@@ -224,6 +281,50 @@ export class TacticalHUD {
     document.getElementById('btn-pause').addEventListener('click', () => this.cb.onTogglePause());
     document.getElementById('btn-tacview').addEventListener('click', () => this.cb.onToggleTac());
     document.getElementById('btn-audio').addEventListener('click', () => this.cb.onToggleAudio());
+    this.el.btnVolume?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      this.setVolumePopoverOpen(!this.volumeOpen);
+    });
+    this.el.volumePopover?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+    });
+    this.el.volumeSlider?.addEventListener('input', () => {
+      const vol01 = Math.max(0, Math.min(1, Number(this.el.volumeSlider.value) / 100));
+      this.setVolumeUI(vol01, !this.audioEnabled);
+      if (this.cb.onSetVolume) {
+        this.cb.onSetVolume(vol01);
+      } else {
+        try { localStorage.setItem('cordon_cero_volume', String(vol01)); } catch {}
+      }
+    });
+    for (const btn of this.volumePresets) {
+      btn.addEventListener('click', () => {
+        const vol01 = Math.max(0, Math.min(1, Number(btn.dataset.volPreset)));
+        if (!this.audioEnabled && this.cb.onToggleAudio) {
+          this.cb.onToggleAudio();
+        }
+        this.setVolumeUI(vol01, !this.audioEnabled);
+        if (this.cb.onSetVolume) {
+          this.cb.onSetVolume(vol01);
+        } else {
+          try { localStorage.setItem('cordon_cero_volume', String(vol01)); } catch {}
+        }
+      });
+    }
+    this.el.btnVolumeMute?.addEventListener('click', () => {
+      this.cb.onToggleAudio?.();
+    });
+    document.addEventListener('pointerdown', (ev) => {
+      if (this.volumeOpen && this.el.volumeControl && !this.el.volumeControl.contains(ev.target)) {
+        this.setVolumePopoverOpen(false);
+      }
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (this.volumeOpen && ev.key === 'Escape') {
+        this.setVolumePopoverOpen(false);
+        this.el.btnVolume?.focus();
+      }
+    });
     document.getElementById('btn-retry-level').addEventListener('click', () => this.cb.onRetryLevel());
     document.getElementById('btn-restart').addEventListener('click', () => this.cb.onRestart());
     this.el.btnAarSwitchMap?.addEventListener('click', () => {
@@ -310,10 +411,12 @@ export class TacticalHUD {
       card.className = `unit-card${s.isElevated ? ' elevated' : ''}`;
       card.setAttribute('role', 'button');
       card.setAttribute('tabindex', '0');
-      card.setAttribute('title', `${s.role} · ${s.name}${s.isElevated ? ' (Azotea +4.5m)' : ''} · Doble clic o ojo para 1ª Persona`);
+      const tooltipSig = getSoldierTooltipSig(s);
+      card.setAttribute('title', formatSoldierTooltip(s));
       const callsign = s.name.replace(/^(Sold\. |Cabo |Art\. |Piro |Exo |Franco |Méd\. |Ing\. )/, '').split(' "')[0];
       card.innerHTML = `
         <i class="portrait ${roleCls}" aria-hidden="true"></i>
+        <span class="vip-pip${s.isVIP ? '' : ' hidden'}" aria-hidden="true" title="Oficial VIP · Solicita apoyo aéreo">★</span>
         <div class="unit-head">
           <span class="unit-role ${roleCls}">${s.role}</span>
           <span class="unit-name">${callsign}</span>
@@ -359,6 +462,7 @@ export class TacticalHUD {
         ammoBar: card.querySelector('.bar-ammo > div'),
         state: card.querySelector('.unit-state'),
         grenadePip: card.querySelector('.grenade-pip'),
+        vipPip: card.querySelector('.vip-pip'),
         lastSelected: null,
         lastFpvTarget: null,
         lastDowned: null,
@@ -367,6 +471,10 @@ export class TacticalHUD {
         lastElevated: null,
         lastPosture: null,
         lastGrenadeReady: null,
+        lastIsVip: Boolean(s.isVIP),
+        lastBeingEaten: null,
+        lastCallingStrike: null,
+        lastTooltipSig: tooltipSig,
         lastBpmInt: null,
         lastBpmCls: null,
         lastHpPct: null,
@@ -473,9 +581,53 @@ export class TacticalHUD {
     }
   }
 
+  setVolumePopoverOpen(open) {
+    const next = Boolean(open);
+    this.volumeOpen = next;
+    this.el.volumePopover?.classList.toggle('hidden', !next);
+    this.el.btnVolume?.setAttribute('aria-expanded', next ? 'true' : 'false');
+    this.el.btnVolume?.classList.toggle('active', next);
+  }
+
+  setVolumeUI(vol01, muted = !this.audioEnabled) {
+    const num = Number(vol01);
+    const clamped = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : this.volumeLevel;
+    this.volumeLevel = clamped;
+    this.audioEnabled = !muted;
+    const pct = Math.round(clamped * 100);
+    const effectiveMuted = Boolean(muted);
+    const isSilent = effectiveMuted || pct === 0;
+    if (this.el.volumeSlider) {
+      this.el.volumeSlider.value = String(pct);
+      this.el.volumeSlider.style.setProperty('--vol-fill', `${pct}%`);
+    }
+    if (this.el.volumePct) setText(this.el.volumePct, effectiveMuted ? 'MUTE' : `${pct}%`);
+    if (this.el.volumeLabel) setText(this.el.volumeLabel, effectiveMuted ? '0%' : `${pct}%`);
+    if (this.el.btnVolume) {
+      this.el.btnVolume.classList.toggle('muted', isSilent);
+      this.el.btnVolume.classList.toggle('low', !isSilent && pct <= 45);
+      this.el.btnVolume.classList.toggle('active', this.volumeOpen);
+    }
+    if (this.el.volumePopover) {
+      this.el.volumePopover.classList.toggle('is-muted', effectiveMuted);
+    }
+    if (this.el.btnVolumeMute) {
+      this.el.btnVolumeMute.classList.toggle('active', effectiveMuted);
+      this.el.btnVolumeMute.setAttribute('aria-pressed', effectiveMuted ? 'true' : 'false');
+      setText(this.el.btnVolumeMute, effectiveMuted ? 'ACTIVAR' : 'MUTE');
+    }
+    for (const btn of this.volumePresets) {
+      const target = Math.round(Number(btn.dataset.volPreset) * 100);
+      btn.classList.toggle('active', !effectiveMuted && target === pct);
+    }
+  }
+
   setAudioState(on) {
-    this.el.btnAudio.classList.toggle('active', on);
-    setText(this.el.btnAudio, on ? 'SFX' : 'MUTE');
+    const enabled = Boolean(on);
+    this.audioEnabled = enabled;
+    this.el.btnAudio.classList.toggle('active', enabled);
+    setText(this.el.btnAudio, enabled ? 'SFX' : 'MUTE');
+    this.setVolumeUI(this.volumeLevel, !enabled);
   }
 
   getHordeCount(world) {
@@ -692,6 +844,26 @@ export class TacticalHUD {
           ref.lastDowned = isDowned;
           ref.card.classList.toggle('downed', isDowned);
         }
+        const beingEaten = Boolean(isDowned && (s.devourProgress || 0) > 0.05);
+        if (ref.lastBeingEaten !== beingEaten) {
+          ref.lastBeingEaten = beingEaten;
+          ref.card.classList.toggle('being-eaten', beingEaten);
+        }
+        const callingStrike = Boolean(s.alive && (s.airstrikeCallTimer || 0) > 0);
+        if (ref.lastCallingStrike !== callingStrike) {
+          ref.lastCallingStrike = callingStrike;
+          ref.card.classList.toggle('calling-strike', callingStrike);
+        }
+        const isVip = Boolean(s.isVIP);
+        if (ref.vipPip && ref.lastIsVip !== isVip) {
+          ref.lastIsVip = isVip;
+          ref.vipPip.classList.toggle('hidden', !isVip);
+        }
+        const tooltipSig = getSoldierTooltipSig(s);
+        if (ref.lastTooltipSig !== tooltipSig) {
+          ref.lastTooltipSig = tooltipSig;
+          ref.card.setAttribute('title', formatSoldierTooltip(s));
+        }
         const isAlive = Boolean(s.alive);
         if (ref.lastAlive !== isAlive) {
           ref.lastAlive = isAlive;
@@ -758,7 +930,11 @@ export class TacticalHUD {
           ref.ammoBar.style.background = ammoBg;
         }
 
-        const stateText = !isAlive ? 'KIA' : (s.downed ? 'CAÍDO' : (shortState[s.state] || s.state));
+        const stateText = !isAlive
+          ? 'KIA'
+          : (s.downed
+            ? (beingEaten ? '¡Atacado!' : 'CAÍDO')
+            : (shortState[s.state] || s.state));
         if (ref.lastStateText !== stateText) {
           ref.lastStateText = stateText;
           setText(ref.state, stateText);
@@ -1045,6 +1221,43 @@ export class TacticalHUD {
         if (!ev || ev.done || ev.x == null || ev.z == null) continue;
         const pt = scene.projectToScreen(ev.x, (ev.y || 0) + 2.7, ev.z);
         if (pt) add(pt, 'world-tag fusion', '¡FUSIÓN!');
+      }
+    }
+
+    if (Array.isArray(world.pendingAirstrikes)) {
+      for (const a of world.pendingAirstrikes) {
+        if (!a || a.x == null || a.z == null) continue;
+        const delay = Math.max(0, Number(a.delay) || 0);
+        const pt = scene.projectToScreen(a.x, 1.2, a.z);
+        if (pt) add(pt, 'world-tag airstrike-target', `ATAQUE · ${delay.toFixed(1)}s`);
+      }
+    }
+
+    if (Array.isArray(world.soldiers)) {
+      for (const s of world.soldiers) {
+        if (!s || !s.alive) continue;
+        const baseH = (s.y || 0) + (s.downed ? 1.45 : 2.35);
+        if (s.downed && (s.devourProgress || 0) > 0.1) {
+          const pt = scene.projectToScreen(s.x, baseH, s.z);
+          if (pt) add(pt, 'world-tag soldier-devoured', '¡DEVORADO!');
+        } else if (s.draggedBy) {
+          const pt = scene.projectToScreen(s.x, baseH, s.z);
+          if (pt) add(pt, 'world-tag soldier-rescue', 'RESCATE');
+        } else if ((s.airstrikeCallTimer || 0) > 0) {
+          const pt = scene.projectToScreen(s.x, baseH + 0.1, s.z);
+          if (pt) add(pt, 'world-tag soldier-comms', 'COMMS · APOYO');
+        } else if (
+          s.isVIP &&
+          (
+            s.downed ||
+            s.panic ||
+            (s.devourProgress || 0) > 0.05 ||
+            (s.maxHp > 0 && s.hp < s.maxHp * 0.75)
+          )
+        ) {
+          const pt = scene.projectToScreen(s.x, baseH, s.z);
+          if (pt) add(pt, 'world-tag soldier-vip', 'VIP');
+        }
       }
     }
 

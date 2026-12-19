@@ -100,11 +100,11 @@ export const STREET_LAMPS = [
 ];
 
 export const SOLDIER_TEMPLATES = {
-  FUS: { hp: 105, maxHp: 105, ammo: 130, maxAmmo: 130, fireRate: 2.9, damage: 22, range: 19.5, speed: 4.4, spread: 0.062, noise: 0.56 },
-  SNP: { hp: 95, maxHp: 95, ammo: 60, maxAmmo: 60, fireRate: 0.95, damage: 125, range: 38, speed: 4.0, spread: 0.008, noise: 0.92 },
-  HVY: { hp: 138, maxHp: 138, ammo: 96, maxAmmo: 96, fireRate: 1.65, damage: 46, range: 15.5, speed: 3.9, spread: 0.13, noise: 0.88, splash: 2.2 },
-  PYRO: { hp: 122, maxHp: 122, ammo: 180, maxAmmo: 180, fireRate: 8.5, damage: 13, range: 9.2, speed: 4.3, spread: 0.24, noise: 0.72, cone: 0.42 },
-  EXO: { hp: 108, maxHp: 108, ammo: 45, maxAmmo: 45, fireRate: 0.72, damage: 195, range: 34, speed: 3.85, spread: 0.012, noise: 1.0, pierceCount: 3 },
+  FUS:  { hp: 105, maxHp: 105, ammo: 130, maxAmmo: 130, fireRate: 2.9,  damage: 22,  range: 19.5, speed: 4.4,  spread: 0.062, noise: 0.56, rank: 1, rankTitle: 'Soldado',  isVIP: false, radioOfficer: false, accuracy: 0.63 },
+  SNP:  { hp: 95,  maxHp: 95,  ammo: 60,  maxAmmo: 60,  fireRate: 0.95, damage: 125, range: 38,   speed: 4.0,  spread: 0.008, noise: 0.92, rank: 3, rankTitle: 'Veterano', isVIP: false, radioOfficer: false, accuracy: 0.90 },
+  HVY:  { hp: 138, maxHp: 138, ammo: 96,  maxAmmo: 96,  fireRate: 1.65, damage: 46,  range: 15.5, speed: 3.9,  spread: 0.13,  noise: 0.88, splash: 2.2, rank: 3, rankTitle: 'Veterano', isVIP: false, radioOfficer: false, accuracy: 0.68 },
+  PYRO: { hp: 122, maxHp: 122, ammo: 180, maxAmmo: 180, fireRate: 8.5,  damage: 13,  range: 9.2,  speed: 4.3,  spread: 0.24,  noise: 0.72, cone: 0.42, rank: 2, rankTitle: 'Cabo', isVIP: false, radioOfficer: false, accuracy: 0.66 },
+  EXO:  { hp: 108, maxHp: 108, ammo: 45,  maxAmmo: 45,  fireRate: 0.72, damage: 195, range: 34,   speed: 3.85, spread: 0.012, noise: 1.0,  pierceCount: 3, rank: 3, rankTitle: 'Veterano', isVIP: false, radioOfficer: false, accuracy: 0.87 },
 };
 
 export const RECRUIT_NAMES = [
@@ -146,17 +146,17 @@ export const SQUAD_ROSTER = [
 
 // 11 arquetipos de zombi
 export const ZOMBIE_TYPES = {
-  walker:   { hp: 84,   speed: 2.18, dmg: 10, bDmg: 11, scale: 1.00, color: 0x5c6661, eyeColor: 0xcfe8c8, label: 'Caminante' },
-  runner:   { hp: 54,   speed: 4.42, dmg: 12, bDmg: 10, scale: 0.94, color: 0x7e423d, eyeColor: 0xff8f78, label: 'Corredor' },
-  brute:    { hp: 640,  speed: 1.68, dmg: 26, bDmg: 36, scale: 1.44, color: 0x3b4450, eyeColor: 0xffb347, label: 'Bruto' },
-  hazmat:   { hp: 104,  speed: 1.92, dmg: 12, bDmg: 15, scale: 1.08, color: 0xe3b224, eyeColor: 0xfff08a, label: 'Hazmat' },
-  spitter:  { hp: 92,   speed: 1.92, dmg: 9,  bDmg: 15, scale: 1.02, color: 0x4ca64a, eyeColor: 0x9bff4d, range: 21.5, spitCooldown: 3.0, label: 'Escupidor' },
-  crawler:  { hp: 64,   speed: 3.60, dmg: 13, bDmg: 12, scale: 0.88, lowProfile: true, color: 0x5a4e48, eyeColor: 0xffcc99, label: 'Rastrero' },
-  screamer: { hp: 115,  speed: 2.14, dmg: 11, bDmg: 11, scale: 1.06, color: 0x8f2842, eyeColor: 0xff4070, screamCooldown: 6.6, label: 'Aullador' },
-  charger:  { hp: 380,  speed: 2.35, chargeSpeed: 9.8, dmg: 22, bDmg: 58, scale: 1.28, color: 0x6b2824, eyeColor: 0xff5a26, chargeCooldown: 6.2, label: 'Embestidor' },
-  hurler:   { hp: 165,  speed: 1.85, dmg: 12, bDmg: 28, scale: 1.22, range: 27, hurlCooldown: 4.2, color: 0x4b5c42, eyeColor: 0xd9ff66, label: 'Lanzador' },
-  amalgam:  { hp: 1650, speed: 1.48, dmg: 38, bDmg: 75, scale: 2.05, color: 0x441c2c, eyeColor: 0xff2f6d, label: 'Coloso' },
-  rat:      { hp: 24,   speed: 5.6,  dmg: 6,  bDmg: 4,  scale: 0.44, lowProfile: true, jumpHeight: 0.72, color: 0x3b2c2a, eyeColor: 0xff3b2f, label: 'Ratita' },
+  walker:   { hp: 94,   speed: 2.18, dmg: 12, bDmg: 11, scale: 1.00, color: 0x5c6661, eyeColor: 0xcfe8c8, label: 'Caminante' },
+  runner:   { hp: 60,   speed: 4.42, dmg: 15, bDmg: 10, scale: 0.94, color: 0x7e423d, eyeColor: 0xff8f78, label: 'Corredor' },
+  brute:    { hp: 720,  speed: 1.68, dmg: 32, bDmg: 36, scale: 1.44, color: 0x3b4450, eyeColor: 0xffb347, label: 'Bruto' },
+  hazmat:   { hp: 104,  speed: 1.92, dmg: 15, bDmg: 15, scale: 1.08, color: 0xe3b224, eyeColor: 0xfff08a, label: 'Hazmat' },
+  spitter:  { hp: 92,   speed: 1.92, dmg: 11, bDmg: 15, scale: 1.02, color: 0x4ca64a, eyeColor: 0x9bff4d, range: 21.5, spitCooldown: 3.0, label: 'Escupidor' },
+  crawler:  { hp: 64,   speed: 3.60, dmg: 16, bDmg: 12, scale: 0.88, lowProfile: true, color: 0x5a4e48, eyeColor: 0xffcc99, label: 'Rastrero' },
+  screamer: { hp: 115,  speed: 2.14, dmg: 13, bDmg: 11, scale: 1.06, color: 0x8f2842, eyeColor: 0xff4070, screamCooldown: 6.6, label: 'Aullador' },
+  charger:  { hp: 380,  speed: 2.35, chargeSpeed: 9.8, dmg: 27, bDmg: 58, scale: 1.28, color: 0x6b2824, eyeColor: 0xff5a26, chargeCooldown: 6.2, label: 'Embestidor' },
+  hurler:   { hp: 165,  speed: 1.85, dmg: 15, bDmg: 28, scale: 1.22, range: 27, hurlCooldown: 4.2, color: 0x4b5c42, eyeColor: 0xd9ff66, label: 'Lanzador' },
+  amalgam:  { hp: 1650, speed: 1.48, dmg: 46, bDmg: 75, scale: 2.05, color: 0x441c2c, eyeColor: 0xff2f6d, label: 'Coloso' },
+  rat:      { hp: 24,   speed: 5.6,  dmg: 7,  bDmg: 4,  scale: 0.44, lowProfile: true, jumpHeight: 0.72, color: 0x3b2c2a, eyeColor: 0xff3b2f, label: 'Ratita' },
 };
 
 // 5 niveles masivos: 107, 170, 241, 329, 437 infectados (+ ratitas de cadáveres grandes)
@@ -299,4 +299,15 @@ export const BARKS = {
   civFlee: ['¡Corre, civil, al puente!', '¡Vienen por aquí, huida!'],
   civSaved: ['¡Civil evacuado con éxito!', '¡Uno más a salvo!'],
   concreteBuilt: ['Muro de hormigón asegurado', 'Barrera pesada en posición'],
+  vipAlert: ['¡OFICIAL BAJO FUEGO!', '¡Cuiden al mando!', '¡VIP en peligro!'],
+  protectVip: ['¡Cubriendo al oficial!', '¡Escudo sobre el mando!', '¡No toquen al VIP!'],
+  commsCall: ['¡Pidiendo napalm por radio!', '¡Aire al sector, ya!', '¡Fuego aéreo en camino!'],
+  airstrikeIncoming: ['¡Cabezas abajo, bombardeo!', '¡Despejen la zona!', '¡Avión en picado!'],
+  headshot: ['¡Tiro en la cabeza!', '¡Cráneo fuera!', '¡Uno menos, limpio!'],
+  legShot: ['¡Le volé las piernas!', '¡Frenado! ¡Rematadlo!', '¡Rastrero ahora!'],
+  lowHpRetreat: ['¡Me estoy desangrando!', '¡Atrás, no aguanto!', '¡Repliegue, herido!'],
+  dragAlly: ['¡Te saco de aquí!', '¡Aguanta, tiro de ti!', '¡Cubridme, lo arrastro!'],
+  allyEaten: ['¡SE LO COMEN!', '¡Maldición, lo devoran!', '¡Lo perdimos!'],
+  lampFall: ['¡Cuidado, farola abajo!', '¡Poste derribado!', '¡Se cae el alumbrado!'],
+  windowBreak: ['¡Cristales rotos!', '¡Ventanal hecho añicos!', '¡Impacto en la fachada!'],
 };

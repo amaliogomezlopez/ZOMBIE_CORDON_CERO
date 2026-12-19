@@ -45,6 +45,10 @@ export function getFobDepot(world) {
   return world?.mapDef?.fobDepot || KEY_LOCATIONS.fobDepot;
 }
 
+export function getMedZone(world) {
+  return world?.mapDef?.medZone || KEY_LOCATIONS.medZone || getFobDepot(world);
+}
+
 export function getGenerator(world) {
   return world?.mapDef?.generator || KEY_LOCATIONS.generator;
 }
@@ -407,6 +411,7 @@ function createBlackboard() {
     lastFocusId: null,
     lastFocusBarkAt: -99,
     slotAssignTime: new Map(),
+    nextShiftTime: new Map(),
     claims: {
       rescueCivs: new Map(),
       escortCivs: new Map(),
@@ -418,6 +423,7 @@ function createBlackboard() {
       repairTowers: new Set(),
       repairTank: false,
       escortAllies: new Set(),
+      vipGuards: new Set(),
     },
     incomingDmg: new Map(),
     zombieById: new Map(),
@@ -430,8 +436,10 @@ function createBlackboard() {
     activeCivs: [],
     downedAllies: [],
     livingMedCount: 0,
+    livingHealthyMedCount: 0,
     livingIngCount: 0,
     livingSgt: null,
+    activeVip: null,
     specialistToEscort: null,
     sepBuckets: null,
     sepGrid: null,
@@ -517,6 +525,7 @@ function refreshClaimsAndSquad(world, bb) {
   c.repairTowers.clear();
   c.repairTank = false;
   c.escortAllies.clear();
+  c.vipGuards.clear();
 
   bb.sectorCount.north = 0;
   bb.sectorCount.west = 0;
@@ -524,19 +533,46 @@ function refreshClaimsAndSquad(world, bb) {
   bb.sectorCount.south = 0;
   bb.downedAllies.length = 0;
   bb.livingMedCount = 0;
+  bb.livingHealthyMedCount = 0;
   bb.livingIngCount = 0;
   bb.livingSgt = null;
+  bb.activeVip = null;
   bb.specialistToEscort = null;
+
+  let hasVipFlag = false;
+  let bestVip = null;
+  let bestVipRank = -1;
+  let fallbackVip = null;
+  let fallbackVipRank = -1;
 
   const midZ = (world?.mapDef?.defenseLines?.length > 0) ? (getCurrentDefenseZ(world) + 2.0) : 14.5;
   for (let i = 0; i < world.soldiers.length; i++) {
     const s = world.soldiers[i];
+    if (s.isVIP !== undefined) hasVipFlag = true;
     if (!s.alive) continue;
     if (s.downed) {
-      if (!s.isElevated) bb.downedAllies.push(s);
+      if (!s.isElevated) {
+        bb.downedAllies.push(s);
+        if (s.draggedBy) c.downed.add(s.id);
+      }
       continue;
     }
-    if (s.role === 'MED' && !s.isElevated) bb.livingMedCount++;
+    if (s.draggingId) c.downed.add(s.draggingId);
+    const sRank = s.rank ?? (s.role === 'SGT' ? 5 : s.role === 'TAC' ? 4 : 1);
+    if (!s.isElevated) {
+      if (s.isVIP && sRank > bestVipRank) {
+        bestVipRank = sRank;
+        bestVip = s;
+      } else if ((s.role === 'SGT' || s.role === 'TAC') && sRank > fallbackVipRank) {
+        fallbackVipRank = sRank;
+        fallbackVip = s;
+      }
+    }
+    if (s.role === 'MED' && !s.isElevated) {
+      bb.livingMedCount++;
+      const hpR = s.maxHp > 0 ? s.hp / s.maxHp : 1;
+      if (hpR > 0.35 && !s.panic) bb.livingHealthyMedCount++;
+    }
     if (s.role === 'ING' && !s.isElevated) bb.livingIngCount++;
     if (s.role === 'SGT' && !bb.livingSgt) bb.livingSgt = s;
 
@@ -571,8 +607,11 @@ function refreshClaimsAndSquad(world, bb) {
       c.turrets.add(o.targetId);
     } else if (o.type === 'escortAlly' && o.targetId) {
       c.escortAllies.add(o.targetId);
+    } else if (o.type === 'protectVip') {
+      c.vipGuards.add(s.id);
     }
   }
+  bb.activeVip = hasVipFlag ? bestVip : fallbackVip;
 
   bb.activeCivs.length = 0;
   for (let i = 0; i < world.civilians.length; i++) {
@@ -594,6 +633,7 @@ export function buildSquadBlackboard(world, sepBuckets, SEP_RES, SEP_CELL, SEP_O
     bb.barricadeSig = -1;
     bb.lastRefresh = -999;
     bb.slotAssignTime.clear();
+    bb.nextShiftTime.clear();
   }
 
   bb.sepBuckets = sepBuckets;
@@ -610,6 +650,7 @@ export function buildSquadBlackboard(world, sepBuckets, SEP_RES, SEP_CELL, SEP_O
     bb.lastFocusBarkAt = -99;
     bb.lastFocusId = null;
     bb.slotAssignTime.clear();
+    bb.nextShiftTime.clear();
   }
 
   // Per-tick cheap resets + zombieById index for O(1) target caching + focusTarget
@@ -726,6 +767,44 @@ function queryLocalZombieDanger(x, z, radius, bb) {
     }
   }
   return { count, minDist2 };
+}
+
+const nearestThreatOut = { found: false, x: 0, z: 0, dist2: 9999 };
+export function queryNearestThreatToPoint(x, z, radius, bb) {
+  nearestThreatOut.found = false;
+  nearestThreatOut.x = bb ? bb.threatX : 0;
+  nearestThreatOut.z = bb ? bb.threatZ : -16;
+  nearestThreatOut.dist2 = 9999;
+  const { sepBuckets, sepGrid, SEP_RES, SEP_CELL, SEP_OFFSET } = bb || {};
+  if (!sepBuckets) return nearestThreatOut;
+  const r2 = radius * radius;
+  const res = sepGrid ? sepGrid.res : SEP_RES;
+  const minX = sepGrid ? sepGrid.minX : -SEP_OFFSET;
+  const minZ = sepGrid ? sepGrid.minZ : -SEP_OFFSET;
+  const cellX = sepGrid ? sepGrid.cellX : SEP_CELL;
+  const cellZ = sepGrid ? sepGrid.cellZ : SEP_CELL;
+  const gx0 = clamp(Math.floor((x - radius - minX) / cellX), 0, res - 1);
+  const gx1 = clamp(Math.floor((x + radius - minX) / cellX), 0, res - 1);
+  const gz0 = clamp(Math.floor((z - radius - minZ) / cellZ), 0, res - 1);
+  const gz1 = clamp(Math.floor((z + radius - minZ) / cellZ), 0, res - 1);
+  for (let gz = gz0; gz <= gz1; gz++) {
+    const row = gz * res;
+    for (let gx = gx0; gx <= gx1; gx++) {
+      const cell = sepBuckets[row + gx];
+      for (let i = 0; i < cell.length; i++) {
+        const zm = cell[i];
+        if (!zm.alive || zm.fused) continue;
+        const d2 = dist2(x, z, zm.x, zm.z);
+        if (d2 < r2 && d2 < nearestThreatOut.dist2) {
+          nearestThreatOut.found = true;
+          nearestThreatOut.x = zm.x;
+          nearestThreatOut.z = zm.z;
+          nearestThreatOut.dist2 = d2;
+        }
+      }
+    }
+  }
+  return nearestThreatOut;
 }
 
 function isNearFire(world, x, z, pad = 2.6) {
@@ -870,10 +949,12 @@ function pickBestCoverSlot(world, s, bb, preferRear = false, preferSector = null
       if (zCheck.minDist2 > 6.5 * 6.5) score += 0.18;
     }
 
-    // Small retention bonus (0.04) reduced further if stale without a target
+    // Small retention bonus (0.04) dropped and lightly penalized when stale so soldiers keep repositioning
     if (s.coverSlotId === slot.id) {
-      const stale = !s.targetId && bb.totalThreats > 0 && curSlotAge > 3.5;
-      if (!stale && curSlotAge < 12.0) score += 0.04;
+      const lowThreat = world.phase === 'prep' || bb.totalThreats <= 3;
+      const stale = (!s.targetId && bb.totalThreats > 0 && curSlotAge > 3.5) || (lowThreat && curSlotAge > 4.2) || curSlotAge > 9.5;
+      if (stale) score -= lowThreat ? 0.22 : 0.14;
+      else if (curSlotAge < 8.0) score += 0.04;
     }
 
     // Insert into top-5 list
@@ -982,6 +1063,30 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
     return;
   }
 
+  // Active radio airstrike call keeps the officer kneeling cleanly
+  if ((s.airstrikeCallTimer || 0) > 0) {
+    s.posture = 'crouch';
+    s.intent = 'support';
+    s.intentGoalX = s.airstrikeTargetX ?? null;
+    s.intentGoalZ = s.airstrikeTargetZ ?? null;
+    s.intentTone = 'support';
+    return;
+  }
+
+  // Active ally drag owns movement in ai.js until completed or interrupted
+  if (s.draggingId) {
+    s.posture = 'crouch';
+    s.intent = 'revive';
+    s.intentTone = 'rescue';
+    return;
+  }
+
+  const hpRatio = s.maxHp > 0 ? (s.hp / s.maxHp) : 1;
+  if (!s.isElevated) {
+    if (hpRatio < 0.50) s.lowHpRetreat = true;
+    else if (hpRatio >= 0.55) s.lowHpRetreat = false;
+  }
+
   const nearDanger = s.isElevated ? { count: 0, minDist2: 9999 } : queryLocalZombieDanger(s.x, s.z, 12.5, bb);
   const nearDangerDist = Math.sqrt(nearDanger.minDist2);
   updateSoldierPosture(world, s, nearDangerDist, bb);
@@ -1026,13 +1131,14 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
     (nearDangerDist < 4.2 && s.intent !== 'retreat') ||
     (s.panic && s.intent !== 'retreat') ||
     (s.ammo < 12 && s.order?.type !== 'resupplySelf') ||
-    (s.hp < s.maxHp * 0.36 && nearDangerDist < 6.5 && s.intent !== 'retreat' && s.order?.type !== 'healMedbay') ||
-    (bb.downedAllies.length > 0 && s.role === 'MED' && s.order?.type !== 'revive')
+    (s.lowHpRetreat && s.intent !== 'healMedbay' && s.intent !== 'retreat') ||
+    (hpRatio < 0.30 && s.order?.type !== 'healMedbay' && !s.order?.lowHp) ||
+    (bb.downedAllies.length > 0 && s.role === 'MED' && !s.lowHpRetreat && s.order?.type !== 'revive')
   );
 
   const shouldShiftCover = !s.order && s.emergencyCooldown <= 0 && (crowded || noLoS || needSectorShift);
   if (s.decisionTimer > 0 && !isCriticalEmergency && !shouldShiftCover) return;
-  s.decisionTimer = randRange(0.20, 0.32);
+  s.decisionTimer = randRange(0.22, 0.38);
   if (isCriticalEmergency) s.emergencyCooldown = 0.30;
   else if (shouldShiftCover) s.emergencyCooldown = 0.65;
 
@@ -1049,7 +1155,8 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
       curOrder.type === 'repairTower' ||
       curOrder.type === 'repairTank' ||
       curOrder.type === 'rescueCiv' ||
-      curOrder.type === 'resupplySelf'
+      curOrder.type === 'resupplySelf' ||
+      (curOrder.type === 'retreat' && curOrder.lowHp)
     ) {
       // Refresh goal coordinates for tactical overlay
       if (curOrder.type === 'rescueCiv') {
@@ -1058,6 +1165,9 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
       } else if (curOrder.type === 'repairTank' && world.tank?.active) {
         s.intentGoalX = world.tank.x;
         s.intentGoalZ = world.tank.z;
+      } else if (curOrder.type === 'revive') {
+        const da = bb.downedAllies.find((d) => d.id === curOrder.targetId);
+        if (da) { s.intentGoalX = da.x; s.intentGoalZ = da.z; }
       }
       return;
     }
@@ -1090,6 +1200,7 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
 
   const bounds = getMapBounds(world);
   const fob = getFobDepot(world);
+  const medZone = getMedZone(world);
   const gen = getGenerator(world);
   const defZ = getCurrentDefenseZ(world);
   const southSafe = Number.isFinite(bounds.canalZ) ? bounds.canalZ - 2.5 : bounds.maxZ - 8;
@@ -1102,12 +1213,12 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
     retreatScore = 0.89;
   } else if (nearDangerDist < 5.5) {
     retreatScore = 0.58 + (1 - nearDangerDist / 5.5) * 0.32 - persona.bravery * 0.14;
-    if ((s.role === 'MG' || s.role === 'PYRO' || s.role === 'HVY') && s.hp > s.maxHp * 0.5 && nearDangerDist > 4.0) {
+    if ((s.role === 'MG' || s.role === 'PYRO' || s.role === 'HVY') && hpRatio > 0.5 && nearDangerDist > 4.0) {
       retreatScore -= 0.14;
     }
   }
-  if (s.hp < s.maxHp * 0.40) {
-    retreatScore = Math.max(retreatScore, 0.52) + (nearDangerDist < 9.0 ? 0.24 : 0.10);
+  if (hpRatio < 0.40) {
+    retreatScore = Math.max(retreatScore, 0.56) + (nearDangerDist < 9.0 ? 0.24 : 0.12);
   }
   if (retreatScore > 0.42) {
     const rear = pickBestCoverSlot(world, s, bb, true);
@@ -1116,68 +1227,174 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
     const rSlot = rear ? rear.slot.id : null;
     consider(
       'retreat',
-      clamp(retreatScore, 0, 0.98),
+      clamp(retreatScore, 0, 0.95),
       { type: 'retreat', slotId: rSlot, x: rx, z: rz, source: 'ai' },
       rx,
       rz,
       'retreat',
       rSlot,
-      s.hp < s.maxHp * 0.35 ? { key: 'lowHp', tone: 'red', prio: 3 } : { key: 'retreat', tone: 'amber', prio: 2 }
+      hpRatio < 0.35 ? { key: 'lowHpRetreat', tone: 'red', prio: 3 } : { key: 'retreat', tone: 'amber', prio: 2 }
     );
   }
 
-  // 1b) Heal inside deployed Medbay when hp < 55% and safe
-  if (s.hp < s.maxHp * 0.55 && world.medbays && world.medbays.length > 0 && !s.panic) {
+  // 1b) Low-HP Retreat (< 50% HP, urgent < 30%): seek medbay -> living MED -> FOB medZone/rear cover
+  if (s.lowHpRetreat || (hpRatio < 0.55 && world.medbays && world.medbays.length > 0 && !s.panic)) {
+    const urgent = hpRatio < 0.30;
     let bestMed = null;
     let bestMedD2 = Infinity;
-    for (let i = 0; i < world.medbays.length; i++) {
-      const m = world.medbays[i];
-      if (!m || m.hp <= 0) continue;
+    const medbays = world.medbays || [];
+    for (let i = 0; i < medbays.length; i++) {
+      const m = medbays[i];
+      if (!m || (m.hp !== undefined && m.hp <= 0)) continue;
       if (isNearHazard(world, m.x, m.z, 1.0)) continue;
       const mdanger = queryLocalZombieDanger(m.x, m.z, 5.5, bb);
-      if (mdanger.count >= 5) continue;
+      if (mdanger.count >= 6) continue;
       const d2 = dist2(s.x, s.z, m.x, m.z);
       if (d2 < bestMedD2) { bestMedD2 = d2; bestMed = m; }
     }
     if (bestMed) {
-      const medScore = clamp(0.84 + (1 - s.hp / s.maxHp) * 0.14, 0.85, 0.97);
+      const medScore = s.lowHpRetreat
+        ? (urgent ? 0.97 : 0.91)
+        : clamp(0.84 + (1 - hpRatio) * 0.12, 0.85, 0.90);
       consider(
         'healMedbay',
         medScore,
-        { type: 'healMedbay', targetId: bestMed.id, x: bestMed.x, z: bestMed.z, source: 'ai' },
+        { type: 'healMedbay', targetId: bestMed.id, x: bestMed.x, z: bestMed.z, lowHp: Boolean(s.lowHpRetreat), source: 'ai' },
         bestMed.x,
         bestMed.z,
         'rescue',
         null,
-        null
+        s.lowHpRetreat ? { key: 'lowHpRetreat', tone: 'red', prio: 3 } : null
+      );
+    } else if (s.lowHpRetreat) {
+      let targetMedAlly = null;
+      if (s.role !== 'MED') {
+        let bestMD2 = Infinity;
+        for (let i = 0; i < world.soldiers.length; i++) {
+          const o = world.soldiers[i];
+          if (!o.alive || o.downed || o.isElevated || o.role !== 'MED' || o.id === s.id) continue;
+          const d2 = dist2(s.x, s.z, o.x, o.z);
+          if (d2 < bestMD2) { bestMD2 = d2; targetMedAlly = o; }
+        }
+      }
+      let rx = medZone.x;
+      let rz = medZone.z;
+      let rSlot = null;
+      if (targetMedAlly) {
+        rx = clamp(targetMedAlly.x, bounds.minX + 3, bounds.maxX - 3);
+        rz = clamp(targetMedAlly.z + 1.8, defZ + 1.5, southSafe);
+      } else {
+        const rear = pickBestCoverSlot(world, s, bb, true);
+        if (rear && rear.slot.z >= defZ + 2.5 && dist2(rear.slot.x, rear.slot.z, medZone.x, medZone.z) < 12 * 12) {
+          rx = rear.slot.x;
+          rz = rear.slot.z;
+          rSlot = rear.slot.id;
+        } else {
+          rx = clamp(medZone.x + ((hashShort(s.id) % 5) - 2) * 0.7, bounds.minX + 3, bounds.maxX - 3);
+          rz = clamp(medZone.z + ((hashShort(s.id + 'z') % 3) - 1) * 0.6, defZ + 1.5, southSafe);
+        }
+      }
+      consider(
+        'retreat',
+        urgent ? 0.96 : 0.90,
+        { type: 'retreat', slotId: rSlot, x: rx, z: rz, lowHp: true, urgent, source: 'ai' },
+        rx,
+        rz,
+        'retreat',
+        rSlot,
+        { key: 'lowHpRetreat', tone: 'red', prio: 3 }
       );
     }
   }
 
-  // 2) Revive downed ally
-  if (bb.downedAllies.length > 0 && (s.role === 'MED' || bb.livingMedCount === 0)) {
+  // 2) Revive / Drag safe downed ally (devourers === 0; prefer MED, else healthy non-VIP ground soldier)
+  const canRescueDowned = bb.downedAllies.length > 0 && !s.draggingId && (
+    (s.role === 'MED' && hpRatio > 0.35 && !s.panic) ||
+    (!s.isVIP && hpRatio > 0.45 && !s.lowHpRetreat && !s.panic)
+  );
+  if (canRescueDowned) {
     let bestAlly = null;
     let bestD2 = Infinity;
     for (let i = 0; i < bb.downedAllies.length; i++) {
       const a = bb.downedAllies[i];
       if (a.id === s.id) continue;
+      if (a.draggedBy && a.draggedBy !== s.id) continue;
       const alreadyByOther = bb.claims.downed.has(a.id) && !(curOrder?.type === 'revive' && curOrder.targetId === a.id);
       if (alreadyByOther) continue;
+      // Only send a rescuer when no zombie is actively chewing within 2.4m
+      const devCheck = queryLocalZombieDanger(a.x, a.z, 2.4, bb);
+      if (devCheck.count > 0) continue;
       const d2 = dist2(s.x, s.z, a.x, a.z);
+      if (s.role !== 'MED' && bb.livingHealthyMedCount > 0 && d2 > 14.5 * 14.5) continue;
       if (d2 < bestD2) { bestD2 = d2; bestAlly = a; }
     }
     if (bestAlly) {
-      const revScore = (s.role === 'MED' ? 0.96 : 0.86) - clamp(Math.sqrt(bestD2) / 140, 0, 0.1);
+      const revScore = (s.role === 'MED' ? 0.98 : (bb.livingHealthyMedCount === 0 ? 0.92 : 0.88)) - clamp(Math.sqrt(bestD2) / 140, 0, 0.08);
       consider(
         'revive',
         revScore,
-        { type: 'revive', targetId: bestAlly.id, source: 'ai' },
+        { type: 'revive', targetId: bestAlly.id, x: bestAlly.x, z: bestAlly.z, source: 'ai' },
         bestAlly.x,
         bestAlly.z,
         'rescue',
         null,
-        null
+        { key: 'dragAlly', tone: 'cyan', prio: 3 }
       );
+    }
+  }
+
+  // 2b) VIP Protection: pull up to 2 healthy nearby guards (5-14m) to screen between VIP and nearest threat
+  const vip = bb.activeVip;
+  if (
+    vip &&
+    vip.alive &&
+    !vip.downed &&
+    vip.id !== s.id &&
+    !s.isVIP &&
+    !s.lowHpRetreat &&
+    !s.panic &&
+    !s.carryingCrate &&
+    hpRatio >= 0.55 &&
+    (s.role === 'FUS' || s.role === 'MG' || s.role === 'HVY' || s.role === 'PYRO' || s.role === 'EXO')
+  ) {
+    const alreadyGuarding = bb.claims.vipGuards.has(s.id);
+    const otherGuards = bb.claims.vipGuards.size - (alreadyGuarding ? 1 : 0);
+    if (otherGuards < 2) {
+      const dVip = Math.hypot(vip.x - s.x, vip.z - s.z);
+      if (dVip <= 14.5) {
+        const threat = queryNearestThreatToPoint(vip.x, vip.z, 24.0, bb);
+        const tx = threat.found ? threat.x : bb.threatX;
+        const tz = threat.found ? threat.z : bb.threatZ;
+        const vx = tx - vip.x;
+        const vz = tz - vip.z;
+        const vl = Math.hypot(vx, vz) || 1;
+        // Slight lateral spread per guard id so two guards form a shield instead of overlapping
+        const sideSign = (hashShort(s.id) & 1) === 0 ? 1 : -1;
+        const perpX = -vz / vl;
+        const perpZ = vx / vl;
+        const guardPt = {
+          x: clamp(vip.x + (vx / vl) * 3.1 + perpX * sideSign * 1.1, bounds.minX + 2.5, bounds.maxX - 2.5),
+          z: clamp(vip.z + (vz / vl) * 3.1 + perpZ * sideSign * 1.1, bounds.minZ + 3.0, southSafe),
+        };
+        resolveObstaclePush(world, guardPt, 0.5);
+        const inRing = dVip >= 4.5 && dVip <= 14.2;
+        const threatClose = threat.found && threat.dist2 < 13 * 13;
+        const vScore = clamp(
+          0.69 + (inRing ? 0.10 : 0.03) + (threatClose ? 0.09 : 0) + (alreadyGuarding ? 0.06 : 0) - Math.max(0, dVip - 8) * 0.01,
+          0.55,
+          0.89
+        );
+        consider(
+          'protectVip',
+          vScore,
+          { type: 'protectVip', targetId: vip.id, x: guardPt.x, z: guardPt.z, source: 'ai' },
+          guardPt.x,
+          guardPt.z,
+          'support',
+          null,
+          { key: 'protectVip', tone: 'cyan', prio: 2 }
+        );
+      }
     }
   }
 
@@ -1393,6 +1610,8 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
 
   // 8) Tactical Cover / Flank slot
   const pickSlot = pickBestCoverSlot(world, s, bb, false, world.phase === 'prep' ? s.assignedSector : null);
+  const lowThreat = world.phase === 'prep' || bb.totalThreats <= 3;
+  const shiftDue = world.time >= (bb.nextShiftTime.get(s.id) ?? 0);
   if (pickSlot) {
     const sl = pickSlot.slot;
     const isFlank = sl.kind === 'flank';
@@ -1412,28 +1631,51 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
       sl.z,
       isFlank ? 'flank' : 'cover',
       sl.id,
-      dSlot > 4.5 ? { key: barkKey, tone: 'white', prio: 1 } : null
+      dSlot > 4.2 ? { key: barkKey, tone: 'white', prio: 1 } : null
     );
   }
 
-  // 9) Calm / Prep patrol fallback
-  if (world.phase === 'prep' || bb.totalThreats === 0) {
+  // 9) Zero-idle active patrol / arc rotation (always shifting between cover, flanks, VIP/civ check in prep or calm)
+  if (lowThreat || (!s.targetId && shiftDue) || !pickSlot) {
     const targetSec = s.assignedSector;
     const hasLines = Boolean(world?.mapDef?.defenseLines?.length > 0);
-    const patrolX = targetSec === 'west' ? -11.8 : (targetSec === 'east' ? 11.8 : clamp(s.homeX, -8, 8));
-    const patrolZ = hasLines
-      ? (defZ + (targetSec === 'south' ? 3.5 : 1.5))
-      : (targetSec === 'south' ? 15.8 : clamp(s.homeZ, 10.5, 16.0));
-    const dPat = Math.hypot(patrolX - s.x, patrolZ - s.z);
+    const baseX = targetSec === 'west' ? -11.5 : (targetSec === 'east' ? 11.5 : clamp(s.homeX, -8.5, 8.5));
+    const baseZ = hasLines
+      ? (defZ + (targetSec === 'south' ? 3.8 : 1.5))
+      : (targetSec === 'south' ? 15.6 : clamp(s.homeZ, 9.8, 16.5));
+    const h = hashShort(s.id);
+    const phase = Math.floor(world.time / 3.4) + (h & 7);
+    const ang = phase * 2.094 + ((h >>> 4) & 31) * 0.2;
+    let patrolX = clamp(baseX + Math.cos(ang) * 4.2, bounds.minX + 3.2, bounds.maxX - 3.2);
+    let patrolZ = clamp(baseZ + Math.sin(ang) * 2.8, bounds.minZ + 6.0, southSafe);
+    if (bb.activeCivs.length > 0 && (h & 3) === 0 && !s.isVIP) {
+      const cv = bb.activeCivs[phase % bb.activeCivs.length];
+      patrolX = clamp(cv.x + Math.cos(ang) * 2.6, bounds.minX + 3.2, bounds.maxX - 3.2);
+      patrolZ = clamp(cv.z + Math.sin(ang) * 2.6, bounds.minZ + 6.0, southSafe);
+    } else if (bb.activeVip && bb.activeVip.id !== s.id && (h & 3) === 1 && !s.isVIP) {
+      patrolX = clamp(bb.activeVip.x + Math.cos(ang) * 4.8, bounds.minX + 3.2, bounds.maxX - 3.2);
+      patrolZ = clamp(bb.activeVip.z + Math.sin(ang) * 3.5, bounds.minZ + 6.0, southSafe);
+    }
+    if (!isSlotSafePosition(world, patrolX, patrolZ) || isNearHazard(world, patrolX, patrolZ, 1.8)) {
+      patrolX = baseX;
+      patrolZ = baseZ;
+    }
+    const pPt = { x: patrolX, z: patrolZ };
+    resolveObstaclePush(world, pPt, 0.5);
+    const dPat = Math.hypot(pPt.x - s.x, pPt.z - s.z);
+    // Boost patrol score when shift timer expired & no active combat order so soldiers never freeze static
+    const patrolBoost = (lowThreat && shiftDue && (!s.order || !pickSlot || Math.hypot((pickSlot?.slot.x ?? s.x) - s.x, (pickSlot?.slot.z ?? s.z) - s.z) <= 1.2))
+      ? 0.82
+      : (world.phase === 'prep' ? 0.42 : 0.34);
     consider(
       'patrol',
-      world.phase === 'prep' ? 0.36 : 0.28,
-      dPat > 1.2 ? { type: 'move', x: patrolX, z: patrolZ, source: 'ai' } : null,
-      patrolX,
-      patrolZ,
+      patrolBoost,
+      dPat > 1.1 ? { type: 'move', x: pPt.x, z: pPt.z, source: 'ai' } : null,
+      pPt.x,
+      pPt.z,
       'cover',
       s.coverSlotId,
-      null
+      (lowThreat && dPat > 4.0) ? { key: 'coverShift', tone: 'white', prio: 1 } : null
     );
   }
 
@@ -1486,6 +1728,13 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
   else if (bestOrder?.type === 'repairTank') bb.claims.repairTank = true;
   else if (bestOrder?.type === 'barricade') bb.claims.barricades.add(bestOrder.targetId);
   else if (bestOrder?.type === 'escortAlly') bb.claims.escortAllies.add(bestOrder.targetId);
+  else if (bestOrder?.type === 'protectVip') bb.claims.vipGuards.add(s.id);
+
+  if (bestIntent === 'patrol' || bestIntent === 'cover' || bestIntent === 'flank') {
+    if (shiftDue || bestIntent !== s.intent) {
+      bb.nextShiftTime.set(s.id, world.time + randRange(2.6, 4.6));
+    }
+  }
 
   const intentChanged = bestIntent !== s.intent || (bestOrder?.targetId !== curOrder?.targetId);
   s.order = bestOrder;

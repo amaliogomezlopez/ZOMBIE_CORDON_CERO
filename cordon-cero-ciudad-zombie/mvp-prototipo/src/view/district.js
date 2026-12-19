@@ -172,6 +172,151 @@ function ivy(k,x,y,z,seed) {
   }
 }
 
+function rubblePile(k, x, y, z, scale = 1, seed = 1) {
+  const rand = seeded(seed);
+  const cols = [0x67636c, 0x524c58, 0x7c7170, 0x6f4a41, 0x3b3844];
+  const count = 5;
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * tau + rand() * 0.65;
+    const dist = (0.12 + rand() * 0.48) * scale;
+    const bw = (0.28 + rand() * 0.46) * scale;
+    const bh = (0.16 + rand() * 0.28) * scale;
+    const bd = (0.24 + rand() * 0.38) * scale;
+    k.box(
+      cols[Math.floor(rand() * cols.length)],
+      x + Math.cos(a) * dist,
+      y + bh * 0.42,
+      z + Math.sin(a) * dist,
+      bw, bh, bd,
+      [(rand() - 0.5) * 0.55, rand() * tau, (rand() - 0.5) * 0.55]
+    );
+  }
+  // Protruding bent rebar rod
+  k.rod(
+    ink,
+    [x - 0.1 * scale, y + 0.08 * scale, z],
+    [x + (rand() - 0.2) * 0.72 * scale, y + (0.48 + rand() * 0.28) * scale, z + (rand() - 0.5) * 0.45 * scale],
+    0.028 * Math.max(0.8, scale),
+    5
+  );
+}
+
+function fallenLamp(k, lit, basePt, midPt, tipPt, litFlicker = false) {
+  // Snapped collar stub at base + kinked pole + angled lamp head
+  k.cylinder(ink, basePt[0], basePt[1] + 0.08, basePt[2], 0.22, 0.18, null, 7);
+  k.rod(steel, basePt, midPt, 0.098, 6, 0.88);
+  k.rod(steel, midPt, tipPt, 0.082, 6, 0.85);
+  k.cylinder(0x9b6946, midPt[0], midPt[1], midPt[2], 0.128, 0.16, [0.45, 0, 0.5], 6);
+  const dx = tipPt[0] - midPt[0], dy = tipPt[1] - midPt[1], dz = tipPt[2] - midPt[2];
+  const yaw = Math.atan2(dx, dz);
+  k.box(ink, tipPt[0], tipPt[1], tipPt[2], 0.52, 0.2, 0.74, [0.38, yaw, 0.24]);
+  k.box(0xb27943, tipPt[0], tipPt[1] - 0.08, tipPt[2], 0.46, 0.06, 0.66, [0.38, yaw, 0.24]);
+  if (litFlicker) {
+    lit.box(0xff9b3f, tipPt[0], tipPt[1] - 0.12, tipPt[2], 0.34, 0.045, 0.32, [0.38, yaw, 0.24]);
+  }
+}
+
+function tiltedAC(k, x, y, z, yaw = 0, tx = 0.08, tz = -0.13) {
+  k.box(ink, x, y + 0.52, z, 1.56, 0.96, 1.18, [tx, yaw, tz]);
+  k.box(0x525e6b, x, y + 0.54, z, 1.46, 0.84, 1.10, [tx, yaw, tz]);
+  k.cylinder(ink, x - 0.22, y + 0.98, z, 0.34, 0.12, [tx, yaw, tz], 7);
+  // Popped side service panel leaning askew
+  k.box(0x6d7d8c, x + 0.66, y + 0.48, z + 0.18, 0.09, 0.72, 0.82, [tx, yaw + 0.22, tz - 0.35]);
+}
+
+function snappedAntenna(k, x, y, z, yaw = 0, lean = 0.82) {
+  const dirX = Math.cos(yaw), dirZ = Math.sin(yaw);
+  const mid = [x, y + 1.9, z];
+  const tip = [x + dirX * Math.sin(lean) * 2.5, y + 1.9 + Math.cos(lean) * 2.5, z + dirZ * Math.sin(lean) * 2.5];
+  k.rod(ink, [x, y, z], mid, 0.08, 5);
+  k.rod(steel, mid, tip, 0.058, 5);
+  k.rod(ink, [mid[0] + (tip[0] - mid[0]) * 0.45 - dirZ * 0.6, mid[1] + (tip[1] - mid[1]) * 0.45, mid[2] + (tip[2] - mid[2]) * 0.45 + dirX * 0.6],
+    [mid[0] + (tip[0] - mid[0]) * 0.45 + dirZ * 0.6, mid[1] + (tip[1] - mid[1]) * 0.45 - 0.22, mid[2] + (tip[2] - mid[2]) * 0.45 - dirX * 0.6],
+    0.032, 4);
+  k.rod(ink, [tip[0] - dirZ * 0.42, tip[1] + 0.08, tip[2] + dirX * 0.42],
+    [tip[0] + dirZ * 0.42, tip[1] - 0.14, tip[2] - dirX * 0.42],
+    0.028, 4);
+}
+
+function tippedDumpster(k, x, y, z, yaw = 0, rand) {
+  // Knocked-over dumpster resting on its side with popped lid + spilled garbage bags
+  const rot = [Math.PI * 0.47, yaw, 0.08];
+  k.box(ink, x, y + 0.56, z, 2.08, 1.12, 1.18, rot);
+  k.box(0x375d5c, x, y + 0.58, z, 1.98, 0.96, 1.24, rot);
+  // Crooked lid propped against ground in front
+  const ox = Math.sin(yaw) * 0.95, oz = Math.cos(yaw) * 0.95;
+  k.box(ink, x + ox, y + 0.34, z + oz, 2.12, 0.11, 1.26, [0.58, yaw + 0.18, 0.12]);
+  // Spilled dark trash bags & cardboard box
+  for (let i = 0; i < 3; i++) {
+    const bx = x + ox * (1.1 + rand() * 0.55) + (rand() - 0.5) * 1.1;
+    const bz = z + oz * (1.1 + rand() * 0.55) + (rand() - 0.5) * 0.85;
+    const r = 0.24 + rand() * 0.16;
+    k.oval(0x212838, bx, y + r * 0.65, bz, r * 1.15, r * 0.72, r * 0.92, null, 6);
+  }
+  k.box(0x8e6b46, x + ox * 0.9 - oz * 0.65, y + 0.16, z + oz * 0.9 + ox * 0.65, 0.54, 0.28, 0.44, [0.1, yaw + 0.65, 0.08]);
+}
+
+function bustedKiosk(k, lit, x, y, z, yaw = 0, flicker = false) {
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  k.box(ink, x, y + 0.96, z, 1.56, 1.92, 0.92, [0.05, yaw, -0.07]);
+  k.box(0x4c5864, x, y + 0.94, z, 1.44, 1.74, 0.84, [0.05, yaw, -0.07]);
+  // Smashed dark display window + crooked awning cap
+  k.box(0x131724, x + s * 0.39, y + 1.14, z + c * 0.39, 1.16, 0.92, 0.14, [0.05, yaw, -0.07]);
+  k.box(0x7c3e32, x, y + 1.98, z + c * 0.16, 1.82, 0.14, 1.18, [0.22, yaw, -0.14]);
+  if (flicker) {
+    lit.box(0xff9f45, x + s * 0.48, y + 1.72, z + c * 0.48, 0.92, 0.08, 0.05, [0.05, yaw, -0.07]);
+  }
+  // Spilled magazine/newspaper stacks on pavement
+  k.box(0xc9bda1, x + s * 0.72 + c * 0.3, y + 0.09, z + c * 0.72 - s * 0.3, 0.42, 0.18, 0.32, [0, yaw + 0.45, 0]);
+  k.box(0x887e6c, x + s * 0.86 - c * 0.22, y + 0.05, z + c * 0.86 + s * 0.22, 0.38, 0.1, 0.28, [0.08, yaw - 0.55, 0]);
+}
+
+function tippedBarrier(k, lit, x, y, z, yaw = 0, smallLit = true) {
+  // Knocked-over sawhorse / curb barricade remnant lying obliquely
+  const r = [0.68, yaw, 0.14];
+  k.box(ink, x, y + 0.34, z, 1.76, 0.28, 0.14, r);
+  k.box(0xd97334, x, y + 0.35, z, 1.66, 0.20, 0.16, r);
+  k.box(0xe6dfd0, x - Math.cos(yaw) * 0.42, y + 0.35, z + Math.sin(yaw) * 0.42, 0.28, 0.21, 0.17, r);
+  k.box(0xe6dfd0, x + Math.cos(yaw) * 0.38, y + 0.35, z - Math.sin(yaw) * 0.38, 0.28, 0.21, 0.17, r);
+  for (const s of [-0.62, 0.62]) {
+    const ox = Math.cos(yaw) * s, oz = -Math.sin(yaw) * s;
+    k.box(0x3a404d, x + ox, y + 0.18, z + oz, 0.12, 0.62, 0.34, [0.85, yaw, 0.08]);
+  }
+  if (smallLit) {
+    lit.box(0xff9b38, x + Math.cos(yaw) * 0.68, y + 0.46, z - Math.sin(yaw) * 0.68, 0.14, 0.12, 0.14, r);
+  }
+}
+
+function leaningPlywood(k, x, y, z, w, h, yaw = 0, lean = 0.24) {
+  k.box(ink, x, y + h * 0.48, z, w + 0.08, h + 0.06, 0.07, [-lean, yaw, 0.06]);
+  k.box(0x7c5a3b, x, y + h * 0.48, z, w, h, 0.08, [-lean, yaw, 0.06]);
+  k.box(0x5e452b, x, y + h * 0.50, z, w * 0.94, 0.14, 0.10, [-lean, yaw, 0.06]);
+}
+
+function hangingBladeSign(k, lit, x, y, z, dirZ, color, tilt = 0.25) {
+  // Crooked projecting vertical shop sign hung off one surviving bracket
+  k.rod(ink, [x, y + 0.52, z], [x, y + 0.52, z + dirZ * 0.95], 0.036, 5);
+  k.rod(ink, [x, y - 0.38, z], [x, y - 0.52, z + dirZ * 0.46], 0.028, 5);
+  k.box(ink, x, y, z + dirZ * 0.85, 0.16, 1.38, 0.72, [dirZ * tilt, 0, 0.11]);
+  lit.box(color, x + 0.085, y + 0.08, z + dirZ * 0.85, 0.03, 0.58, 0.44, [dirZ * tilt, 0, 0.11]);
+  lit.box(color, x - 0.085, y + 0.08, z + dirZ * 0.85, 0.03, 0.58, 0.44, [dirZ * tilt, 0, 0.11]);
+}
+
+function scatteredCurbPlanks(k, quad, x, z, spread, count, rand) {
+  const plankCols = [0x7a5c3c, 0x5e452b, 0x9b7953];
+  const sheetCols = [0xc8be9e, 0xa8926d, 0x8b7e68];
+  for (let i = 0; i < count; i++) {
+    const px = x + (rand() - 0.5) * spread * 2;
+    const pz = z + (rand() - 0.5) * spread * 1.4;
+    if (i % 3 === 0) {
+      k.box(plankCols[i % plankCols.length], px, 0.04, pz, 0.78 + rand() * 0.65, 0.05, 0.14 + rand() * 0.08, [0, rand() * tau, (rand() - 0.5) * 0.14]);
+    } else {
+      const w = 0.28 + rand() * 0.34;
+      k.add(quad, sheetCols[i % sheetCols.length], px, 0.032, pz, w, w * 0.72, 1, [-Math.PI * 0.5, 0, rand() * tau]);
+    }
+  }
+}
+
 function architecture(view,k,lit) {
   const {scene, world}=view;
   for(const b of world.buildings) {
@@ -229,11 +374,62 @@ function architecture(view,k,lit) {
     } else {
       const color=b.id==='b-ne'?0xb05f37:b.id==='b-se'?0x30657b:0x83484a;
       const sx=x+dx*3.5;
-      k.box(color,sx,3.1,fz+dz*.77,8.31,.16,1.6,[dz*.18,0,0]);
-      k.box(ink,sx,2.91,fz+dz*1.54,8.41,.2,.13);
-      lit.box(b.id==='b-se'?0x86dfff:warm,sx,2.89,fz+dz*1.617,8.14,.051,.035);
-      for(const s of [-1,1]) k.rod(ink,[sx+s*3.8,2.41,fz],[sx+s*3.8,2.9,fz+dz*1.5],.059);
+      // Skew awnings at jaunty post-apocalyptic angles with flickering broken light strips
+      const skewRoll=b.id==='b-sw'?0.085:b.id==='b-se'?-0.06:0.032;
+      const sagY=b.id==='b-sw'?-0.16:b.id==='b-se'?-0.11:0;
+      k.box(color,sx,3.1+sagY,fz+dz*.77,8.31,.16,1.6,[dz*.2,0,skewRoll]);
+      k.box(ink,sx,2.91+sagY,fz+dz*1.54,8.41,.2,.13,[0,0,skewRoll]);
+      const stripCol=b.id==='b-se'?0x86dfff:warm;
+      if(b.id==='b-sw' || b.id==='b-se') {
+        // Cracked awning light strip broken into flickering segments
+        lit.box(stripCol,sx-2.4,2.89+sagY-skewRoll*2.4,fz+dz*1.617,2.4,.052,.035,[0,0,skewRoll]);
+        lit.box(stripCol,sx+1.8,2.89+sagY+skewRoll*1.8,fz+dz*1.617,1.9,.052,.035,[0,0,skewRoll]);
+      } else {
+        lit.box(stripCol,sx,2.89,fz+dz*1.617,8.14,.051,.035,[0,0,skewRoll]);
+      }
+      // Left brace intact; right brace snapped & dangling on b-sw
+      k.rod(ink,[sx-3.8,2.41,fz],[sx-3.8,2.9+sagY-skewRoll*3.8,fz+dz*1.5],.059);
+      if(b.id==='b-sw') {
+        k.rod(ink,[sx+3.8,2.9+sagY+skewRoll*3.8,fz+dz*1.5],[sx+3.55,1.95,fz+dz*1.32],.056);
+      } else {
+        k.rod(ink,[sx+3.8,2.41,fz],[sx+3.8,2.9+sagY+skewRoll*3.8,fz+dz*1.5],.059);
+      }
       if(b.id==='b-sw') ivy(k,x+dx*5.96,9.1,fz-.44,359);
+      if(b.id==='b-ne') hangingBladeSign(k,lit,17.8,4.7,fz,dz,0xffb148,0.28);
+      if(b.id==='b-sw') hangingBladeSign(k,lit,-22.4,4.6,fz,dz,0xff6c4f,0.32);
+    }
+    // Leaning plywood boards against storefronts & doorways
+    if(b.id==='b-nw') {
+      leaningPlywood(k,-18.2,0,fz+0.32,1.15,1.85,0.08,0.24);
+      rubblePile(k,-18.5,h+0.02,-14.8,1.15,7101);
+      rubblePile(k,-33.5,h+0.02,-15.0,0.95,7102);
+      tiltedAC(k,-21.2,h+0.02,-16.1,0.32,0.09,-0.12);
+      snappedAntenna(k,-24.2,h+0.02,-15.4,0.6,0.92);
+      // Draped broken streetlamp hanging across the SE roof parapet rim
+      fallenLamp(k,lit,[-18.4,h+0.12,-16.6],[-18.0,h+1.08,-13.95],[-17.5,h-1.15,-12.75],true);
+    } else if(b.id==='b-ne') {
+      leaningPlywood(k,20.4,0,fz+0.32,1.25,1.95,-0.1,0.22);
+      leaningPlywood(k,25.8,0,fz+0.34,1.05,1.72,0.14,0.27);
+      rubblePile(k,19.0,h+0.02,-14.8,1.2,7103);
+      rubblePile(k,32.5,h+0.02,-15.1,1.05,7104);
+      tiltedAC(k,22.5,h+0.02,-16.2,-0.25,0.07,0.14);
+      snappedAntenna(k,32.8,h+0.02,-16.0,2.4,0.88);
+      fallenLamp(k,lit,[17.4,h+0.12,-16.2],[16.3,h+1.08,-14.0],[15.4,h-1.05,-13.0],false);
+    } else if(b.id==='b-sw') {
+      leaningPlywood(k,-24.2,0,fz-0.32,1.2,1.9,Math.PI+0.12,0.24);
+      leaningPlywood(k,-27.6,0,fz-0.32,1.05,1.65,Math.PI-0.08,0.28);
+      rubblePile(k,-23.2,h+0.02,12.4,1.15,7105);
+      rubblePile(k,-34.8,h+0.02,12.8,0.95,7106);
+      tiltedAC(k,-26.8,h+0.02,14.0,0.48,-0.11,0.09);
+      snappedAntenna(k,-32.2,h+0.02,14.2,-0.7,0.95);
+      // Collapsed streetlamp leaning onto the skewed awning edge
+      fallenLamp(k,lit,[-20.5,0.08,9.15],[-22.4,2.86,10.45],[-24.1,3.04,11.12],true);
+    } else if(b.id==='b-se') {
+      leaningPlywood(k,24.6,0,fz-0.32,1.18,1.82,Math.PI-0.1,0.25);
+      leaningPlywood(k,28.0,0,fz-0.32,1.0,1.6,Math.PI+0.16,0.22);
+      rubblePile(k,24.0,h+0.02,13.4,1.1,7107);
+      tiltedAC(k,27.5,h+0.02,14.6,-0.38,0.1,-0.08);
+      snappedAntenna(k,33.2,h+0.02,15.0,-2.1,0.8);
     }
     // A water tower and utility lines break up the roof silhouette.
     if(x<0) {
@@ -258,24 +454,42 @@ function street(view,k,lit) {
       }
       for(const x of [15.15,17.4,20.8,24.3,27.8,31.3]) {
         const z=dir*8.63;
-        k.cylinder(ink,s*x,.39,z,.096,.78,null,8);
-        k.cylinder(steel,s*x,.07,z,.154,.14,null,8);
-        k.cylinder(0xd29951,s*x,.62,z,.102,.107,null,8);
-        k.oval(steel,s*x,.789,z,.117,.091,.117,null,8);
+        const hash=Math.abs(Math.sin(s*19.3+dir*7.1+x*3.7));
+        if(hash<0.12) {
+          // Snapped bollard stub with fallen top beside curb
+          k.cylinder(steel,s*x,.07,z,.154,.14,null,8);
+          k.cylinder(ink,s*x,.18,z,.096,.24,[0.18,0,s*0.22],8);
+          k.cylinder(ink,s*x+0.34,.09,z+dir*0.18,.094,.52,[0,0.4,Math.PI*0.48],7);
+          k.cylinder(0xd29951,s*x+0.52,.09,z+dir*0.24,.098,.11,[0,0.4,Math.PI*0.48],7);
+        } else if(hash<0.28) {
+          // Bent/leaning bollard
+          const lean=(hash-0.12)*3.1;
+          k.cylinder(steel,s*x,.07,z,.154,.14,null,8);
+          k.cylinder(ink,s*x+Math.sin(lean)*0.22,.36,z+dir*0.06,.096,.78,[dir*0.16,0,-s*lean],8);
+          k.cylinder(0xd29951,s*x+Math.sin(lean)*0.36,.58,z+dir*0.1,.102,.107,[dir*0.16,0,-s*lean],8);
+          k.oval(steel,s*x+Math.sin(lean)*0.45,.73,z+dir*0.12,.117,.091,.117,null,8);
+        } else {
+          k.cylinder(ink,s*x,.39,z,.096,.78,null,8);
+          k.cylinder(steel,s*x,.07,z,.154,.14,null,8);
+          k.cylinder(0xd29951,s*x,.62,z,.102,.107,null,8);
+          k.oval(steel,s*x,.789,z,.117,.091,.117,null,8);
+        }
       }
     }
   }
   for(const bulb of view.lampBulbs) {
     const {x:lx,z}=bulb.position, d=-Math.sign(lx);
     const x=lx-d*1.35;
-    k.cylinder(steel,x,2.77,z,.123,5.54,null,8,.74);
-    k.cylinder(ink,x,.115,z,.286,.23,null,8);
-    k.cylinder(steel,x,.51,z,.219,.87,null,8,.7);
-    for(const y of [.98,4.59,5.54]) k.cylinder(0x9b6946,x,y,z,y<1?.191:.137,.14,null,8);
-    const arc=[[x,5.48,z],[x,5.89,z],[x+d*.16,6.21,z],[x+d*.35,6.37,z],[x+d*.65,6.44,z],[lx-d*.24,6.44,z],[lx,6.28,z],[lx,6.08,z]];
-    for(let i=1;i<arc.length;i++) k.rod(steel,arc[i-1],arc[i],.096,8);
-    k.cylinder(ink,lx,6,z,.47,.302,null,12,.42);
-    k.cylinder(0xb27943,lx,5.87,z,.459,.067,null,12);
+    if(!view.dynamicLamps) {
+      k.cylinder(steel,x,2.77,z,.123,5.54,null,8,.74);
+      k.cylinder(ink,x,.115,z,.286,.23,null,8);
+      k.cylinder(steel,x,.51,z,.219,.87,null,8,.7);
+      for(const y of [.98,4.59,5.54]) k.cylinder(0x9b6946,x,y,z,y<1?.191:.137,.14,null,8);
+      const arc=[[x,5.48,z],[x,5.89,z],[x+d*.16,6.21,z],[x+d*.35,6.37,z],[x+d*.65,6.44,z],[lx-d*.24,6.44,z],[lx,6.28,z],[lx,6.08,z]];
+      for(let i=1;i<arc.length;i++) k.rod(steel,arc[i-1],arc[i],.096,8);
+      k.cylinder(ink,lx,6,z,.47,.302,null,12,.42);
+      k.cylinder(0xb27943,lx,5.87,z,.459,.067,null,12);
+    }
     const halo=new THREE.Sprite(new THREE.SpriteMaterial({map:view.glowSodium,opacity:.76,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false}));
     halo.scale.set(2.62,4.52,1); halo.position.y=-.09;
     let haloOnline=null;
@@ -288,22 +502,55 @@ function street(view,k,lit) {
     bulb.add(halo);
   }
 
-  for(const [x,z] of [[-8.5,-13.1],[-6.5,-12.1],[9,-18.3],[13.2,5.25],[16.36,5.48],[9.2,20.8],[-9.3,22.2],[-21,1],[-22,1.3]]) {
-    k.box(ink,x,.045,z,.48,.083,.46,[0,x,0]);
-    k.cylinder(0xe86a2f,x,.37,z,.196,.62,null,8,.14);
-    k.cylinder(0xffefd0,x,.388,z,.127,.106,null,8,.8);
-  }
-  for(const [x,z] of [[-28.66,-13.1],[30.9,-12.9],[31,11.38],[-32,10.38]]) {
-    k.box(ink,x,.67,z,2.18,1.15,1.21);
-    k.box(0x3c6564,x,.69,z,2.09,1,1.27);
-    for(const dx of [-.78,-.31,.31,.78]) k.box(0x24414b,x+dx,.65,z,.07,.87,1.31);
-    k.box(ink,x,1.28,z,2.25,.17,1.38);
-    for(let i=0;i<5;i++) {
-      const px=x+rand()*.83+1.29,pz=z+(rand()-.5)*1.12,r=.28+rand()*.25;
-      k.oval(0x222a3c,px,r*.68,pz,r,r*.79,r*.89,null,7);
-      k.cylinder(0x303849,px,r*1.43,pz,.074,.15,null,6,1.72);
+  for(const [idx,[x,z]] of [[-8.5,-13.1],[-6.5,-12.1],[9,-18.3],[13.2,5.25],[16.36,5.48],[9.2,20.8],[-9.3,22.2],[-21,1],[-22,1.3]].entries()) {
+    if(idx===0 || idx===4 || idx===7) {
+      // Knocked-over traffic cones rolling along pavement
+      const ang=x*0.9;
+      k.box(ink,x,.21,z,.46,.08,.46,[Math.PI*0.48,ang,0.1]);
+      k.cylinder(0xe86a2f,x+Math.sin(ang)*0.26,.16,z+Math.cos(ang)*0.26,.19,.62,[Math.PI*0.46,ang,0],8,.14);
+      k.cylinder(0xffefd0,x+Math.sin(ang)*0.28,.16,z+Math.cos(ang)*0.28,.127,.106,[Math.PI*0.46,ang,0],8,.8);
+    } else {
+      k.box(ink,x,.045,z,.48,.083,.46,[0,x,0]);
+      k.cylinder(0xe86a2f,x,.37,z,.196,.62,null,8,.14);
+      k.cylinder(0xffefd0,x,.388,z,.127,.106,null,8,.8);
     }
   }
+  for(const [idx,[x,z]] of [[-28.66,-13.1],[30.9,-12.9],[31,11.38],[-32,10.38]].entries()) {
+    if(idx===1 || idx===3) {
+      tippedDumpster(k,x,0,z,idx===1?-0.35:Math.PI+0.42,rand);
+    } else {
+      k.box(ink,x,.67,z,2.18,1.15,1.21);
+      k.box(0x3c6564,x,.69,z,2.09,1,1.27);
+      for(const dx of [-.78,-.31,.31,.78]) k.box(0x24414b,x+dx,.65,z,.07,.87,1.31);
+      // Popped-open crooked dumpster lid
+      k.box(ink,x,1.36,z-.16,2.25,.17,1.38,[0.24,0.06,-0.08]);
+      for(let i=0;i<5;i++) {
+        const px=x+rand()*.83+1.29,pz=z+(rand()-.5)*1.12,r=.28+rand()*.25;
+        k.oval(0x222a3c,px,r*.68,pz,r,r*.79,r*.89,null,7);
+        k.cylinder(0x303849,px,r*1.43,pz,.074,.15,null,6,1.72);
+      }
+    }
+  }
+  // Busted newspaper kiosks & tipped curb barricades (outside road centerlines & spawns)
+  bustedKiosk(k,lit,-33.6,0,-12.2,0.28,true);
+  bustedKiosk(k,lit,33.8,0,-10.8,-0.42,false);
+  bustedKiosk(k,lit,-28.8,0,9.6,2.82,true);
+  for(const [bx,bz,yaw,hasLit] of [
+    [-12.2,-22.2,0.55,true],
+    [12.0,-18.5,-0.68,false],
+    [26.2,-9.6,0.34,true],
+    [-24.8,-9.5,-0.48,false],
+    [-21.8,9.4,0.72,true],
+    [24.5,9.8,-0.52,false],
+  ]) tippedBarrier(k,lit,bx,0,bz,yaw,hasLit);
+
+  // Fallen masonry & sidewalk rubble piles tucked along building walls
+  for(const [idx,[rx,rz,sc]] of [
+    [-33.8,-13.1,1.05],[-16.6,-13.4,0.92],[28.2,-13.1,1.0],[16.8,-13.4,0.88],
+    [-22.2,10.6,0.95],[-35.2,10.8,1.0],[22.8,11.6,0.9],[35.2,11.2,0.85],
+    [-11.8,-18.5,0.72],[11.8,-17.8,0.68],
+  ].entries()) rubblePile(k,rx,0,rz,sc,8200+idx);
+
   // Torn paper and leaves cluster near curbs. Flat splinters use one packed mesh.
   const quad=new THREE.PlaneGeometry(1,1);
   const debris=[0x9f6b3e,0xc78042,0x646946,0xb39971,0xffdb9f];
@@ -314,6 +561,10 @@ function street(view,k,lit) {
     k.add(quad,c,x,.027,z,w,d,1,[-Math.PI*.5,0,a]);
     if(i%4) k.add(quad,c,x+.04,.031,z,w*.45,d*1.74,1,[-Math.PI*.5,0,a+.55]);
   }
+  // Clustered wood planks & cardboard sheets around tipped dumpsters and kiosks
+  for(const [sx,sz,sp,n] of [
+    [-32.5,-11.2,2.2,10],[32.2,-11.4,2.4,10],[-30.4,9.8,2.4,11],[29.5,10.2,2.0,9],[-22.5,9.6,1.8,8],[16.8,-11.8,1.6,7],
+  ]) scatteredCurbPlanks(k,quad,sx,sz,sp,n,rand);
   quad.dispose();
 
   for(const s of [-1,1]) {
@@ -498,12 +749,34 @@ function corridorArchitecture(view, k, lit) {
           k.box(plankCols[(p + i) % plankCols.length], fx + dx * 0.20, py, bz, 0.06, 0.22, bw + 0.14, [(rand() - 0.5) * 0.22, 0, 0]);
         }
       }
-      // Projecting storefront awning & faint sign strip
+      // Projecting storefront awning (some sagging/skewed with cracked hazard strip)
       if (i % 2 === 0) {
-        k.box(awningCols[(i + (x > 0 ? 1 : 0)) % awningCols.length], fx + dx * 0.72, 3.12, bz, 1.38, 0.14, bw + 0.22, [0, 0, -dx * 0.22]);
-        k.box(ink, fx + dx * 1.38, 2.96, bz, 0.12, 0.18, bw + 0.28);
-        lit.box(x < 0 ? 0xffae4a : 0x6ecbff, fx + dx * 1.45, 2.95, bz, 0.04, 0.06, bw * 0.85);
+        const damagedAwning = (i + Math.abs(Math.round(z))) % 3 === 0;
+        const skew = damagedAwning ? (x < 0 ? 0.14 : -0.14) : 0;
+        const sag = damagedAwning ? -0.18 : 0;
+        k.box(awningCols[(i + (x > 0 ? 1 : 0)) % awningCols.length], fx + dx * 0.72, 3.12 + sag, bz, 1.38, 0.14, bw + 0.22, [skew, 0, -dx * 0.22]);
+        k.box(ink, fx + dx * 1.38, 2.96 + sag, bz, 0.12, 0.18, bw + 0.28, [skew, 0, 0]);
+        const stripCol = x < 0 ? 0xffae4a : 0x6ecbff;
+        if (damagedAwning) {
+          lit.box(stripCol, fx + dx * 1.45, 2.95 + sag + 0.05, bz - bw * 0.24, 0.04, 0.06, bw * 0.34, [skew, 0, 0]);
+          lit.box(0xff6a42, fx + dx * 1.45, 2.95 + sag - 0.06, bz + bw * 0.28, 0.04, 0.06, bw * 0.22, [skew, 0, 0]);
+        } else {
+          lit.box(stripCol, fx + dx * 1.45, 2.95, bz, 0.04, 0.06, bw * 0.85);
+        }
+      } else if (rand() < 0.55) {
+        // Leaning plywood boards tucked tightly against storefront shutters
+        leaningPlywood(k, fx + dx * 0.34, 0, bz + (rand() - 0.5) * 0.6, 1.15, 1.85, dx > 0 ? Math.PI * 0.5 : -Math.PI * 0.5, 0.22);
       }
+    }
+
+    // Crooked hanging blade signs projecting off main corridor canyon walls
+    if (b.id === 'c-w-2' || b.id === 'c-e-2' || b.id === 'c-w-3' || b.id === 'c-e-3') {
+      const sz = z + (dx > 0 ? -5.5 : 5.2);
+      k.rod(ink, [fx, 5.15, sz], [fx + dx * 1.05, 5.15, sz], 0.038, 5);
+      k.rod(ink, [fx, 4.25, sz], [fx + dx * 0.48, 4.10, sz], 0.028, 5);
+      k.box(ink, fx + dx * 0.92, 4.65, sz, 0.78, 1.38, 0.16, [0.12, 0, -dx * 0.26]);
+      lit.box(dx > 0 ? 0xffa84c : 0x62d9ff, fx + dx * 0.92, 4.72, sz + 0.088, 0.48, 0.58, 0.03, [0.12, 0, -dx * 0.26]);
+      lit.box(dx > 0 ? 0xffa84c : 0x62d9ff, fx + dx * 0.92, 4.72, sz - 0.088, 0.48, 0.58, 0.03, [0.12, 0, -dx * 0.26]);
     }
 
     // Fire escape balconies facing the long avenue.
@@ -517,6 +790,21 @@ function corridorArchitecture(view, k, lit) {
         k.box(ink, ex + dx * 0.65, ey + 0.55, z, 0.06, 0.06, 4.2);
         k.box(ink, ex + dx * 0.65, ey + 1.05, z, 0.06, 0.06, 4.2);
         for (let r = -4; r <= 4; r++) k.box(ink, ex + dx * 0.65, ey + 0.56, z + r * 0.48, 0.04, 1.0, 0.04);
+      }
+    }
+
+    // Rooftop chaos along canyon parapet rim (away from AC slots & water towers)
+    if (!b.id.startsWith('c-bg-')) {
+      const rimX = fx - dx * 1.45;
+      rubblePile(k, rimX, h + 0.02, z - d * 0.34, 1.15, 7300 + Math.abs(Math.round(z)) + (x > 0 ? 10 : 0));
+      rubblePile(k, rimX, h + 0.02, z + d * 0.31, 0.92, 7400 + Math.abs(Math.round(z)) + (x > 0 ? 20 : 0));
+      tiltedAC(k, rimX - dx * 0.85, h + 0.02, z + (x < 0 ? 8.2 : -8.0), rand() * 0.6 - 0.3, 0.09, -dx * 0.11);
+      snappedAntenna(k, rimX - dx * 0.35, h + 0.02, z + (x < 0 ? -9.0 : 8.8), dx > 0 ? 0.18 : Math.PI - 0.18, 0.92);
+      // Draped bent streetlamp over c-w-2 roof edge + collapsed streetlamp on c-e-3 awning
+      if (b.id === 'c-w-2') {
+        fallenLamp(k, lit, [fx - 2.1, h + 0.12, -19.5], [fx + 0.1, h + 1.08, -19.2], [fx + 0.95, h - 1.12, -18.8], true);
+      } else if (b.id === 'c-e-3') {
+        fallenLamp(k, lit, [13.85, 0.08, 10.9], [13.5, 2.92, 12.3], [14.25, 3.08, 13.1], true);
       }
     }
 
@@ -614,19 +902,35 @@ function corridorStreet(view, k, lit) {
       const color = Math.floor((z + 56) / 2) % 3 ? 0x9b8e86 : 0x7e7682;
       k.box(color, s * 14.32, 0.09, z + 1, 0.38, 0.19, 1.94);
     }
-    // Curb bollards along the long avenue
+    // Curb bollards along the long avenue (some bent or snapped)
     for (let z = -50; z <= 26; z += 6.5) {
-      k.cylinder(ink, s * 14.65, 0.4, z, 0.10, 0.80, null, 8);
-      k.cylinder(steel, s * 14.65, 0.07, z, 0.16, 0.14, null, 8);
-      k.cylinder(0xd99b44, s * 14.65, 0.63, z, 0.105, 0.11, null, 8);
+      const h = Math.abs(Math.sin(s * 11.7 + z * 2.13));
+      if (h < 0.13) {
+        k.cylinder(steel, s * 14.65, 0.07, z, 0.16, 0.14, null, 8);
+        k.cylinder(ink, s * 14.65, 0.18, z, 0.10, 0.24, [0.16, 0, s * 0.24], 7);
+        k.cylinder(ink, s * 14.22, 0.09, z + 0.28, 0.095, 0.54, [0.42, 0.2, Math.PI * 0.48], 7);
+      } else if (h < 0.30) {
+        const lean = (h - 0.13) * 2.9;
+        k.cylinder(steel, s * 14.65, 0.07, z, 0.16, 0.14, null, 8);
+        k.cylinder(ink, s * 14.65 - s * Math.sin(lean) * 0.22, 0.38, z + 0.06, 0.10, 0.80, [0.12, 0, s * lean], 8);
+        k.cylinder(0xd99b44, s * 14.65 - s * Math.sin(lean) * 0.36, 0.59, z + 0.1, 0.105, 0.11, [0.12, 0, s * lean], 8);
+      } else {
+        k.cylinder(ink, s * 14.65, 0.4, z, 0.10, 0.80, null, 8);
+        k.cylinder(steel, s * 14.65, 0.07, z, 0.16, 0.14, null, 8);
+        k.cylinder(0xd99b44, s * 14.65, 0.63, z, 0.105, 0.11, null, 8);
+      }
     }
-    // Alley dumpsters tucked strictly against flanking curb edges
+    // Alley dumpsters tucked strictly against flanking curb edges (two knocked over)
     for (const z of [-38, -24, -4, 14]) {
-      if (rand() < 0.25) continue;
       const dx = s * 15.65;
-      k.box(ink, dx, 0.66, z, 1.25, 1.14, 2.24);
-      k.box(0x3a6261, dx, 0.68, z, 1.30, 1.0, 2.12);
-      k.box(ink, dx, 1.26, z, 1.38, 0.16, 2.30);
+      if ((s < 0 && z === -24) || (s > 0 && z === 14)) {
+        tippedDumpster(k, dx - s * 0.55, 0, z, s > 0 ? Math.PI * 0.52 : -Math.PI * 0.48, rand);
+      } else {
+        if (rand() < 0.25) continue;
+        k.box(ink, dx, 0.66, z, 1.25, 1.14, 2.24);
+        k.box(0x3a6261, dx, 0.68, z, 1.30, 1.0, 2.12);
+        k.box(ink, dx + s * 0.12, 1.34, z, 1.38, 0.16, 2.30, [0.06, 0, -s * 0.22]);
+      }
     }
   }
 
@@ -634,13 +938,15 @@ function corridorStreet(view, k, lit) {
   for (const bulb of view.lampBulbs) {
     const { x: lx, z } = bulb.position, d = -Math.sign(lx || 1);
     const x = lx - d * 1.35;
-    k.cylinder(steel, x, 2.77, z, 0.123, 5.54, null, 8, 0.74);
-    k.cylinder(ink, x, 0.115, z, 0.286, 0.23, null, 8);
-    k.cylinder(steel, x, 0.51, z, 0.219, 0.87, null, 8, 0.7);
-    const arc = [[x, 5.48, z], [x, 5.9, z], [x + d * 0.2, 6.24, z], [x + d * 0.65, 6.44, z], [lx - d * 0.2, 6.42, z], [lx, 6.1, z]];
-    for (let i = 1; i < arc.length; i++) k.rod(steel, arc[i - 1], arc[i], 0.095, 8);
-    k.cylinder(ink, lx, 6, z, 0.47, 0.30, null, 12, 0.42);
-    k.cylinder(0xb27943, lx, 5.87, z, 0.455, 0.068, null, 12);
+    if (!view.dynamicLamps) {
+      k.cylinder(steel, x, 2.77, z, 0.123, 5.54, null, 8, 0.74);
+      k.cylinder(ink, x, 0.115, z, 0.286, 0.23, null, 8);
+      k.cylinder(steel, x, 0.51, z, 0.219, 0.87, null, 8, 0.7);
+      const arc = [[x, 5.48, z], [x, 5.9, z], [x + d * 0.2, 6.24, z], [x + d * 0.65, 6.44, z], [lx - d * 0.2, 6.42, z], [lx, 6.1, z]];
+      for (let i = 1; i < arc.length; i++) k.rod(steel, arc[i - 1], arc[i], 0.095, 8);
+      k.cylinder(ink, lx, 6, z, 0.47, 0.30, null, 12, 0.42);
+      k.cylinder(0xb27943, lx, 5.87, z, 0.455, 0.068, null, 12);
+    }
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: view.glowSodium, opacity: 0.76, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
     halo.scale.set(2.62, 4.52, 1); halo.position.y = -0.09;
     let haloOnline = null;
@@ -653,13 +959,38 @@ function corridorStreet(view, k, lit) {
     bulb.add(halo);
   }
 
-  // Hazard cones & gutter leaf/paper debris down both flanks.
+  // Busted newspaper kiosks tucked into canyon wall edges
+  bustedKiosk(k, lit, -14.65, 0, -33.0, Math.PI * 0.46, true);
+  bustedKiosk(k, lit, 14.65, 0, -10.8, -Math.PI * 0.44, false);
+  bustedKiosk(k, lit, -14.65, 0, 10.2, Math.PI * 0.54, true);
+
+  // Tipped curb barricade remnants & rubble piles strictly outside traffic centerline / spawns
+  for (const [bx, bz, yaw, hasLit] of [
+    [-13.2, -34.8, 1.38, true],
+    [13.2, -22.8, -1.25, false],
+    [-13.1, -1.5, 1.18, true],
+    [13.2, 19.6, -1.42, true],
+    [-13.3, 20.4, 1.62, false],
+  ]) tippedBarrier(k, lit, bx, 0, bz, yaw, hasLit);
+
+  for (const [idx, [rx, rz, sc]] of [
+    [-14.1, -45.5, 0.85], [14.0, -31.5, 0.9], [-14.0, -21.2, 0.82],
+    [14.1, -8.5, 0.88], [-14.0, 2.2, 0.78], [14.0, 18.2, 0.86],
+  ].entries()) rubblePile(k, rx, 0, rz, sc, 8600 + idx);
+
+  // Hazard cones & gutter leaf/paper debris down both flanks (some cones knocked over).
   for (const s of [-1, 1]) {
-    for (const z of [-15.2, -16.8, 5.2, 6.8, 23.2, 24.8]) {
+    for (const [ci, z] of [-15.2, -16.8, 5.2, 6.8, 23.2, 24.8].entries()) {
       const cx = s * 12.8;
-      k.box(ink, cx, 0.045, z, 0.46, 0.08, 0.46);
-      k.cylinder(0xe86a2f, cx, 0.37, z, 0.19, 0.62, null, 8, 0.14);
-      k.cylinder(0xffefd0, cx, 0.39, z, 0.125, 0.105, null, 8, 0.8);
+      if ((ci + (s > 0 ? 1 : 0)) % 3 === 0) {
+        k.box(ink, cx, 0.21, z, 0.46, 0.08, 0.46, [Math.PI * 0.48, z * 0.7, 0.08]);
+        k.cylinder(0xe86a2f, cx - s * 0.24, 0.16, z + 0.18, 0.19, 0.62, [Math.PI * 0.46, -s * 0.65, 0], 8, 0.14);
+        k.cylinder(0xffefd0, cx - s * 0.26, 0.16, z + 0.19, 0.125, 0.105, [Math.PI * 0.46, -s * 0.65, 0], 8, 0.8);
+      } else {
+        k.box(ink, cx, 0.045, z, 0.46, 0.08, 0.46);
+        k.cylinder(0xe86a2f, cx, 0.37, z, 0.19, 0.62, null, 8, 0.14);
+        k.cylinder(0xffefd0, cx, 0.39, z, 0.125, 0.105, null, 8, 0.8);
+      }
     }
   }
   const quad = new THREE.PlaneGeometry(1, 1);
@@ -672,6 +1003,10 @@ function corridorStreet(view, k, lit) {
     const w = rand() * 0.22 + 0.06, d = w * 0.74;
     k.add(quad, debris[Math.floor(rand() * debris.length)], x, 0.027, z, w, d, 1, [-Math.PI * 0.5, 0, rand() * 6.28]);
   }
+  for (const [sx, sz, sp, n] of [
+    [-13.5, -33.2, 1.4, 9], [13.5, -11.0, 1.4, 9], [-13.4, 10.6, 1.4, 9],
+    [-13.4, -24.0, 1.6, 10], [13.5, 14.0, 1.5, 10],
+  ]) scatteredCurbPlanks(k, quad, sx, sz, sp, n, rand);
   quad.dispose();
 
   // Overhead Tactical Arches at LÍNEA A (-16), LÍNEA B (+6), and LÍNEA C (+24).

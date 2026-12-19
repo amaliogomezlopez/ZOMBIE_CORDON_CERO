@@ -335,11 +335,191 @@ function buildFacadeSet({seed,style,base,shade,rim,lit,rows,cols}) {
     g.fillStyle=c; g.fillRect(x,y,w,h);
     if(glow) {e.fillStyle=glow; e.fillRect(x,y,w,h);}
   }
-  function poly(c,points) {
+  function poly(c,points,strokeColor,lineW=1.5) {
     g.fillStyle=c; g.beginPath();
-    for(const [x,y] of points) g.lineTo(x,y);
+    for(let i=0;i<points.length;i++) {
+      const [x,y]=points[i];
+      if(i===0) g.moveTo(x,y); else g.lineTo(x,y);
+    }
+    g.closePath();
     g.fill();
+    if(strokeColor) {
+      g.strokeStyle=strokeColor; g.lineWidth=lineW; g.lineJoin='round'; g.stroke();
+    }
   }
+  function inkLine(points,width,color=ink,alpha=1) {
+    g.save();
+    g.globalAlpha=alpha;
+    g.strokeStyle=color; g.lineWidth=width; g.lineCap='round'; g.lineJoin='round';
+    g.beginPath();
+    for(let i=0;i<points.length;i++) {
+      const [x,y]=points[i];
+      if(i===0) g.moveTo(x,y); else g.lineTo(x,y);
+    }
+    g.stroke();
+    g.restore();
+  }
+  function drawPlank(cx,cy,len,thick,angle,toneIdx=0) {
+    const fills=['#7a5c3c','#6c4f33','#5e452b','#846442'];
+    const fill=fills[toneIdx%fills.length];
+    g.save(); g.translate(cx,cy); g.rotate(angle);
+    g.fillStyle=ink; g.fillRect(-len*.5-2,-thick*.5-2,len+4,thick+4);
+    g.fillStyle=fill; g.fillRect(-len*.5,-thick*.5,len,thick);
+    // Weathered grain & chipped top highlight
+    g.fillStyle='#a281595c'; g.fillRect(-len*.5+2,-thick*.5+1,len-4,Math.max(1.6,thick*.22));
+    g.fillStyle='#3c2a1a6b'; g.fillRect(-len*.5+4,thick*.18,len-8,Math.max(1.2,thick*.18));
+    for(let s=0;s<3;s++) {
+      const gx=-len*.42+rand()*len*.72;
+      g.fillStyle='#2a1d1266'; g.fillRect(gx,-thick*.32+rand()*thick*.55,len*(.12+rand()*.16),1.2);
+    }
+    // Dark nail specks near plank ends
+    g.fillStyle=ink;
+    for(const nx of [-len*.43,-len*.37,len*.37,len*.43]) {
+      g.beginPath(); g.arc(nx,-thick*.2,1.6,0,Math.PI*2); g.fill();
+      g.beginPath(); g.arc(nx+rand()*1.4,thick*.2,1.5,0,Math.PI*2); g.fill();
+    }
+    g.restore();
+  }
+  function drawBoardedOverlay(x,y,w,h,shop=false) {
+    // Keep boarded panes completely unlit in emissiveMap
+    e.fillStyle='#000'; e.fillRect(x-4,y-4,w+8,h+8);
+    // Dark smashed backing behind timber planks
+    rect('#0b0f1a',x,y,w,h);
+    const diag=Math.hypot(w,h);
+    const baseAng=Math.atan2(h,w);
+    if(shop) {
+      // Heavy crossed plywood & horizontal barricading across storefront
+      drawPlank(x+w*.5,y+h*.22,w+14,13,(rand()-.5)*.09,0);
+      drawPlank(x+w*.5,y+h*.54,w+16,14,(rand()-.5)*.11,1);
+      drawPlank(x+w*.5,y+h*.82,w+12,13,(rand()-.5)*.08,2);
+      drawPlank(x+w*.5,y+h*.5,diag*.98,13,baseAng*.86+(rand()-.5)*.08,3);
+      drawPlank(x+w*.5,y+h*.5,diag*.96,12,-baseAng*.86+(rand()-.5)*.08,1);
+    } else {
+      // Lower/mid window X-boards or staggered horizontal planks
+      if(rand()<.55) {
+        drawPlank(x+w*.5,y+h*.5,diag*.97,11,baseAng+(rand()-.5)*.12,0);
+        drawPlank(x+w*.5,y+h*.5,diag*.97,11,-baseAng+(rand()-.5)*.12,2);
+        if(rand()<.6) drawPlank(x+w*.5,y+h*(.28+rand()*.44),w+12,9,(rand()-.5)*.1,3);
+      } else {
+        const count=h>90?4:3;
+        for(let p=0;p<count;p++) {
+          const py=y+h*(p+.5)/count+(rand()-.5)*6;
+          drawPlank(x+w*.5,py,w+14,Math.min(13,h/(count+1.1)),(rand()-.5)*.16,p);
+        }
+      }
+    }
+  }
+  function drawScorchPlume(cx,topY,w,height) {
+    // Layered tapered charcoal soot streaks curling upward above blown-out windows
+    const plume=g.createLinearGradient(0,topY,0,topY-height);
+    plume.addColorStop(0,'rgba(12,10,14,0.72)');
+    plume.addColorStop(0.45,'rgba(18,16,22,0.44)');
+    plume.addColorStop(1,'rgba(20,18,24,0)');
+    poly(plume,[
+      [cx-w*.46,topY+4],
+      [cx-w*.32-rand()*10,topY-height*.48],
+      [cx-w*.12+rand()*8,topY-height],
+      [cx+w*.16+rand()*10,topY-height*.86],
+      [cx+w*.4+rand()*8,topY-height*.38],
+      [cx+w*.48,topY+4],
+    ]);
+    for(let s=0;s<3;s++) {
+      const sx=cx+(rand()-.5)*w*.62;
+      const sh=height*(.45+rand()*.55);
+      const sg=g.createLinearGradient(0,topY,0,topY-sh);
+      sg.addColorStop(0,'rgba(10,9,13,0.62)');
+      sg.addColorStop(1,'rgba(10,9,13,0)');
+      rect(sg,sx-4,topY-sh,5+rand()*9,sh+4);
+    }
+  }
+  function drawExposedBricks(bx,by,bw,bh) {
+    // Torn plaster patch showing darker recessed brickwork
+    const pts=[];
+    const segs=10;
+    for(let i=0;i<segs;i++) {
+      const a=i*Math.PI*2/segs;
+      const rad=.72+rand()*.42;
+      pts.push([bx+Math.cos(a)*bw*.5*rad,by+Math.sin(a)*bh*.5*rad]);
+    }
+    // Crisp peeled plaster rim shadow + highlight lip
+    poly('#16192a',pts.map(([px,py])=>[px+2,py+2]));
+    poly(rim,pts.map(([px,py])=>[px-1,py-1]));
+    poly('#3c2426',pts);
+    g.save();
+    g.beginPath();
+    pts.forEach(([px,py],i)=>i?g.lineTo(px,py):g.moveTo(px,py));
+    g.closePath(); g.clip();
+    const bhRow=7, bwCol=15;
+    for(let y=by-bh*.75;y<by+bh*.75;y+=bhRow) {
+      const off=(Math.floor(y/bhRow)%2)*(bwCol*.5);
+      for(let x=bx-bw*.75-off;x<bx+bw*.75;x+=bwCol) {
+        const brickShade=rand()<.35?'#522e2b':rand()<.65?'#643933':'#3f2325';
+        g.fillStyle=brickShade; g.fillRect(x+1,y+1,bwCol-2,bhRow-2);
+        if(rand()<.3) { g.fillStyle='#19131a88'; g.fillRect(x+1,y+bhRow-2.5,bwCol-2,1.5); }
+      }
+    }
+    g.restore();
+  }
+  function drawWallCrack(sx,sy,ang,steps,stepLen,thickness=2.4) {
+    let x=sx,y=sy;
+    const pts=[[x,y]];
+    let a=ang;
+    for(let i=0;i<steps;i++) {
+      a+=(rand()-.5)*.92;
+      const d=stepLen*(.6+rand()*.85);
+      x+=Math.cos(a)*d; y+=Math.sin(a)*d;
+      pts.push([x,y]);
+      if(i===Math.floor(steps*.45) && rand()<.8) {
+        // Forking secondary hairline crack
+        let fx=x,fy=y,fa=a+(rand()<.5?1:-1)*(.45+rand()*.45);
+        const branch=[[fx,fy]];
+        for(let b=0;b<3;b++) {
+          fa+=(rand()-.5)*.7;
+          fx+=Math.cos(fa)*stepLen*.65; fy+=Math.sin(fa)*stepLen*.65;
+          branch.push([fx,fy]);
+        }
+        inkLine(branch,Math.max(1.1,thickness*.55),ink,.88);
+      }
+    }
+    // Faint highlight lip beside chunky comic-ink crack
+    inkLine(pts.map(([px,py])=>[px+1.6,py+1.2]),Math.max(1.2,thickness*.65),rim,.38);
+    inkLine(pts,thickness,ink,.95);
+  }
+  function drawBiohazard(cx,cy,radius,color) {
+    g.save();
+    g.translate(cx,cy);
+    g.globalAlpha=.8;
+    g.strokeStyle=color; g.lineWidth=Math.max(2.2,radius*.2);
+    for(let i=0;i<3;i++) {
+      const a=-Math.PI*.5+i*Math.PI*2/3;
+      g.beginPath();
+      g.arc(Math.cos(a)*radius*.46,Math.sin(a)*radius*.46,radius*.45,a-.95,a+.95);
+      g.stroke();
+    }
+    g.beginPath(); g.arc(0,0,radius*.26,0,Math.PI*2); g.stroke();
+    g.fillStyle=color;
+    for(let i=0;i<3;i++) {
+      const a=-Math.PI*.5+i*Math.PI*2/3;
+      g.fillRect(Math.cos(a)*radius*.12-1.5,Math.sin(a)*radius*.12-1.5,3,3);
+    }
+    g.restore();
+  }
+  function drawSprayWord(text,cx,cy,size,color,angle=-.08) {
+    g.save();
+    g.translate(cx,cy); g.rotate(angle);
+    g.font=`900 ${size}px "Arial Black", Impact, Arial, sans-serif`;
+    g.textAlign='center'; g.textBaseline='middle';
+    g.globalAlpha=.28; g.fillStyle='#100f15'; g.fillText(text,2,2);
+    g.globalAlpha=.78; g.fillStyle=color; g.fillText(text,0,0);
+    // Subtle spray paint drips
+    for(let d=0;d<3;d++) {
+      const dx=(rand()-.5)*size*text.length*.42;
+      g.globalAlpha=.52;
+      g.fillRect(dx,size*.24,1.6+rand()*1.6,4+rand()*11);
+    }
+    g.restore();
+  }
+
   rect(base,0,0,W,H,'#000');
   const sillY=H*.72, bay=W/cols, floor=sillY/rows;
   // Staggered masonry with edge highlights and chipped plaster.
@@ -349,104 +529,252 @@ function buildFacadeSet({seed,style,base,shade,rim,lit,rows,cols}) {
     rect(rim,x+2,y+2,82,1.4);
     rect(rand()<.4?'#19223715':'#fbe2a515',x+2,y+4,81,31);
   }
-  for(let i=0;i<80;i++) {
-    const x=rand()*W,y=rand()*H,r=rand()*23;
-    const points=[];
-    for(let j=0;j<13;j++) {
-      const t=j*Math.PI*2/13, d=r*(.43+.64*rand());
-      points.push([x+d*Math.cos(t),y+d*Math.sin(t)]);
+  // Peeling plaster patches & exposed dark brickwork (stronger on brick/concrete)
+  const patchCount=office?28:stone?78:garage?72:46;
+  for(let i=0;i<patchCount;i++) {
+    const x=rand()*W,y=rand()*H,r=10+rand()*26;
+    if(!office && (stone || garage) && i%3===0) {
+      drawExposedBricks(x,y,r*2.1,r*1.35);
+    } else {
+      const points=[];
+      for(let j=0;j<13;j++) {
+        const t=j*Math.PI*2/13, d=r*(.43+.64*rand());
+        points.push([x+d*Math.cos(t),y+d*Math.sin(t)]);
+      }
+      poly(shade,points);
+      poly(garage?'#78463e':'#7c5650',points.map(([u,v])=>[x+(u-x)*.86,y+(v-y)*.91+1]));
+      for(let j=0;j<4;j++) rect(shade,x-r+rand()*r*2,y+rand()*r,rand()*3,rand()*4);
     }
-    poly(shade,points); poly(garage?'#895449':'#885e57',points.map(([u,v])=>[x+(u-x)*.86,y+(v-y)*.91+1]));
-    for(let j=0;j<4;j++) rect(shade,x-r+rand()*r*2,y+rand()*r,rand()*3,rand()*4);
   }
   const ambient=g.createLinearGradient(0,0,0,H);
-  ambient.addColorStop(0,'#1c102a52'); ambient.addColorStop(.64,'#14193221'); ambient.addColorStop(1,'#11153180');
+  ambient.addColorStop(0,'#130d1d8a'); ambient.addColorStop(.18,'#1a14262b');
+  ambient.addColorStop(.68,'#14193232'); ambient.addColorStop(1,'#0d0f1da8');
   rect(ambient,0,0,W,H);
 
-  function pane(x,y,w,h,on,shop=false) {
-    const cool=!shop && rand()<.19;
+  // Heavy charred roofline soot streaks hanging down from the top parapet edge
+  for(let i=0;i<16;i++) {
+    const sx=rand()*W, sw=24+rand()*58, sh=38+rand()*96;
+    const sg=g.createLinearGradient(0,0,0,sh);
+    sg.addColorStop(0,'rgba(11,10,15,0.78)');
+    sg.addColorStop(0.55,'rgba(18,16,22,0.34)');
+    sg.addColorStop(1,'rgba(18,16,22,0)');
+    poly(sg,[[sx-sw*.5,0],[sx+sw*.5,0],[sx+sw*.25,sh*.6],[sx+(rand()-.5)*14,sh],[sx-sw*.28,sh*.65]]);
+  }
+
+  const scorchQueue=[];
+  function pane(x,y,w,h,state,shop=false) {
+    const on=state==='lit';
+    const shattered=state==='shattered';
+    const boarded=state==='boarded';
+    const cool=!shop && rand()<.22;
     const core=cool?'#6cadd0':'#ffb341', low=cool?'#253f66':'#853c20';
     rect(ink,x-5,y-5,w+10,h+10);
     rect(shade,x-3,y-3,w+6,h+6);
-    const c=g.createLinearGradient(0,y,0,y+h);
-    c.addColorStop(0,on?low:'#111927'); c.addColorStop(.62,on?core:'#273449'); c.addColorStop(1,on?low:'#122137');
-    rect(c,x,y,w,h,on?c:'#040612');
     if(on) {
-      // Lit rooms have their own blinds, curtain, furniture and broken light.
+      const c=g.createLinearGradient(0,y,0,y+h);
+      c.addColorStop(0,low); c.addColorStop(.62,core); c.addColorStop(1,low);
+      rect(c,x,y,w,h,c);
+      // Lit rooms have blinds, curtain, furniture silhouettes and warm/cyan depth.
       rect('#fff4bc',x+w*.21,y+6,w*.55,3,cool?'#dcf8ff':'#fff0ac');
-      const cover=rand()*.31;
+      const cover=rand()*.34;
       for(let j=0;j<h*cover;j+=6) rect('#36273b99',x,y+j,w,3,'#0008');
-      if(!shop && rand()<.43) {
-        const a=rand()*.22+.14;
+      if(!shop && rand()<.48) {
+        const a=rand()*.24+.14;
         rect('#342638af',x+w*(1-a),y,w*a,h,'#000b');
       }
       for(let j=0;j<4;j++) {
         const dx=rand()*w*.65,dy=(.05+.28*rand())*h;
         rect('#3d3141',x+dx,y+h-dy,w*.23,dy,'#110e18');
       }
+      // Subtle hairline crack in corner of a few lit panes (keeps glow intact!)
+      if(rand()<.2) drawWallCrack(x+w*(rand()<.5?.06:.94),y+4,Math.PI*(.35+rand()*.3),3,11,1.3);
+    } else if(shattered) {
+      // Completely dark blown-out cavity in BOTH map and emissiveMap
+      rect('#090d16',x,y,w,h,'#000');
+      // Blackened charred inner corners & upper smoke lip
+      const chg=g.createRadialGradient(x+w*.5,y+h*.22,4,x+w*.5,y+h*.32,Math.max(w,h)*.72);
+      chg.addColorStop(0,'rgba(7,6,10,0.92)');
+      chg.addColorStop(0.65,'rgba(18,17,24,0.68)');
+      chg.addColorStop(1,'rgba(8,8,12,0.95)');
+      rect(chg,x,y,w,h,'#000');
+      for(const [cx,cy] of [[x,y],[x+w,y]]) {
+        const cg=g.createRadialGradient(cx,cy,2,cx,cy,w*.48);
+        cg.addColorStop(0,'rgba(6,5,8,0.95)');
+        cg.addColorStop(1,'rgba(6,5,8,0)');
+        rect(cg,x,y,w,h);
+      }
+      // Jagged broken glass shards along frame perimeter (pale cyan/grey comic ink)
+      const shardA='#8ab2c9b8', shardB='#b6c8d6a8', shardC='#566d85a6';
+      const tl=h*(.22+rand()*.24), tr=h*(.18+rand()*.28);
+      const bl=h*(.26+rand()*.26), br=h*(.2+rand()*.25);
+      poly(shardA,[[x,y],[x+w*(.28+rand()*.18),y],[x+w*(.1+rand()*.1),y+tl*.62],[x,y+tl]],ink,1.3);
+      poly(shardB,[[x+w,y],[x+w*(.66-rand()*.14),y],[x+w*(.8+rand()*.1),y+tr*.55],[x+w,y+tr]],ink,1.3);
+      poly(shardC,[[x,y+h],[x,y+h-bl],[x+w*(.16+rand()*.12),y+h-bl*.35],[x+w*(.36+rand()*.12),y+h]],ink,1.3);
+      poly(shardA,[[x+w,y+h],[x+w*(.64-rand()*.12),y+h],[x+w*(.78+rand()*.12),y+h-br*.48],[x+w,y+h-br]],ink,1.3);
+      // Sharp stray diagonal teeth along top & bottom sill
+      for(let s=0;s<(shop?4:2);s++) {
+        const tx=x+w*(.22+rand()*.56);
+        const tw=5+rand()*10, th=8+rand()*(shop?22:14);
+        poly(s%2?shardB:shardA,[[tx-tw*.5,y+h],[tx,y+h-th],[tx+tw*.5,y+h]],ink,1.1);
+      }
+      // Queue vertical scorch plume rising from lintel above this blown-out window
+      if(rand()<.82) scorchQueue.push([x+w*.5,y-5,w*(.9+rand()*.35),floor*(.52+rand()*.58)]);
     } else {
+      // Intact dark glass (or backing for boarded window)
+      const c=g.createLinearGradient(0,y,0,y+h);
+      c.addColorStop(0,'#111927'); c.addColorStop(.62,'#273449'); c.addColorStop(1,'#122137');
+      rect(c,x,y,w,h,'#000');
       poly('#45557783',[[x,y],[x+w*.66,y],[x,y+h*.68]]);
       poly('#47577e73',[[x+w*.76,y],[x+w*.95,y],[x,y+h*.98],[x,y+h*.78]]);
+      if(!boarded && rand()<.32) {
+        drawWallCrack(x+w*(.25+rand()*.5),y+h*(.25+rand()*.5),rand()*Math.PI*2,3,13,1.25);
+      }
     }
-    rect('#10172c89',x,y,w,6,'#0007');
+    rect('#10172c89',x,y,w,6,on?'#0007':'#000');
     rect(ink,x+w*.48,y,4,h,'#000');
     rect(ink,x,y+h*.26,w,4,'#000');
     if(shop) rect(ink,x+w*.71,y,4,h,'#000');
-    if(!on && !office && rand()<.22) {
-      for(const s of [-1,1]) {
-        g.save(); g.translate(x+w*.5,y+h*.5); g.rotate(.57*s);
-        rect(ink,-w*.62,-6,w*1.24,13); rect('#945b36',-w*.59,-4,w*1.18,9);
-        rect('#cf9456',-w*.58,-4,w*1.16,2); g.restore();
-      }
-    }
+    if(boarded) drawBoardedOverlay(x,y,w,h,shop);
+    // Window sill + heavy water-rust & soot drip streaks down wall beneath
     rect(ink,x-8,y+h+3,w+16,7); rect(rim,x-8,y+h+3,w+16,2.4);
     rect('#16172974',x-4,y+h+10,w+10,5);
-    for(let d=0;d<4;d++) rect('#191b2e3b',x+rand()*w,y+h+10,rand()*5,rand()*15);
+    const dripCount=shattered?7:4;
+    for(let d=0;d<dripCount;d++) {
+      const dx=x+rand()*w;
+      const dw=2+rand()*(shattered?6:4.5);
+      const dh=14+rand()*(shattered?46:28);
+      const rust=d%2===0?'rgba(84,42,27,0.48)':'rgba(22,22,32,0.52)';
+      const dg=g.createLinearGradient(0,y+h+10,0,y+h+10+dh);
+      dg.addColorStop(0,rust); dg.addColorStop(1,'rgba(22,22,32,0)');
+      rect(dg,dx,y+h+10,dw,dh);
+    }
+    // Radiating structural ink crack from occasional blown-out corners
+    if(shattered && rand()<.48) {
+      const fromRight=rand()<.5;
+      drawWallCrack(fromRight?x+w+4:x-4,y+h+2,fromRight?.55+rand()*.6:Math.PI-.55-rand()*.6,4,14,2.2);
+    }
   }
 
   for(let row=0;row<rows;row++) {
     const y=row*floor;
     rect(shade,0,y,W,11); rect(ink,0,y,W,3); rect(rim,0,y+3,W,2);
+    const isLowerMid=row>=rows-2;
     for(let i=0;i<cols;i++) {
       const w=bay*(office ? .85 : garage ? .64 : .58);
-      pane((i+.5)*bay-w*.5,y+floor*.155,w,floor*.62,rand()<lit);
+      const r=rand();
+      let state='dark';
+      if(r<lit) {
+        state='lit';
+      } else if(r<lit+(office?.38:.34)) {
+        state='shattered';
+      } else if(isLowerMid && r<lit+(office?.38:.34)+(office?.24:.32)) {
+        state='boarded';
+      } else if(!office && !isLowerMid && r<lit+.34+.07) {
+        state='boarded';
+      }
+      pane((i+.5)*bay-w*.5,y+floor*.155,w,floor*.62,state);
     }
   }
+  // Render queued smoke/soot scorch plumes rising over masonry bands above shattered windows
+  for(const [cx,topY,sw,sh] of scorchQueue) drawScorchPlume(cx,topY,sw,sh);
+
+  // Diagonal structural wall cracks spanning bays & masonry
+  const crackCount=office?5:9;
+  for(let c=0;c<crackCount;c++) {
+    drawWallCrack(rand()*W,60+rand()*(sillY-80),(rand()<.5?.65:2.45)+(rand()-.5)*.45,6+Math.floor(rand()*4),18+rand()*12,2.8);
+  }
+
+  // Ground-floor spandrel belt + grime stain along pavement line
   rect(shade,0,sillY,W,13); rect(rim,0,sillY,W,4);
+  const grime=g.createLinearGradient(0,H-130,0,H);
+  grime.addColorStop(0,'rgba(16,14,18,0)');
+  grime.addColorStop(0.65,'rgba(15,13,18,0.42)');
+  grime.addColorStop(1,'rgba(10,9,13,0.82)');
+  rect(grime,0,H-130,W,130);
+
   const stores=stone?3:4;
   for(let i=0;i<stores;i++) {
     const x=i*W/stores+17,w=W/stores-34;
     if(garage) {
       rect(ink,x-6,H-160,w+12,160,'#000');
-      for(let y=H-153;y<H;y+=10) {
-        rect('#414656',x,y,w,8); rect('#606372',x,y,w,2);
+      const priedOpen=i===1||i===3;
+      const openGap=priedOpen?54:0;
+      if(priedOpen) rect('#090b12',x,H-openGap,w,openGap,'#000');
+      for(let y=H-153;y<H-openGap;y+=10) {
+        const dented=(y+i*17)%30===0;
+        g.save();
+        if(dented) { g.translate(x+w*.5,y+4); g.rotate((i%2?1:-1)*.035); g.translate(-(x+w*.5),-(y+4)); }
+        rect('#3c4150',x,y,w,8); rect('#5d6170',x,y,w,2);
+        g.restore();
       }
-      rect('#ffaf47',x+25,H-174,w-50,5,'#ffb754');
+      if(priedOpen) {
+        drawBoardedOverlay(x,H-openGap-4,w,openGap+4,false);
+      }
+      // Subtle scorch plume above garage roll-up door
+      if(i%2===0) drawScorchPlume(x+w*.5,H-160,w*.8,48);
+      // Rust streaks down shutter corners
+      for(const rx of [x+8,x+w-14]) {
+        const rg=g.createLinearGradient(0,H-152,0,H-40);
+        rg.addColorStop(0,'rgba(88,42,26,0.58)'); rg.addColorStop(1,'rgba(88,42,26,0)');
+        rect(rg,rx,H-152,7,112);
+      }
+      rect(i===2?'#52463a':'#ffaf47',x+25,H-174,w-50,5,i===2?'#000':'#ffb754');
+      if(i===0) drawBiohazard(x+w*.5,H-102,26,'#c99a32');
+      if(i===2) drawSprayWord('HUIR',x+w*.5,H-104,34,'#b9382e',-.09);
     } else {
-      pane(x,H-149,w,122,rand()<.64,true);
+      const sr=rand();
+      const sState=sr<.26?'lit':sr<.64?'shattered':'boarded';
+      pane(x,H-149,w,122,sState,true);
       rect(ink,x-8,H-25,w+16,6);
       if(!stone && i%3===0) {
+        const doorLit=sState==='lit';
         rect(ink,x+4,H-117,w*.38,117,'#000');
-        rect('#384155',x+9,H-110,w*.38-10,101);
-        rect('#f6ba65',x+14,H-105,w*.38-20,58,'#b67a23');
+        rect('#323a4c',x+9,H-110,w*.38-10,101);
+        if(doorLit) {
+          rect('#f6ba65',x+14,H-105,w*.38-20,58,'#b67a23');
+        } else {
+          rect('#090d16',x+14,H-105,w*.38-20,58,'#000');
+          drawBoardedOverlay(x+10,H-110,w*.38-12,96,false);
+        }
         rect('#f3e1b4',x+w*.29,H-49,4,21);
       }
     }
   }
+
+  // Subtle apocalyptic stencil & spray marks on ground-floor spandrel belt (sillY+16 .. H-155)
+  const bandY=sillY+37;
+  if(stone) {
+    drawSprayWord('SOS',W*.21,bandY,34,'#c9c2ad',-.06);
+    drawBiohazard(W*.52,bandY,19,'#c99a32');
+    drawSprayWord('HUIR',W*.80,bandY,28,'#b9382e',.07);
+  } else if(office) {
+    drawSprayWord('SOS',W*.76,bandY,30,'#c9c2ad',.05);
+    drawBiohazard(W*.26,bandY,18,'#c99a32');
+  } else if(garage) {
+    drawSprayWord('CUARENTENA',W*.5,bandY,26,'#c99a32',-.03);
+  } else {
+    drawSprayWord('HUIR',W*.24,bandY,32,'#b9382e',-.08);
+    drawBiohazard(W*.78,bandY,19,'#c99a32');
+  }
+
+  // Weathered posters/notices (one tilted/peeling) on outer corner strips
   for(let i=0;i<2;i++) {
     const x=i?W-32:6;
-    rect('#eee2bc',x,H-117,23,36); rect('#23283b',x+3,H-113,17,5);
+    g.save();
+    if(i===1) { g.translate(x+11,H-99); g.rotate(.14); g.translate(-(x+11),-(H-99)); }
+    rect('#d6cab0',x,H-117,23,36); rect('#23283b',x+3,H-113,17,5);
     for(let j=0;j<5;j++) rect('#55556a',x+3,H-105+j*4,11+rand()*6,1.5);
+    g.restore();
   }
   return {map:toTexture(wall,{anisotropy:4}),emissiveMap:toTexture(light,{anisotropy:2})};
 }
 
 export function createFacadeTextures() {
   return {
-    brick:buildFacadeSet({seed:101,style:'brick',base:'#a78f81',shade:'#5c505b',rim:'#cbb29d',lit:.35,rows:4,cols:6}),
-    office:buildFacadeSet({seed:202,style:'office',base:'#506889',shade:'#273854',rim:'#638aa8',lit:.37,rows:5,cols:7}),
-    concrete:buildFacadeSet({seed:303,style:'concrete',base:'#876c71',shade:'#493d51',rim:'#af8883',lit:.24,rows:3,cols:5}),
-    commercial:buildFacadeSet({seed:404,style:'commercial',base:'#667387',shade:'#323754',rim:'#adb6be',lit:.37,rows:3,cols:5}),
+    brick:buildFacadeSet({seed:101,style:'brick',base:'#a78f81',shade:'#5c505b',rim:'#cbb29d',lit:.26,rows:4,cols:6}),
+    office:buildFacadeSet({seed:202,style:'office',base:'#506889',shade:'#273854',rim:'#638aa8',lit:.27,rows:5,cols:7}),
+    concrete:buildFacadeSet({seed:303,style:'concrete',base:'#876c71',shade:'#493d51',rim:'#af8883',lit:.22,rows:3,cols:5}),
+    commercial:buildFacadeSet({seed:404,style:'commercial',base:'#667387',shade:'#323754',rim:'#adb6be',lit:.26,rows:3,cols:5}),
   };
 }
 

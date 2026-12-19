@@ -304,6 +304,33 @@
       </div>
       <button id="btn-tacview" class="hud-btn" title="Visión táctica: ruido, luz y conos (Tab)">TAB</button>
       <button id="btn-audio" class="hud-btn active" title="Alternar audio espacial por zoom">SFX</button>
+      <div id="volume-control" class="volume-control">
+        <button id="btn-volume" type="button" class="hud-btn volume-btn" aria-haspopup="true" aria-expanded="false" aria-controls="volume-popover" title="Ajustar volumen del juego">
+          <svg class="vol-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2.5 6H5l3.5-3v10L5 10H2.5z" fill="currentColor" stroke="none"/>
+            <path class="vol-wave vol-wave-1" d="M10.5 5.6a3.4 3.4 0 0 1 0 4.8"/>
+            <path class="vol-wave vol-wave-2" d="M12.3 3.8a6 6 0 0 1 0 8.4"/>
+            <path class="vol-mute-x" d="M10.5 5.5l4 5M14.5 5.5l-4 5"/>
+          </svg>
+          <span id="volume-label">100%</span>
+          <svg class="vol-caret" viewBox="0 0 10 10" width="8" height="8" fill="currentColor" aria-hidden="true"><path d="M1.5 3.2L5 7l3.5-3.8z"/></svg>
+        </button>
+        <div id="volume-popover" class="volume-popover hidden" role="dialog" aria-label="Control de volumen">
+          <div class="vol-pop-head">
+            <span class="vol-pop-title">VOLUMEN</span>
+            <span id="volume-pct" class="mono">100%</span>
+          </div>
+          <div class="vol-slider-row">
+            <input id="volume-slider" type="range" min="0" max="100" step="1" value="100" aria-label="Nivel de volumen" />
+          </div>
+          <div class="vol-presets" role="group" aria-label="Volumen rápido">
+            <button type="button" class="vol-preset-btn" data-vol-preset="0.25">25%</button>
+            <button type="button" class="vol-preset-btn" data-vol-preset="0.5">50%</button>
+            <button type="button" class="vol-preset-btn" data-vol-preset="1">100%</button>
+            <button id="btn-volume-mute" type="button" class="vol-mute-btn" aria-pressed="false" title="Silenciar o activar audio">MUTE</button>
+          </div>
+        </div>
+      </div>
       <button id="btn-wiki" class="hud-btn" title="Guía táctica ilustrada">GUÍA</button>
     </div>
   </header>

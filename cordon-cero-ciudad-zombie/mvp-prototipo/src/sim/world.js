@@ -11,6 +11,7 @@ import {
   PROPS_VEHICLES,
   INITIAL_BARRELS,
   METRO_GRATES,
+  STREET_LAMPS,
   SOLDIER_TEMPLATES,
   RECRUIT_NAMES,
   WEAPON_TIERS,
@@ -121,6 +122,83 @@ function computeSoldierPersona(id, role) {
   return { bravery, coverPref, rescueAffinity, flankBias };
 }
 
+const RANK_TITLES = {
+  5: 'Oficial',
+  4: 'Comms',
+  3: 'Veterano',
+  2: 'Cabo',
+  1: 'Soldado',
+};
+
+const ROLE_RANK = {
+  SGT: 5,
+  TAC: 4,
+  HVY: 3,
+  SNP: 3,
+  EXO: 3,
+  MG: 2,
+  MED: 2,
+  ING: 2,
+  PYRO: 2,
+  FUS: 1,
+};
+
+const ACCURACY_BANDS = {
+  SNP: [0.86, 0.95],
+  EXO: [0.82, 0.92],
+  TAC: [0.78, 0.88],
+  SGT: [0.72, 0.84],
+  HVY: [0.62, 0.74],
+  MG: [0.54, 0.68],
+  MED: [0.60, 0.72],
+  ING: [0.60, 0.72],
+  PYRO: [0.60, 0.72],
+  FUS: [0.52, 0.74],
+};
+
+function computeSoldierRank(role) {
+  const rank = ROLE_RANK[role] ?? 1;
+  const isOfficer = role === 'SGT' || role === 'TAC';
+  return {
+    rank,
+    rankTitle: RANK_TITLES[rank] || 'Soldado',
+    isVIP: isOfficer,
+    radioOfficer: isOfficer,
+  };
+}
+
+function computeSoldierAccuracy(id, role) {
+  const [lo, hi] = ACCURACY_BANDS[role] || ACCURACY_BANDS.FUS;
+  const u = (hashString(`${id}:${role}:acc`) & 0xffff) / 65535;
+  return Number(clamp(lo + u * (hi - lo), 0.52, 0.95).toFixed(3));
+}
+
+function initLampStates(mapDef) {
+  const lamps = mapDef?.streetLamps || STREET_LAMPS;
+  return lamps.map((lp, idx) => ({
+    id: `lamp-${idx}`,
+    x: lp.x,
+    z: lp.z,
+    hp: 90,
+    maxHp: 90,
+    fallen: false,
+    fallAngle: 0,
+    fallDir: Math.atan2(0, -Math.sign(lp.x || 1)),
+    shake: 0,
+  }));
+}
+
+const EXTRA_AMBIENT_FIRES = {
+  encrucijada: [
+    { x: 28.5, z: -8.5, intensity: 0.62, radius: 1.9 },
+    { x: -9.8, z: -31.8, intensity: 0.58, radius: 1.8 },
+  ],
+  corredor: [
+    { x: 11.6, z: -37.5, intensity: 0.60, radius: 1.85 },
+    { x: -11.8, z: -43.0, intensity: 0.55, radius: 1.75 },
+  ],
+};
+
 function computeAssignedSector(spec) {
   if (spec.x < -7.5) return 'west';
   if (spec.x > 7.5) return 'east';
@@ -149,11 +227,11 @@ function makeSeedId(prefix, counter) {
 }
 
 const FALLBACK_ROLE_TEMPLATES = {
-  MED: { hp: 105, maxHp: 105, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 17, range: 16.5, speed: 4.8, spread: 0.074, noise: 0.44 },
-  ING: { hp: 112, maxHp: 112, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 18, range: 16.5, speed: 4.5, spread: 0.078, noise: 0.5 },
-  SGT: { hp: 135, maxHp: 135, ammo: 160, maxAmmo: 160, fireRate: 3.2, damage: 25, range: 20.5, speed: 4.3, spread: 0.052, noise: 0.64 },
-  MG:  { hp: 125, maxHp: 125, ammo: 280, maxAmmo: 280, fireRate: 7.6, damage: 18, range: 21.5, speed: 3.6, spread: 0.105, noise: 1.0 },
-  TAC: { hp: 108, maxHp: 108, ammo: 115, maxAmmo: 115, fireRate: 1.8, damage: 48, range: 27, speed: 4.5, spread: 0.024, noise: 0.78 },
+  MED: { hp: 105, maxHp: 105, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 17, range: 16.5, speed: 4.8, spread: 0.074, noise: 0.44, rank: 2, rankTitle: 'Cabo', isVIP: false, radioOfficer: false, accuracy: 0.66 },
+  ING: { hp: 112, maxHp: 112, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 18, range: 16.5, speed: 4.5, spread: 0.078, noise: 0.5, rank: 2, rankTitle: 'Cabo', isVIP: false, radioOfficer: false, accuracy: 0.66 },
+  SGT: { hp: 135, maxHp: 135, ammo: 160, maxAmmo: 160, fireRate: 3.2, damage: 25, range: 20.5, speed: 4.3, spread: 0.052, noise: 0.64, rank: 5, rankTitle: 'Oficial', isVIP: true, radioOfficer: true, accuracy: 0.78 },
+  MG:  { hp: 125, maxHp: 125, ammo: 280, maxAmmo: 280, fireRate: 7.6, damage: 18, range: 21.5, speed: 3.6, spread: 0.105, noise: 1.0, rank: 2, rankTitle: 'Cabo', isVIP: false, radioOfficer: false, accuracy: 0.61 },
+  TAC: { hp: 108, maxHp: 108, ammo: 115, maxAmmo: 115, fireRate: 1.8, damage: 48, range: 27, speed: 4.5, spread: 0.024, noise: 0.78, rank: 4, rankTitle: 'Comms', isVIP: true, radioOfficer: true, accuracy: 0.83 },
 };
 
 const RECRUIT_COSTS = {
@@ -173,6 +251,14 @@ function getWeaponTierSpec(tier) {
 
 function buildSoldierObject(spec, id, weaponTier = 1) {
   const y = spec.y || 0;
+  const rankMeta = computeSoldierRank(spec.role);
+  const rank = Number.isFinite(spec.rank) ? spec.rank : rankMeta.rank;
+  const rankTitle = spec.rankTitle || rankMeta.rankTitle;
+  const isVIP = Boolean(spec.isVIP ?? rankMeta.isVIP);
+  const radioOfficer = Boolean(spec.radioOfficer ?? rankMeta.radioOfficer);
+  const accuracy = Number.isFinite(spec.accuracy)
+    ? clamp(spec.accuracy, 0.52, 0.95)
+    : computeSoldierAccuracy(id, spec.role);
   return {
     ...spec,
     id,
@@ -189,6 +275,20 @@ function buildSoldierObject(spec, id, weaponTier = 1) {
     splash: spec.splash || 0,
     cone: spec.cone || 0,
     pierceCount: spec.pierceCount || (spec.role === 'SNP' ? 2 : 1),
+    rank,
+    rankTitle,
+    isVIP,
+    radioOfficer,
+    accuracy,
+    commsCooldown: spec.commsCooldown !== undefined ? spec.commsCooldown : (radioOfficer ? 10 : 0),
+    airstrikeCallTimer: spec.airstrikeCallTimer || 0,
+    airstrikeTargetX: Number.isFinite(spec.airstrikeTargetX) ? spec.airstrikeTargetX : null,
+    airstrikeTargetZ: Number.isFinite(spec.airstrikeTargetZ) ? spec.airstrikeTargetZ : null,
+    draggingId: spec.draggingId ?? null,
+    draggedBy: spec.draggedBy ?? null,
+    devourProgress: spec.devourProgress || 0,
+    headshots: spec.headshots || 0,
+    lowHpRetreat: Boolean(spec.lowHpRetreat),
     persona: computeSoldierPersona(id, spec.role),
     assignedSector: computeAssignedSector(spec),
     decisionTimer: randRange(0, 0.25),
@@ -261,18 +361,38 @@ function cloneForCheckpoint(world) {
     sniperPosts: (world.sniperPosts || KEY_LOCATIONS.sniperPosts).map((p) => ({ ...p, shake: 0 })),
     vehicles: (world.vehicles || PROPS_VEHICLES).map((v) => ({ ...v })),
     tank: world.tank ? { ...world.tank, targetId: null, repairBy: null } : null,
-    soldiers: world.soldiers.map((s) => ({
-      ...s,
-      persona: s.persona ? { ...s.persona } : computeSoldierPersona(s.id, s.role),
-      order: s.order ? { ...s.order, ...(s.order.source ? { source: s.order.source } : {}) } : null,
-      selected: false,
-    })),
+    soldiers: world.soldiers.map((s) => {
+      const rankMeta = computeSoldierRank(s.role);
+      const radioOfficer = Boolean(s.radioOfficer ?? rankMeta.radioOfficer);
+      return {
+        ...s,
+        rank: Number.isFinite(s.rank) ? s.rank : rankMeta.rank,
+        rankTitle: s.rankTitle || rankMeta.rankTitle,
+        isVIP: Boolean(s.isVIP ?? rankMeta.isVIP),
+        radioOfficer,
+        accuracy: Number.isFinite(s.accuracy) ? clamp(s.accuracy, 0.52, 0.95) : computeSoldierAccuracy(s.id, s.role),
+        commsCooldown: radioOfficer ? 10 : 0,
+        airstrikeCallTimer: 0,
+        airstrikeTargetX: null,
+        airstrikeTargetZ: null,
+        draggingId: null,
+        draggedBy: null,
+        devourProgress: 0,
+        headshots: s.headshots || 0,
+        lowHpRetreat: false,
+        persona: s.persona ? { ...s.persona } : computeSoldierPersona(s.id, s.role),
+        order: s.order ? { ...s.order, ...(s.order.source ? { source: s.order.source } : {}) } : null,
+        selected: false,
+      };
+    }),
     barricades: world.barricades.map((b) => ({ ...b })),
     turrets: world.turrets.map((t) => ({ ...t, reloadingBy: null, targetId: null, muzzleTimer: 0 })),
     mines: (world.mines || []).map((m) => ({ ...m })),
     drones: (world.drones || []).map((d) => ({ ...d, targetId: null, muzzleTimer: 0 })),
     medbays: (world.medbays || []).map((m) => ({ ...m })),
     grenades: (world.grenades || []).map((g) => ({ ...g })),
+    pendingAirstrikes: [],
+    lampStates: (world.lampStates || initLampStates(world.mapDef)).map((l) => ({ ...l, shake: 0 })),
     barrels: world.barrels.map((br) => ({ ...br })),
     grates: world.grates.map((g) => ({ ...g })),
     cratesOnGround: world.cratesOnGround.map((c) => ({ ...c, claimedBy: null })),
@@ -441,6 +561,8 @@ export function createInitialWorld(mapId = 'encrucijada') {
     tracers: [],
     explosions: [],
     pendingExplosions: [],
+    pendingAirstrikes: [],
+    lampStates: initLampStates(mapDef),
     weldSparks: [],
     muzzleFlashes: [],
     // Efectos físicos persistentes / dinámicos
@@ -502,17 +624,30 @@ export function createInitialWorld(mapId = 'encrucijada') {
     });
   }
 
-  // Fuegos permanentes de ambientación (vehículos ardiendo)
+  // Fuegos permanentes de ambientación (vehículos ardiendo + 2 focos sutiles de escombros, máx. 3)
   const initFires = mapDef.initialFires || [
     { x: -20.5, z: -2.2, intensity: 1.0, permanent: true, radius: 3.0 },
   ];
   for (const f of initFires) {
-    world.fires.push({
+    if (world.fires.length >= 3) break;
+    pushCappedFire(world, {
       x: f.x,
       z: f.z,
       intensity: f.intensity ?? 1.0,
       life: (f.permanent || f.life === null || f.life === undefined) ? Infinity : f.life,
       radius: f.radius ?? 3.0,
+    });
+  }
+  const extraFires = EXTRA_AMBIENT_FIRES[mapDef.id] || [];
+  for (const ef of extraFires) {
+    if (world.fires.length >= 3) break;
+    if (isInsideBuilding(world, ef.x, ef.z, 0.4)) continue;
+    pushCappedFire(world, {
+      x: ef.x,
+      z: ef.z,
+      intensity: ef.intensity,
+      life: Infinity,
+      radius: ef.radius,
     });
   }
 
@@ -691,56 +826,74 @@ export function restartCurrentLevel(world) {
   }));
 
   // Restaurar pelotón limpio (vivos, munición llena, salud limpia, en sus puestos)
-  world.soldiers = cp.soldiers.map((s, idx) => ({
-    ...s,
-    persona: s.persona ? { ...s.persona } : computeSoldierPersona(s.id, s.role),
-    assignedSector: s.assignedSector || computeAssignedSector({ x: s.homeX, z: s.homeZ }),
-    decisionTimer: (idx * 0.025) % 0.25,
-    decisionLock: 0,
-    coverSlotId: null,
-    targetId: null,
-    aimTargetX: undefined,
-    aimTargetY: undefined,
-    aimTargetZ: undefined,
-    intent: s.isElevated ? 'hold' : 'patrol',
-    intentGoalX: null,
-    intentGoalZ: null,
-    intentTone: 'cover',
-    x: s.homeX,
-    y: s.isElevated ? (s.homeY ?? 4.5) : 0,
-    z: s.homeZ,
-    vx: 0,
-    vz: 0,
-    angle: -Math.PI / 2,
-    hp: s.maxHp,
-    ammo: s.maxAmmo,
-    alive: true,
-    downed: false,
-    bleedTimer: 0,
-    stress: 0.08,
-    panic: false,
-    panicTimer: 0,
-    carryingCrate: false,
-    order: null,
-    selected: false,
-    fireCooldown: 0,
-    reloadTimer: 0,
-    recoil: 0,
-    hitFlash: 0,
-    muzzleTimer: 0,
-    posture: 'stand',
-    stunTimer: 0,
-    suppression: 0,
-    weaponTier: s.weaponTier || world.weaponTier || 1,
-    splash: s.splash || 0,
-    cone: s.cone || 0,
-    pierceCount: s.pierceCount || (s.role === 'SNP' ? 2 : 1),
-    grenades: s.isElevated ? 0 : (s.maxGrenades ?? 1),
-    maxGrenades: s.isElevated ? 0 : (s.maxGrenades ?? 1),
-    grenadeCooldown: 0,
-    vaultY: 0,
-    state: s.isElevated ? 'Nido elevado' : 'Cobertura',
-  }));
+  world.soldiers = cp.soldiers.map((s, idx) => {
+    const rankMeta = computeSoldierRank(s.role);
+    const radioOfficer = Boolean(s.radioOfficer ?? rankMeta.radioOfficer);
+    return {
+      ...s,
+      rank: Number.isFinite(s.rank) ? s.rank : rankMeta.rank,
+      rankTitle: s.rankTitle || rankMeta.rankTitle,
+      isVIP: Boolean(s.isVIP ?? rankMeta.isVIP),
+      radioOfficer,
+      accuracy: Number.isFinite(s.accuracy) ? clamp(s.accuracy, 0.52, 0.95) : computeSoldierAccuracy(s.id, s.role),
+      commsCooldown: radioOfficer ? 10 : 0,
+      airstrikeCallTimer: 0,
+      airstrikeTargetX: null,
+      airstrikeTargetZ: null,
+      draggingId: null,
+      draggedBy: null,
+      devourProgress: 0,
+      headshots: s.headshots || 0,
+      lowHpRetreat: false,
+      persona: s.persona ? { ...s.persona } : computeSoldierPersona(s.id, s.role),
+      assignedSector: s.assignedSector || computeAssignedSector({ x: s.homeX, z: s.homeZ }),
+      decisionTimer: (idx * 0.025) % 0.25,
+      decisionLock: 0,
+      coverSlotId: null,
+      targetId: null,
+      aimTargetX: undefined,
+      aimTargetY: undefined,
+      aimTargetZ: undefined,
+      intent: s.isElevated ? 'hold' : 'patrol',
+      intentGoalX: null,
+      intentGoalZ: null,
+      intentTone: 'cover',
+      x: s.homeX,
+      y: s.isElevated ? (s.homeY ?? 4.5) : 0,
+      z: s.homeZ,
+      vx: 0,
+      vz: 0,
+      angle: -Math.PI / 2,
+      hp: s.maxHp,
+      ammo: s.maxAmmo,
+      alive: true,
+      downed: false,
+      bleedTimer: 0,
+      stress: 0.08,
+      panic: false,
+      panicTimer: 0,
+      carryingCrate: false,
+      order: null,
+      selected: false,
+      fireCooldown: 0,
+      reloadTimer: 0,
+      recoil: 0,
+      hitFlash: 0,
+      muzzleTimer: 0,
+      posture: 'stand',
+      stunTimer: 0,
+      suppression: 0,
+      weaponTier: s.weaponTier || world.weaponTier || 1,
+      splash: s.splash || 0,
+      cone: s.cone || 0,
+      pierceCount: s.pierceCount || (s.role === 'SNP' ? 2 : 1),
+      grenades: s.isElevated ? 0 : (s.maxGrenades ?? 1),
+      maxGrenades: s.isElevated ? 0 : (s.maxGrenades ?? 1),
+      grenadeCooldown: 0,
+      vaultY: 0,
+      state: s.isElevated ? 'Nido elevado' : 'Cobertura',
+    };
+  });
 
   world.zombies = [];
   world.civilians = [];
@@ -781,6 +934,16 @@ export function restartCurrentLevel(world) {
   world.tracers = [];
   world.explosions = [];
   world.pendingExplosions = [];
+  world.pendingAirstrikes = [];
+  world.lampStates = (cp.lampStates || initLampStates(mapDef)).map((l) => ({
+    ...l,
+    hp: l.hp ?? l.maxHp ?? 90,
+    maxHp: l.maxHp ?? 90,
+    fallen: Boolean(l.fallen),
+    fallAngle: l.fallAngle || 0,
+    fallDir: Number.isFinite(l.fallDir) ? l.fallDir : Math.atan2(0, -Math.sign(l.x || 1)),
+    shake: 0,
+  }));
   world.weldSparks = [];
   world.muzzleFlashes = [];
   world.bubbles = [];
@@ -1319,9 +1482,10 @@ export function recruitSoldier(world, role = 'FUS', x = null, z = null, free = f
   };
   const label = `${prefixMap[cleanRole] || 'Sold.'} ${surname}`;
   const scaledMaxAmmo = Math.round(tpl.maxAmmo * tierSpec.ammoMult);
+  const { accuracy: _tplAcc, ...tplBase } = tpl;
   const soldier = buildSoldierObject(
     {
-      ...tpl,
+      ...tplBase,
       damage: Math.round(tpl.damage * tierSpec.dmgMult),
       fireRate: Number((tpl.fireRate * tierSpec.fireRateMult).toFixed(2)),
       maxAmmo: scaledMaxAmmo,
@@ -1864,6 +2028,58 @@ export function callAirstrike(world, x, z) {
   return true;
 }
 
+export function callRadioAirstrike(world, callerSoldier, tx, tz) {
+  if (!world || world.ended || !callerSoldier || !callerSoldier.alive || callerSoldier.downed) return false;
+  if (!(callerSoldier.radioOfficer || callerSoldier.role === 'SGT' || callerSoldier.role === 'TAC')) return false;
+  if ((callerSoldier.commsCooldown || 0) > 0) return false;
+  if (!Number.isFinite(tx) || !Number.isFinite(tz)) return false;
+  const bounds = getMapBounds(world);
+  if (tx < bounds.minX - 2.0 || tx > bounds.maxX + 2.0 || tz < bounds.minZ - 2.0 || tz > bounds.maxZ + 2.0) {
+    return false;
+  }
+  if (!Array.isArray(world.pendingAirstrikes)) world.pendingAirstrikes = [];
+  world.pendingAirstrikes.push({
+    id: makeSeedId('air', world.nextId++),
+    callerId: callerSoldier.id,
+    x: tx,
+    z: tz,
+    delay: 2.3,
+    maxDelay: 2.3,
+    radius: 8.6,
+    damage: 240,
+  });
+  callerSoldier.commsCooldown = 28;
+  callerSoldier.airstrikeCallTimer = 1.6;
+  callerSoldier.airstrikeTargetX = tx;
+  callerSoldier.airstrikeTargetZ = tz;
+  pushEvent(world, 'radioCall', { x: callerSoldier.x, z: callerSoldier.z, tx, tz });
+  pushRadio(world, `${callerSoldier.name}: ${pick(BARKS.commsCall)}`, 'amber');
+  pushBubble(world, callerSoldier, pick(BARKS.commsCall), 'amber', 2.8, 3);
+  return true;
+}
+
+export function damageLamp(world, lamp, dmg, dirX = 0, dirZ = 0) {
+  if (!lamp || lamp.fallen || !Number.isFinite(dmg) || dmg <= 0) return false;
+  lamp.maxHp = lamp.maxHp || 90;
+  lamp.hp = Math.max(0, (lamp.hp ?? lamp.maxHp) - dmg);
+  lamp.shake = 0.6;
+  if (lamp.hp <= 0) {
+    lamp.fallen = true;
+    lamp.fallDir = Math.hypot(dirX, dirZ) > 0.001
+      ? Math.atan2(dirZ, dirX)
+      : Math.atan2(0, -Math.sign(lamp.x || 1));
+    spawnDebrisBurst(world, lamp.x, lamp.z, 10, 0.85, [0x2a2d32, 0x565a62, 0xffe49e, 0x808890]);
+    world.cameraShake = Math.min(1.0, world.cameraShake + 0.25);
+    pushEvent(world, 'lampFall', { id: lamp.id, x: lamp.x, z: lamp.z });
+    pushRadio(world, pick(BARKS.lampFall), 'amber');
+    const near = world.soldiers
+      .filter((s) => s.alive && !s.downed)
+      .sort((a, b) => dist2(a.x, a.z, lamp.x, lamp.z) - dist2(b.x, b.z, lamp.x, lamp.z))[0];
+    if (near) pushBubble(world, near, pick(BARKS.lampFall), 'amber', 2.8, 2);
+  }
+  return true;
+}
+
 export function triggerExplosion(world, x, z, radius, damage, fire = false, eventType = 'explosion') {
   world.explosions.push({ id: ++world.nextId, x, z, radius, age: 0, maxAge: 0.85 });
   world.cameraShake = Math.min(1.0, world.cameraShake + (radius >= 6.5 ? 0.7 : 0.48));
@@ -1980,6 +2196,10 @@ export function spawnZombie(world, type, x, z) {
     hurlTimer: type === 'hurler' ? randRange(1.2, 2.4) : 0,
     fused: false,
     burnTimer: 0,
+    slowTimer: 0,
+    slowMult: 1.0,
+    headshotFlash: 0,
+    lastHitZone: 'torso',
     walkPhase: Math.random() * Math.PI * 2,
     hitFlash: 0,
   });

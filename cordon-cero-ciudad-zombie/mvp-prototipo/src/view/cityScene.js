@@ -20,6 +20,7 @@ import { flashMaterial } from './arsenalStyle.js';
 import { buildDistrict } from './district.js';
 import { buildOutpost } from './outpost.js';
 import { detailBridge } from './canal.js';
+import { MeshKit } from './meshKit.js';
 import { dressVehicles, buildTank, updateTankMesh, buildGunTruckTurret } from './vehicles.js';
 import { buildTurret, updateTurret, buildHelicopter, updateHelicopter, buildViewmodel, syncWeaponVariant } from './arsenal.js';
 import {
@@ -77,6 +78,7 @@ const MAX_FUSIONS = 8;
 const MAX_TANK_SHELLS = 12;
 const MAX_FLAME_PUFFS = 96;
 const MAX_GRENADES = 24;
+const MAX_AIRSTRIKES = 6;
 
 function markAttrRange(attr, itemCount, itemSize) {
   if (!attr || itemCount <= 0) return;
@@ -286,6 +288,8 @@ export class CityScene {
     this.lampLights = [];
     this.lampBulbs = [];
     this.lampPools = [];
+    this.lampEntries = [];
+    this.dynamicLamps = true;
     this.flashPool = [];
     this.explosionFlashPool = [];
     // Scene setup
@@ -993,38 +997,75 @@ export class CityScene {
 
     // Streetlights share one set of poles, brackets and shades in district.js.
     // These are the animated bulbs and the light pools used by the power grid.
+    // Articulated destructible streetlamps (shared pole+arm+shade MeshKit geometry)
+    const lampKit = new MeshKit();
+    lampKit.cylinder(0x17202e, 0, 0.115, 0, 0.286, 0.23, null, 8);
+    lampKit.cylinder(0x344962, 0, 2.77, 0, 0.123, 5.54, null, 8, 0.74);
+    lampKit.box(0x28384d, 0.68, 5.62, 0, 1.44, 0.12, 0.14, [0, 0, 0.14]);
+    lampKit.box(0x17202e, 1.35, 5.95, 0, 0.68, 0.12, 0.42);
+    lampKit.box(0x4e6478, 1.35, 6.02, 0, 0.56, 0.06, 0.34);
+    this._lampGeo = lampKit.geometry();
+    this._lampMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+
     const mapLamps = this.mapDef?.streetLamps || STREET_LAMPS;
-    for (const lp of mapLamps) {
-      const dir = -Math.sign(lp.x);
+    for (let li = 0; li < mapLamps.length; li++) {
+      const lp = mapLamps[li];
+      const dir = -Math.sign(lp.x || 1);
+      const lampRoot = new THREE.Group();
+      lampRoot.position.set(lp.x, 0, lp.z);
+      const lampPivot = new THREE.Group();
+      lampRoot.add(lampPivot);
+
+      const poleWrap = new THREE.Group();
+      poleWrap.rotation.y = dir > 0 ? 0 : Math.PI;
+      const poleMesh = new THREE.Mesh(this._lampGeo, this._lampMat);
+      poleWrap.add(poleMesh);
+      lampPivot.add(poleWrap);
+
       const bulb = new THREE.Mesh(
         new THREE.SphereGeometry(0.26, 10, 6),
-        new THREE.MeshBasicMaterial({ color: 0xffc872, toneMapped:false })
+        new THREE.MeshBasicMaterial({ color: 0xffc872, toneMapped: false })
       );
-      bulb.scale.y = .58;
-      bulb.position.set(lp.x + dir*1.35, 5.84, lp.z);
-      this.scene.add(bulb);
+      bulb.scale.y = 0.58;
+      bulb.position.set(dir * 1.35, 5.84, 0);
+      lampPivot.add(bulb);
+      this.scene.add(lampRoot);
       this.lampBulbs.push(bulb);
+
       let light = null;
       const isLitPair = this.isCorridor
         ? ((lp.x < 0 && lp.z === -18.0) || (lp.x > 0 && lp.z === 4.0))
         : ((lp.x < 0 && lp.z === -9.5) || (lp.x > 0 && lp.z === 9.5));
       if (isLitPair) {
         light = new THREE.PointLight(0xffaa4b, 22, 30, 1.25);
-        light.position.set(bulb.position.x, 5.53, lp.z);
+        light.position.set(lp.x + dir * 1.35, 5.53, lp.z);
         this.scene.add(light);
       }
       this.lampLights.push(light);
       const pool = new THREE.Mesh(
         new THREE.PlaneGeometry(13, 13),
         new THREE.MeshBasicMaterial({
-          map:this.glowSodium, transparent:true, opacity:.22, depthWrite:false,
-          blending:THREE.AdditiveBlending,
+          map: this.glowSodium, transparent: true, opacity: 0.22, depthWrite: false,
+          blending: THREE.AdditiveBlending,
         })
       );
       pool.rotation.x = -Math.PI / 2;
-      pool.position.set(bulb.position.x + dir*1.15, 0.04, lp.z);
+      pool.position.set(lp.x + dir * 2.5, 0.04, lp.z);
       this.scene.add(pool);
       this.lampPools.push(pool);
+      this.lampEntries.push({
+        id: 'lamp-' + li,
+        root: lampRoot,
+        pivot: lampPivot,
+        poleWrap,
+        dir,
+        bulb,
+        light,
+        pool,
+        baseX: lp.x,
+        baseZ: lp.z,
+        wasFallen: false,
+      });
     }
 
     // Real Animated Traffic Lights at intersection corners
@@ -2137,6 +2178,25 @@ export class CityScene {
     this.grenadeMesh.frustumCulled = false;
     this.grenadeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.fx.add(this.grenadeMesh);
+
+    // Incoming officer radio airstrike warning rings (instanced inside this.fx)
+    const asGeo = new THREE.RingGeometry(0.82, 1.0, 32);
+    const asMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 1,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.airstrikeMarkerMesh = new THREE.InstancedMesh(asGeo, asMat, MAX_AIRSTRIKES);
+    this.airstrikeMarkerMesh.count = 0;
+    this.airstrikeMarkerMesh.visible = false;
+    this.airstrikeMarkerMesh.frustumCulled = false;
+    this.airstrikeMarkerMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.airstrikeMarkerMesh.setColorAt(0, new THREE.Color(0xff4230));
+    this.airstrikeMarkerMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    this.fx.add(this.airstrikeMarkerMesh);
   }
 
   spawnParticle(x,y,z,map,scale,vy,life,opts) {
@@ -2270,18 +2330,43 @@ export class CityScene {
     );
     this.scene.fog.color.copy(this.scene.background);
 
-    // Sodium streetlamps (update bulbs/pools cleanly without per-frame hex churn)
+    // Sodium streetlamps (articulated fall physics + blackout/power reaction)
     const powerChanged = this._prevPowerOnline !== w.power.online;
     this._prevPowerOnline = w.power.online;
+    const lampStates = w.lampStates || [];
     for (let i = 0; i < this.lampLights.length; i++) {
-      const flicker = w.power.online ? 1 : (Math.sin(w.time * 18 + i) > 0.7 ? 0.28 : 0.0);
+      const st = lampStates[i];
+      const entry = this.lampEntries[i];
+      const isFallen = Boolean(st && st.fallen);
+      if (entry) {
+        if (isFallen) {
+          const fallDir = st.fallDir ?? Math.atan2(0, entry.dir);
+          const fallAngle = st.fallAngle ?? Math.PI * 0.48;
+          entry.root.rotation.y = -fallDir;
+          entry.poleWrap.rotation.y = (entry.dir > 0 ? 0 : Math.PI) + fallDir;
+          entry.pivot.rotation.z = -fallAngle;
+          entry.wasFallen = true;
+        } else {
+          if (entry.wasFallen) {
+            entry.root.rotation.y = 0;
+            entry.poleWrap.rotation.y = entry.dir > 0 ? 0 : Math.PI;
+            entry.wasFallen = false;
+          }
+          const sh = st?.shake || 0;
+          entry.pivot.rotation.z = sh > 0.01 ? Math.sin(w.time * 40 + i) * sh * 0.09 : 0;
+        }
+      }
+      const flicker = (!isFallen && w.power.online) ? 1 : ((!isFallen && Math.sin(w.time * 18 + i) > 0.7) ? 0.28 : 0.0);
       if (this.lampLights[i]) {
-        this.lampLights[i].intensity = 22 * powerFactor + flicker * 3.5;
+        this.lampLights[i].intensity = isFallen ? 0 : (22 * powerFactor + flicker * 3.5);
       }
-      if (powerChanged) {
-        this.lampBulbs[i].material.color.setHex(w.power.online ? 0xffc872 : 0x2c1d13);
+      if (powerChanged || isFallen || (entry && entry.lastFallen !== isFallen)) {
+        if (entry) entry.lastFallen = isFallen;
+        this.lampBulbs[i].material.color.setHex((!isFallen && w.power.online) ? 0xffc872 : 0x261c14);
       }
-      if (this.lampPools[i]) this.lampPools[i].material.opacity = w.power.online ? 0.24 : flicker * 0.08;
+      if (this.lampPools[i]) {
+        this.lampPools[i].material.opacity = isFallen ? 0 : (w.power.online ? 0.24 : flicker * 0.08);
+      }
     }
 
     // Traffic lights cycling (R/A/G; flashing amber on blackout; hide halo when viewed from behind!)
@@ -2433,6 +2518,14 @@ export class CityScene {
         m.visual.updateAnim?.(spd > 0.2, spd, s.downed, dt, pose.walkPhase, s.posture || 'stand');
         m.visual.setHitFlash?.(s.hitFlash || 0, s.panic);
         m.visual.setWeaponRecoil?.(s.recoil || 0);
+      }
+      // Subtle radio-call & devoured-danger visual pulses using existing burst pool (zero extra lights)
+      if (dt > 0) {
+        if ((s.airstrikeCallTimer || 0) > 0 && Math.random() < dt * 10) {
+          this.spawnParticle(pose.x, sy + 1.85, pose.z, this.glowSpark, 0.34, 1.4, 0.28, { opacity: 0.92, grow: 0.6 });
+        } else if (s.downed && (s.devourProgress || 0) > 0.05 && Math.random() < dt * 9) {
+          this.spawnParticle(pose.x, sy + 0.45, pose.z, this.glowRed, 0.55, 0.9, 0.35, { opacity: 0.75, grow: 0.3 });
+        }
       }
 
       // Sniper designation laser (reads s.aimTarget* written by AI — zero per-frame horde scan!)
@@ -3048,6 +3141,33 @@ export class CityScene {
     this.grenadeMesh.visible = gCount > 0;
     if (gCount > 0) markAttrRange(this.grenadeMesh.instanceMatrix, gCount, 16);
 
+    // Incoming officer radio airstrike target reticles + warning smoke flare
+    const asList = w.pendingAirstrikes || [];
+    const asCount = Math.min(MAX_AIRSTRIKES, asList.length);
+    for (let i = 0; i < asCount; i++) {
+      const a = asList[i];
+      const maxD = Math.max(0.1, a.maxDelay || 2.3);
+      const frac = THREE.MathUtils.clamp((a.delay ?? 0) / maxD, 0, 1);
+      const pulse = 0.92 + Math.sin(w.time * 18 + i) * 0.08;
+      const rad = Math.max(1.2, (a.radius || 8.6) * (0.35 + 0.65 * frac) * pulse);
+      dummy.position.set(a.x, 0.22, a.z);
+      dummy.rotation.set(-Math.PI / 2, 0, 0);
+      dummy.scale.set(rad, rad, 1);
+      dummy.updateMatrix();
+      this.airstrikeMarkerMesh.setMatrixAt(i, dummy.matrix);
+      this._tmpColor.setRGB(1.0, 0.2 + 0.55 * frac, 0.14);
+      this.airstrikeMarkerMesh.setColorAt(i, this._tmpColor);
+      if (dt > 0 && Math.random() < dt * 16) {
+        this.spawnParticle(a.x, 0.45, a.z, this.glowRed, 0.95, 2.2, 0.65, { opacity: 0.85, grow: 0.5 });
+      }
+    }
+    this.airstrikeMarkerMesh.count = asCount;
+    this.airstrikeMarkerMesh.visible = asCount > 0;
+    if (asCount > 0) {
+      markAttrRange(this.airstrikeMarkerMesh.instanceMatrix, asCount, 16);
+      if (this.airstrikeMarkerMesh.instanceColor) markAttrRange(this.airstrikeMarkerMesh.instanceColor, asCount, 3);
+    }
+
     // Emit in simulation time so higher refresh rates and tactical pause
     // don't inflate particle counts. Each flame's footprint reflects its radius.
     if (dt>0) {
@@ -3256,6 +3376,15 @@ export class CityScene {
       ctx.arc(toPxX(dr.x), toPxZ(dr.z), 4.5, 0, Math.PI * 2);
       ctx.stroke();
     }
+    for (const as of (this.world.pendingAirstrikes || [])) {
+      ctx.strokeStyle = 'rgba(255, 66, 48, 0.92)';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(toPxX(as.x), toPxZ(as.z), (as.radius || 8.6) * scaleX, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
 
     // Sniper platform coverage rings
     const posts = this.world.sniperPosts || [];
@@ -3282,6 +3411,7 @@ export class CityScene {
     const intentColors = {
       rescue: 'rgba(89, 224, 246, 0.88)',
       escort: 'rgba(89, 224, 246, 0.72)',
+      protectVip: 'rgba(255, 220, 96, 0.88)',
       revive: 'rgba(255, 92, 92, 0.9)',
       retreat: 'rgba(255, 184, 72, 0.85)',
       retreatZone: 'rgba(255, 156, 62, 0.95)',
@@ -3451,6 +3581,19 @@ export class CityScene {
       this.grenadeMesh.count = 0;
       this.grenadeMesh.visible = false;
     }
+    if (this.airstrikeMarkerMesh) {
+      this.airstrikeMarkerMesh.count = 0;
+      this.airstrikeMarkerMesh.visible = false;
+    }
+    for (const entry of (this.lampEntries || [])) {
+      entry.root.rotation.y = 0;
+      entry.poleWrap.rotation.y = entry.dir > 0 ? 0 : Math.PI;
+      entry.pivot.rotation.z = 0;
+      entry.wasFallen = false;
+      entry.lastFallen = false;
+      if (entry.bulb?.material?.color) entry.bulb.material.color.setHex(0xffc872);
+      if (entry.pool?.material) entry.pool.material.opacity = 0.24;
+    }
     this.focusRingMesh.visible = false;
     if (this.tankMesh) this.tankMesh.grp.visible = false;
     if (this.sniperPlatformMeshes) {
@@ -3513,6 +3656,8 @@ export class CityScene {
     this.flashBeamTex?.dispose?.();
     this.platformTex?.dispose?.();
     this.metroSignTex?.dispose?.();
+    this._lampGeo?.dispose?.();
+    this._lampMat?.dispose?.();
     this.burst.dispose();
     this.ink.dispose();
     this.horde.dispose();

@@ -62,6 +62,10 @@ const hud = new TacticalHUD({
     audio.setEnabled(!audio.enabled);
     hud.setAudioState(audio.enabled);
   },
+  onSetVolume: (v) => {
+    const vol = audio.setVolume(v);
+    hud.setVolumeUI(vol, !audio.enabled);
+  },
   onSetSpeed: (spd) => {
     if (spd === 0 && world.speed > 0) world.prevSpeed = world.speed;
     world.speed = spd;
@@ -126,6 +130,7 @@ const hud = new TacticalHUD({
 
 // Prepare the ECG strips and labels before the first interactive frame.
 hud.setActiveMap?.(world.mapId);
+hud.setVolumeUI?.(audio.getVolume(), !audio.enabled);
 hud.prepare(world, scene);
 const deployButton = document.getElementById('btn-start');
 deployButton.querySelector('span').textContent = 'Desplegar';
@@ -390,6 +395,12 @@ window.__CORDON_CERO__ = {
   setPaused: (paused) => setPaused(Boolean(paused)),
   retryLevel: () => retryLevelNow(),
   setMap: (mapId) => switchMapTo(mapId),
+  setVolume: (v) => {
+    const vol = audio.setVolume(v);
+    hud.setVolumeUI?.(vol, !audio.enabled);
+    return vol;
+  },
+  getVolume: () => audio.getVolume(),
   openWiki: () => hud.openWiki(),
 };
 
@@ -941,6 +952,26 @@ function frame(ts) {
         } else if (ev.type === 'lineBreached') {
           hud.showLevelBanner(ev.label || '¡LÍNEA DEFENSIVA SUPERADA — REPLIEGUE!');
           audio.handleEvent({ type: 'scream', x: 0, z: ev.z ?? 0 });
+          continue;
+        } else if (ev.type === 'headshot') {
+          scene.spawnParticle?.(ev.x, ev.y ?? 1.4, ev.z, scene.glowSpark, 1.05, 1.8, 0.22, { opacity: 1, grow: 0.65 });
+          scene.spawnParticle?.(ev.x, ev.y ?? 1.4, ev.z, scene.glowOrange, 0.52, 1.2, 0.16, { opacity: 0.9, grow: 0.35 });
+          audio.handleEvent({ type: 'hit', x: ev.x, z: ev.z, metal: false });
+          continue;
+        } else if (ev.type === 'radioCall') {
+          hud.showLevelBanner('¡ATAQUE AÉREO SOLICITADO POR RADIO!');
+          audio.handleEvent({ type: 'radioAlert', x: ev.x, z: ev.z });
+          continue;
+        } else if (ev.type === 'lampFall') {
+          scene.spawnParticle?.(ev.x, 2.2, ev.z, scene.glowSpark, 1.15, 2.6, 0.36, { opacity: 1, gravity: 7, grow: -0.25 });
+          audio.handleEvent({ type: 'break', x: ev.x, z: ev.z });
+          continue;
+        } else if (ev.type === 'windowBreak') {
+          audio.handleEvent({ type: 'break', x: ev.x, z: ev.z });
+          continue;
+        } else if (ev.type === 'allyEaten') {
+          hud.showLevelBanner('¡UN SOLDADO HA SIDO DEVORADO!');
+          audio.handleEvent({ type: 'scream', x: ev.x, z: ev.z });
           continue;
         } else if (ev.type === 'fusion') {
           audio.handleEvent({ type: 'scream', x: ev.x, z: ev.z });
