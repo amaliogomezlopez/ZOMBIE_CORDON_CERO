@@ -149,6 +149,134 @@ function getAiMeta(world) {
   return m;
 }
 
+function isHeavyBarricade(b) {
+  return b && (b.kind === 'concrete' || b.kind === 'bunker');
+}
+
+function isBlockedByTallWall(world, x1, z1, x2, z2) {
+  const bars = world.barricades;
+  if (!bars || bars.length === 0) return false;
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    if (!isHeavyBarricade(b) || b.hp <= 0 || b.built < 0.45) continue;
+    const hl = (b.length || 2.2) * 0.5 + 0.25;
+    const c = Math.cos(b.angle || 0);
+    const sn = Math.sin(b.angle || 0);
+    const ax = b.x - c * hl;
+    const az = b.z - sn * hl;
+    const bx = b.x + c * hl;
+    const bz = b.z + sn * hl;
+    const ex = bx - ax;
+    const ez = bz - az;
+    const denom = dx * ez - dz * ex;
+    if (Math.abs(denom) < 1e-6) continue;
+    const qx = ax - x1;
+    const qz = az - z1;
+    const t = (qx * ez - qz * ex) / denom;
+    const u = (qx * dz - qz * dx) / denom;
+    if (t >= 0 && t <= 1 && u >= 0 && u <= 1) return true;
+  }
+  return false;
+}
+
+function findNearestGroundCrate(world, x, z) {
+  const crates = world.cratesOnGround;
+  if (!crates || crates.length === 0) return null;
+  let best = null;
+  let bestD2 = Infinity;
+  for (let i = 0; i < crates.length; i++) {
+    const cr = crates[i];
+    if (!cr) continue;
+    const d2 = dist2(x, z, cr.x, cr.z);
+    if (d2 < bestD2) { bestD2 = d2; best = cr; }
+  }
+  return best;
+}
+
+function releaseTurretClaimBy(world, soldierId) {
+  const turrets = world.turrets;
+  if (!turrets || !soldierId) return;
+  for (let i = 0; i < turrets.length; i++) {
+    if (turrets[i].reloadingBy === soldierId) turrets[i].reloadingBy = null;
+  }
+}
+
+function clearZombiePin(world, z) {
+  if (!z) return;
+  if (z.pinningSoldierId) {
+    const vic = findById(world.soldiers, z.pinningSoldierId);
+    if (vic && vic.pinnedBy === z.id) vic.pinnedBy = null;
+    z.pinningSoldierId = null;
+  }
+  if (z.pouncing) {
+    z.pouncing = false;
+    z.pounceTargetId = null;
+  }
+}
+
+function killZombieAndRelease(world, z, killer = null) {
+  if (!z) return;
+  clearZombiePin(world, z);
+  killZombie(world, z, killer);
+}
+
+function killSoldierPermanently(world, s, meta, bb, eaten = true) {
+  if (!s || !s.alive) return;
+  s.alive = false;
+  s.downed = false;
+  if (eaten) s.devourProgress = 1.0;
+  s.hp = 0;
+  s.reloadTimer = 0;
+  s.fireCooldown = 0;
+  s.airstrikeCallTimer = 0;
+  s.airstrikeTargetX = null;
+  s.airstrikeTargetZ = null;
+  if (s.carryingCrate) {
+    spawnCrate(world, s.x, s.z);
+    s.carryingCrate = false;
+  }
+  s.ammoResupplyTargetId = null;
+  s.order = null;
+  s.state = eaten ? 'DEVORADO' : 'CAÍDO';
+  clearAimTarget(s);
+  clearDragLinksFor(world, s, meta);
+  if (world.tank && world.tank.repairBy === s.id) world.tank.repairBy = null;
+  releaseTurretClaimBy(world, s.id);
+  if (s.pinnedBy) {
+    const pinner = findById(world.zombies, s.pinnedBy);
+    if (pinner && pinner.pinningSoldierId === s.id) {
+      pinner.pinningSoldierId = null;
+      pinner.y = 0;
+    }
+    s.pinnedBy = null;
+  }
+  const zs = world.zombies;
+  for (let i = 0; i < zs.length; i++) {
+    if (zs[i].pinningSoldierId === s.id) {
+      zs[i].pinningSoldierId = null;
+      zs[i].y = 0;
+    }
+    if (zs[i].pounceTargetId === s.id) {
+      zs[i].pouncing = false;
+      zs[i].pounceTargetId = null;
+      zs[i].y = 0;
+    }
+  }
+  addBloodDecal(world, s.x, s.z, 'amalgam');
+  pushEvent(world, 'blood', { x: s.x, y: 0.45, z: s.z, dx: 0, dz: 0, count: 24, scale: 1.2 });
+  pushEvent(world, 'allyEaten', { x: s.x, z: s.z, id: s.id });
+  pushRadio(
+    world,
+    eaten
+      ? `¡HORROR! ¡${s.name} ha sido devorado por la horda!`
+      : `¡BAJA CONFIRMADA! ${s.name} se ha desangrado en combate.`,
+    'red'
+  );
+  tryRoleBark(world, 'allyEaten', 'red', 4, 2.5, null, bb, 'panic');
+}
+
 function tryRoleBark(world, key, tone = 'amber', prio = 2, cooldown = 6.5, role = null, bb = null, fallbackKey = null) {
   const actualKey = (BARKS[key] && BARKS[key].length > 0) ? key : (fallbackKey && BARKS[fallbackKey]?.length ? fallbackKey : null);
   if (!actualKey) return false;
@@ -156,8 +284,8 @@ function tryRoleBark(world, key, tone = 'amber', prio = 2, cooldown = 6.5, role 
   const last = meta.barks[actualKey] ?? -99;
   if ((world.time - last) < cooldown) return false;
   let speaker = null;
-  if (role) speaker = world.soldiers.find((s) => s.alive && !s.downed && s.role === role);
-  if (!speaker) speaker = world.soldiers.find((s) => s.alive && !s.downed && !s.isElevated) || world.soldiers.find((s) => s.alive && !s.downed);
+  if (role) speaker = world.soldiers.find((s) => s.alive && !s.downed && !s.pinnedBy && s.role === role);
+  if (!speaker) speaker = world.soldiers.find((s) => s.alive && !s.downed && !s.pinnedBy && !s.isElevated) || world.soldiers.find((s) => s.alive && !s.downed && !s.pinnedBy);
   if (!speaker) return false;
   const ok = tryContextualBark(world, speaker, actualKey, tone, 2.5, prio, bb, 1.8);
   if (ok) meta.barks[actualKey] = world.time;
@@ -226,7 +354,7 @@ function findSafeDragDestination(world, s) {
 }
 
 function applyDamageToSoldier(world, s, rawDmg, opts = {}) {
-  if (!s || !s.alive || s.downed || !Number.isFinite(rawDmg) || rawDmg <= 0) return;
+  if (!s || !s.alive || s.downed || s.pinnedBy || !Number.isFinite(rawDmg) || rawDmg <= 0) return;
   const { ranged = false, stun = 0, suppression = 0, radioMsg = null, blood = true, dx = 0, dz = 0 } = opts;
   const meta = getAiMeta(world);
   const posture = s.posture || 'stand';
@@ -268,13 +396,22 @@ function applyDamageToSoldier(world, s, rawDmg, opts = {}) {
     s.hp = 0;
     s.downed = true;
     s.posture = 'prone';
-    s.bleedTimer = 26;
+    s.bleedTimer = s.bleedTimer > 0 ? Math.min(13, s.bleedTimer) : 13;
     s.devourProgress = 0;
     s.lowHpRetreat = false;
+    s.reloadTimer = 0;
+    s.fireCooldown = 0;
     s.airstrikeCallTimer = 0;
     s.airstrikeTargetX = null;
     s.airstrikeTargetZ = null;
+    if (s.carryingCrate) {
+      spawnCrate(world, s.x, s.z);
+      s.carryingCrate = false;
+    }
+    s.ammoResupplyTargetId = null;
+    s.order = null;
     clearDragLinksFor(world, s, meta);
+    releaseTurretClaimBy(world, s.id);
     if (world.tank && world.tank.repairBy === s.id) world.tank.repairBy = null;
     clearAimTarget(s);
     if (isVip) {
@@ -306,7 +443,7 @@ function triggerTowerCollapseWithFall(world, post) {
     zm.y = 0;
     zm.hp *= 0.5;
     zm.hitFlash = 0.25;
-    if (zm.hp <= 0) killZombie(world, zm, null);
+    if (zm.hp <= 0) killZombieAndRelease(world, zm, null);
   }
   return collapseSniperTower(world, post);
 }
@@ -626,13 +763,14 @@ export function stepSimulation(world, dt = SIM_DT) {
   // Fusión dinámica de hordas en colosos Amalgama
   updateZombieFusion(world, dt, bb);
 
-  // Compactar muertos in-place (sin GC)
+  // Compactar muertos in-place (sin GC) y liberar cualquier agarre huérfano
   {
     let write = 0;
     const zs = world.zombies;
     for (let i = 0; i < zs.length; i++) {
       const z = zs[i];
       if (z.alive) zs[write++] = z;
+      else if (z.pinningSoldierId || z.pouncing) clearZombiePin(world, z);
     }
     zs.length = write;
   }
@@ -918,7 +1056,7 @@ function getActiveRadioOfficer(world) {
 
   for (let i = 0; i < soldiers.length; i++) {
     const s = soldiers[i];
-    if (!s.alive || s.downed || s.isElevated) continue;
+    if (!s.alive || s.downed || s.pinnedBy || s.isElevated) continue;
     const rank = s.rank ?? (s.role === 'SGT' ? 5 : s.role === 'TAC' ? 4 : 1);
     if (s.radioOfficer) {
       if (s.role === 'TAC' && rank > bestTacRank) { bestTacRank = rank; bestTac = s; }
@@ -1046,7 +1184,7 @@ function updateRadioAirstrikeScanner(world, dt, bb) {
   const caller = getActiveRadioOfficer(world);
   if (!caller) return;
   if ((caller.commsCooldown || 0) > 0 || (caller.airstrikeCallTimer || 0) > 0) return;
-  if (caller.downed || caller.draggingId || (caller.stunTimer || 0) > 0) return;
+  if (caller.downed || caller.pinnedBy || caller.draggingId || (caller.stunTimer || 0) > 0) return;
   if (countNearZombiesGrid(caller.x, caller.z, 3.2 * 3.2) > 0) return;
 
   const target = findRadioAirstrikeTarget(world, caller);
@@ -1394,7 +1532,7 @@ function updateDrones(world, dt, bb) {
         commitIncomingDamage(bb, target, dmg);
         target.hp -= dmg;
         target.hitFlash = 0.14;
-        if (target.hp <= 0) killZombie(world, target, null);
+        if (target.hp <= 0) killZombieAndRelease(world, target, null);
       }
     } else if (md > 0.35) {
       d.angle = Math.atan2(mdz, mdx);
@@ -1521,12 +1659,18 @@ function updateZoneRetreat(world, dt, bb) {
     const soldiers = world.soldiers;
     for (let i = 0; i < soldiers.length; i++) {
       const s = soldiers[i];
-      if (!s.alive || s.downed || s.isElevated) continue;
+      if (!s.alive || s.downed || s.pinnedBy || s.isElevated) continue;
       if (s.order && s.order.source === 'player') continue;
       if (s.order && s.order.type === 'reloadTurret') {
         const tur = findById(world.turrets, s.order.targetId);
         if (tur && tur.reloadingBy === s.id) tur.reloadingBy = null;
         s.carryingCrate = false;
+      } else if (s.order && s.order.type === 'resupplyAlly') {
+        if (s.carryingCrate) {
+          spawnCrate(world, s.x, s.z);
+          s.carryingCrate = false;
+        }
+        s.ammoResupplyTargetId = null;
       }
       const rx = clamp((s.homeX ?? s.x) * 0.72 + randRange(-2.5, 2.5), bounds.minX + 3.5, bounds.maxX - 3.5);
       const rz = clamp(rzBase + randRange(0.2, 3.0), nextLine.z + 1.2, (bounds.canalZ ?? bounds.maxZ - 4) - 2.0);
@@ -1700,6 +1844,11 @@ function updateWaveDirector(world, dt) {
           s.airstrikeTargetX = null;
           s.airstrikeTargetZ = null;
           s.lowHpRetreat = false;
+          if (s.pinnedBy) {
+            const pinner = findById(world.zombies, s.pinnedBy);
+            if (pinner && pinner.pinningSoldierId === s.id) pinner.pinningSoldierId = null;
+            s.pinnedBy = null;
+          }
           if (s.downed) {
             s.downed = false;
             s.hp = Math.round(s.maxHp * 0.65);
@@ -1880,7 +2029,7 @@ function updateSupplyTruck(world, dt, bb) {
       commitIncomingDamage(bb, target, 24);
       target.hp -= 24;
       target.hitFlash = 0.12;
-      if (target.hp <= 0) killZombie(world, target, null);
+      if (target.hp <= 0) killZombieAndRelease(world, target, null);
     }
   }
 }
@@ -1923,7 +2072,7 @@ function steerTankTowards(world, tk, tx, tz, dt, stopRadius = 1.6) {
       for (let bi = 0; bi < bars.length; bi++) {
         const b = bars[bi];
         if (b.hp <= 0 || b.built < 0.4) continue;
-        const hitR = b.kind === 'concrete' ? 2.4 : 1.9;
+        const hitR = isHeavyBarricade(b) ? 2.4 : 1.9;
         if (closestBarricadePoint2(b, px, pz).d2 < hitR * hitR) { blocked = true; break; }
       }
     }
@@ -1943,7 +2092,7 @@ function steerTankTowards(world, tk, tx, tz, dt, stopRadius = 1.6) {
   for (let bi = 0; bi < bars.length; bi++) {
     const b = bars[bi];
     if (b.hp <= 0 || b.built < 0.4) continue;
-    const hitR = b.kind === 'concrete' ? 2.1 : 1.5;
+    const hitR = isHeavyBarricade(b) ? 2.1 : 1.5;
     const nextD2 = closestBarricadePoint2(b, nextX, nextZ).d2;
     const curD2 = closestBarricadePoint2(b, tk.x, tk.z).d2;
     if (nextD2 < hitR * hitR && nextD2 < curD2) {
@@ -2073,7 +2222,7 @@ function updateTank(world, dt, bb) {
           zm.z += (dz / d) * (2.65 - d) * 0.6;
           if (moving) {
             zm.hp -= 18 * dt;
-            if (zm.hp <= 0) killZombie(world, zm, null);
+            if (zm.hp <= 0) killZombieAndRelease(world, zm, null);
           }
         }
       }
@@ -2155,7 +2304,7 @@ function updateTank(world, dt, bb) {
       if (Math.random() < 0.3) {
         pushEvent(world, 'blood', { x: mgTarget.x, y: (mgTarget.y || 0) + 0.9, z: mgTarget.z, dx: Math.cos(ang), dz: Math.sin(ang), count: 4, scale: 0.7 });
       }
-      if (mgTarget.hp <= 0) killZombie(world, mgTarget, null);
+      if (mgTarget.hp <= 0) killZombieAndRelease(world, mgTarget, null);
     }
   }
 }
@@ -2197,7 +2346,7 @@ function steerCivDirection(world, c, desiredAng) {
     if (!blocked) {
       for (let bi = 0; bi < bars.length; bi++) {
         const b = bars[bi];
-        if (b.kind !== 'concrete' || b.hp <= 0 || b.built < 0.4) continue;
+        if (!isHeavyBarricade(b) || b.hp <= 0 || b.built < 0.4) continue;
         if (closestBarricadePoint2(b, px, pz).d2 < 0.85 * 0.85) { blocked = true; break; }
       }
     }
@@ -2275,7 +2424,7 @@ function updateCivilians(world, dt, bb = null) {
       let rescuer = null;
       for (let j = 0; j < world.soldiers.length; j++) {
         const s = world.soldiers[j];
-        if (s.alive && !s.downed && !s.isElevated && dist2(s.x, s.z, c.x, c.z) < 6.0 * 6.0) {
+        if (s.alive && !s.downed && !s.pinnedBy && !s.isElevated && dist2(s.x, s.z, c.x, c.z) < 6.0 * 6.0) {
           rescuer = s;
           break;
         }
@@ -2337,7 +2486,7 @@ function updateCivilians(world, dt, bb = null) {
     if (!c.vaulting) {
       for (let bi = 0; bi < bars.length; bi++) {
         const b = bars[bi];
-        if (b.kind === 'concrete' || b.hp <= 0 || b.built < 0.4) continue;
+        if (isHeavyBarricade(b) || b.hp <= 0 || b.built < 0.4) continue;
         const pt = closestBarricadePoint2(b, c.x + mx * 0.75, c.z + mz * 0.75);
         if (pt.d2 < 1.25 * 1.25) {
           meta.civVaults.set(c.id, { t: 0, dur: 0.42 });
@@ -2435,14 +2584,31 @@ function updateSoldier(world, s, dt, bb) {
     return;
   }
 
-  // Estado herido / caído (devorado si los zombis lo rodean, o arrastrado a salvo)
-  if (s.downed) {
+  // Estado herido / caído / placado (NUNCA dispara, recarga, lanza granada ni pide apoyo aéreo)
+  if (s.pinnedBy) {
+    const pinner = bb.zombieById.get(s.pinnedBy) || findById(world.zombies, s.pinnedBy);
+    if (!pinner || !pinner.alive || pinner.pinningSoldierId !== s.id) {
+      s.pinnedBy = null;
+    }
+  }
+  if (s.downed || s.pinnedBy) {
+    s.downed = true;
     clearAimTarget(s);
     s.posture = 'prone';
     s.coverSlotId = null;
     s.intent = null;
     s.intentGoalX = null;
     s.intentGoalZ = null;
+    s.reloadTimer = 0;
+    s.fireCooldown = 0;
+    s.airstrikeCallTimer = 0;
+    s.airstrikeTargetX = null;
+    s.airstrikeTargetZ = null;
+    if (s.carryingCrate) {
+      spawnCrate(world, s.x, s.z);
+      s.carryingCrate = false;
+    }
+    s.ammoResupplyTargetId = null;
     if (s.draggingId) clearDragLinksFor(world, s, meta);
     if (s.draggedBy) {
       const dragger = findById(world.soldiers, s.draggedBy);
@@ -2451,35 +2617,34 @@ function updateSoldier(world, s, dt, bb) {
       }
     }
     if (world.tank && world.tank.repairBy === s.id) world.tank.repairBy = null;
-    if (s.order && s.order.type === 'reloadTurret') {
-      const tur = findById(world.turrets, s.order.targetId);
-      if (tur && tur.reloadingBy === s.id) tur.reloadingBy = null;
-      s.carryingCrate = false;
-      s.order = null;
-    }
+    releaseTurretClaimBy(world, s.id);
+    if (s.order) s.order = null;
 
     const devourers = s.isElevated ? 0 : countNearZombiesGrid(s.x, s.z, 2.4 * 2.4);
-    if (devourers >= 1) {
-      if (s.draggedBy) {
-        // Rescuer keeps dragging check in their own tick; slow devour slightly while moving? No, spec counts devourers
+    if (devourers >= 1 || s.pinnedBy) {
+      if (s.pinnedBy) {
+        // Pinning zombie drives +0.42/s in updateZombies; extra piling zombies add +0.18/s each
+        const extra = Math.max(0, devourers - 1);
+        if (extra > 0) {
+          s.devourProgress = clamp((s.devourProgress || 0) + dt * (0.18 * extra), 0, 1);
+        }
+      } else {
+        s.devourProgress = clamp((s.devourProgress || 0) + dt * (0.34 + 0.18 * devourers), 0, 1);
       }
-      s.devourProgress = clamp((s.devourProgress || 0) + dt * (0.28 + 0.16 * devourers), 0, 1);
-      s.bleedTimer -= dt * (2.5 + devourers * 1.4);
-      if (Math.random() < dt * 2.2) {
+      if (devourers >= 1) {
+        s.bleedTimer -= dt * (2.5 + devourers * 1.4);
+      } else {
+        s.bleedTimer -= dt * 1.8;
+      }
+      if (!s.pinnedBy && Math.random() < dt * 2.2) {
         pushEvent(world, 'blood', { x: s.x, y: 0.35, z: s.z, dx: 0, dz: 0, count: 4, scale: 0.72 });
       }
       s.bpm = clamp(166 + Math.sin(world.time * 7) * 14, 148, 192);
-      s.state = `¡DEVORADO ${Math.round(s.devourProgress * 100)}%!`;
+      s.state = s.pinnedBy
+        ? `¡PLACADO ${Math.round((s.devourProgress || 0) * 100)}%!`
+        : `¡DEVORADO ${Math.round((s.devourProgress || 0) * 100)}%!`;
       if (s.devourProgress >= 1.0) {
-        s.alive = false;
-        s.downed = false;
-        s.devourProgress = 1.0;
-        clearDragLinksFor(world, s, meta);
-        addBloodDecal(world, s.x, s.z, 'amalgam');
-        pushEvent(world, 'blood', { x: s.x, y: 0.45, z: s.z, dx: 0, dz: 0, count: 24, scale: 1.2 });
-        pushEvent(world, 'allyEaten', { x: s.x, z: s.z, id: s.id });
-        pushRadio(world, `¡HORROR! ¡${s.name} ha sido devorado por la horda!`, 'red');
-        tryRoleBark(world, 'allyEaten', 'red', 4, 2.5, null, bb, 'panic');
+        killSoldierPermanently(world, s, meta, bb, true);
         return;
       }
     } else {
@@ -2489,9 +2654,7 @@ function updateSoldier(world, s, dt, bb) {
     }
 
     if (s.bleedTimer <= 0) {
-      s.alive = false;
-      clearDragLinksFor(world, s, meta);
-      pushRadio(world, `${s.name} ha caído en combate.`, 'red');
+      killSoldierPermanently(world, s, meta, bb, false);
     }
     return;
   }
@@ -2521,7 +2684,8 @@ function updateSoldier(world, s, dt, bb) {
 
   let stressDelta = -0.058;
   if (inDark) stressDelta += s.role === 'SNP' ? 0.015 : 0.045;
-  if (s.ammo < s.maxAmmo * 0.2) stressDelta += 0.042;
+  if (s.ammo <= 0) stressDelta += 0.14;
+  else if (s.ammo < s.maxAmmo * 0.2) stressDelta += 0.042;
   if (nearZ > 0) stressDelta += Math.min(0.18, nearZ * 0.016);
   if (nearDowned) stressDelta += 0.048;
   if (sgtNear) stressDelta -= 0.068;
@@ -2562,17 +2726,21 @@ function updateSoldier(world, s, dt, bb) {
   }
   s.inCover = inCover;
 
-  // Recarga en curso (incluye recarga en azotea para francotiradores elevados)
+  // Recarga en curso (solo francotiradores elevados; tropa de suelo depende de logística real)
   if (s.reloadTimer > 0) {
-    clearAimTarget(s);
-    s.posture = 'crouch';
-    s.reloadTimer -= dt;
-    s.state = 'Recargando';
-    if (s.reloadTimer <= 0) {
-      s.ammo = s.maxAmmo;
-      pushEvent(world, 'reload', { x: s.x, y: s.y || 0, z: s.z });
+    if (!s.isElevated) {
+      s.reloadTimer = 0;
+    } else {
+      clearAimTarget(s);
+      s.posture = 'crouch';
+      s.reloadTimer -= dt;
+      s.state = 'Recargando';
+      if (s.reloadTimer <= 0) {
+        s.ammo = s.maxAmmo;
+        pushEvent(world, 'reload', { x: s.x, y: s.y || 0, z: s.z });
+      }
+      return;
     }
-    return;
   }
 
   // Llamada activa de napalm por radio (oficial se agacha hasta completar transmisión)
@@ -2716,7 +2884,12 @@ function updateSoldier(world, s, dt, bb) {
   }
 
   // Cerebro autónomo 3 capas (blackboard + utility AI + hysteresis + postura)
+  const prevOrderType = s.order?.type || null;
+  const wasCarrying = Boolean(s.carryingCrate);
   evaluateSoldierBrain(world, s, dt, bb);
+  if (wasCarrying && !s.carryingCrate && prevOrderType === 'resupplyAlly' && s.order?.type !== 'resupplyAlly') {
+    spawnCrate(world, s.x, s.z);
+  }
 
   // Multiplicador de velocidad según postura (con sprint si malherido < 30%)
   const postureSpeed = s.posture === 'prone' ? 0.52 : (s.posture === 'crouch' ? 0.85 : 1.0);
@@ -2869,7 +3042,7 @@ function updateSoldier(world, s, dt, bb) {
         s.intentGoalZ = null;
       } else {
         const devCount = countNearZombiesGrid(target.x, target.z, 2.4 * 2.4);
-        if (devCount >= 1) {
+        if (target.pinnedBy || devCount >= 1) {
           // Peligro inmediato sobre el herido: soltar orden para limpiar zombis primero
           s.order = null;
           s.intentGoalX = null;
@@ -3012,12 +3185,12 @@ function updateSoldier(world, s, dt, bb) {
           busy = true;
           const spd = s.role === 'ING' ? 0.52 : 0.25;
           b.built = Math.min(1, b.built + dt * spd);
-          b.hp = Math.min(b.maxHp, b.hp + dt * (s.role === 'ING' ? (b.kind === 'concrete' ? 58 : 42) : 20));
+          b.hp = Math.min(b.maxHp, b.hp + dt * (s.role === 'ING' ? (isHeavyBarricade(b) ? 58 : 42) : 20));
           if (b.built >= 1 && b.hp >= b.maxHp) {
             s.welds++;
             pushEvent(world, 'reload', { x: b.x, z: b.z });
             if (s.barkCooldown <= 0) {
-              const bk = (b.kind === 'concrete' && BARKS.concreteBuilt?.length) ? 'concreteBuilt' : 'barricade';
+              const bk = (isHeavyBarricade(b) && BARKS.concreteBuilt?.length) ? 'concreteBuilt' : 'barricade';
               pushBubble(world, s, pick(BARKS[bk]), 'white', 1.8, 1);
               s.barkCooldown = 6;
             }
@@ -3064,11 +3237,114 @@ function updateSoldier(world, s, dt, bb) {
           s.intentGoalZ = null;
         }
       }
+    } else if (o.type === 'resupplyAlly') {
+      const ally = findById(world.soldiers, o.targetId);
+      if (!ally || !ally.alive || ally.downed || ally.pinnedBy || ally.isElevated || ally.ammo >= (ally.maxAmmo || 100) * 0.85) {
+        if (s.carryingCrate) {
+          spawnCrate(world, s.x, s.z);
+          s.carryingCrate = false;
+        }
+        s.ammoResupplyTargetId = null;
+        s.order = null;
+        s.intentGoalX = null;
+        s.intentGoalZ = null;
+      } else if (!s.carryingCrate) {
+        s.ammoResupplyTargetId = ally.id;
+        const cr = o.crateId ? findById(world.cratesOnGround, o.crateId) : findNearestGroundCrate(world, s.x, s.z);
+        if (cr && !o.crateId) o.crateId = cr.id;
+        if (!cr) {
+          s.intentGoalX = fob.x;
+          s.intentGoalZ = fob.z;
+          moving = steerSoldierTowards(world, s, fob.x, fob.z, s.speed * 1.05, dt, 2.2, sepBuckets, SEP_RES, sepGrid.cell, sepGrid.offset, sepGrid);
+          s.state = 'Abastece';
+          if (!moving) {
+            s.carryingCrate = true;
+            pushBubble(world, s, pick(BARKS.ammoDrop?.length ? BARKS.ammoDrop : BARKS.supply), 'cyan', 2.0, 1);
+          }
+        } else {
+          s.intentGoalX = cr.x;
+          s.intentGoalZ = cr.z;
+          moving = steerSoldierTowards(world, s, cr.x, cr.z, s.speed * 1.05, dt, 1.4, sepBuckets, SEP_RES, sepGrid.cell, sepGrid.offset, sepGrid);
+          s.state = 'Abastece';
+          if (!moving) {
+            s.carryingCrate = true;
+            const cIdx = world.cratesOnGround.indexOf(cr);
+            if (cIdx >= 0) world.cratesOnGround.splice(cIdx, 1);
+          }
+        }
+      } else {
+        s.ammoResupplyTargetId = ally.id;
+        s.intentGoalX = ally.x;
+        s.intentGoalZ = ally.z;
+        moving = steerSoldierTowards(world, s, ally.x, ally.z, s.speed * 0.96, dt, 1.9, sepBuckets, SEP_RES, sepGrid.cell, sepGrid.offset, sepGrid);
+        s.state = 'Abastece';
+        if (!moving) {
+          ally.ammo = ally.maxAmmo;
+          if ((ally.maxGrenades || 0) > 0) {
+            ally.grenades = Math.min(ally.maxGrenades, (ally.grenades || 0) + 1);
+          }
+          if (ally.order?.type === 'resupplySelf' && ally.order.source !== 'player') {
+            ally.order = null;
+            ally.intentGoalX = null;
+            ally.intentGoalZ = null;
+          }
+          s.carryingCrate = false;
+          s.ammoResupplyTargetId = null;
+          s.reloadsDone++;
+          world.cratesDelivered++;
+          pushEvent(world, 'reload', { x: ally.x, z: ally.z });
+          pushBubble(world, s, pick(BARKS.resupplyAlly?.length ? BARKS.resupplyAlly : BARKS.turretReloaded), 'cyan', 2.4, 2);
+          s.order = null;
+          s.intentGoalX = null;
+          s.intentGoalZ = null;
+        }
+      }
     } else if (o.type === 'resupplySelf') {
-      moving = steerSoldierTowards(world, s, fob.x - 1.5, fob.z - 1.0, s.speed, dt, 2.4, sepBuckets, SEP_RES, sepGrid.cell, sepGrid.offset, sepGrid);
-      s.state = 'Reponiendo balas';
-      if (!moving) {
+      let destX = fob.x - 1.5;
+      let destZ = fob.z - 1.0;
+      let stopR = 2.4;
+      let chosenCrate = null;
+      let isCarrierTarget = false;
+      let bestD2 = dist2(s.x, s.z, destX, destZ);
+      const cr = o.crateId ? findById(world.cratesOnGround, o.crateId) : findNearestGroundCrate(world, s.x, s.z);
+      if (cr) {
+        const cd2 = dist2(s.x, s.z, cr.x, cr.z);
+        if (cd2 < bestD2) {
+          bestD2 = cd2;
+          destX = cr.x;
+          destZ = cr.z;
+          stopR = 1.4;
+          chosenCrate = cr;
+        }
+      }
+      for (let ci = 0; ci < world.soldiers.length; ci++) {
+        const carrier = world.soldiers[ci];
+        if (!carrier.alive || carrier.downed || carrier.pinnedBy || carrier.isElevated || !carrier.carryingCrate || carrier.id === s.id) continue;
+        if (carrier.ammoResupplyTargetId !== s.id && !(carrier.order?.type === 'resupplyAlly' && carrier.order.targetId === s.id)) continue;
+        const cad2 = dist2(s.x, s.z, carrier.x, carrier.z);
+        if (cad2 < bestD2) {
+          bestD2 = cad2;
+          destX = carrier.x;
+          destZ = carrier.z;
+          stopR = 1.6;
+          chosenCrate = null;
+          isCarrierTarget = true;
+        }
+      }
+      s.intentGoalX = destX;
+      s.intentGoalZ = destZ;
+      moving = steerSoldierTowards(world, s, destX, destZ, s.speed * (s.ammo <= 0 ? 1.12 : 1.0), dt, stopR, sepBuckets, SEP_RES, sepGrid.cell, sepGrid.offset, sepGrid);
+      s.state = s.ammo <= 0 ? '¡SIN MUNICIÓN!' : 'Reponiendo balas';
+      if (!moving && !isCarrierTarget) {
         s.ammo = s.maxAmmo;
+        if (chosenCrate) {
+          const cIdx = world.cratesOnGround.indexOf(chosenCrate);
+          if (cIdx >= 0) world.cratesOnGround.splice(cIdx, 1);
+          if ((s.maxGrenades || 0) > 0) {
+            s.grenades = Math.min(s.maxGrenades, (s.grenades || 0) + 1);
+          }
+          pushBubble(world, s, pick(BARKS.ammoDrop?.length ? BARKS.ammoDrop : BARKS.reload), 'cyan', 2.0, 2);
+        }
         pushEvent(world, 'reload', { x: s.x, z: s.z });
         s.order = null;
         s.intentGoalX = null;
@@ -3091,6 +3367,12 @@ function updateSoldier(world, s, dt, bb) {
         const tur = findById(world.turrets, s.order.targetId);
         if (tur && tur.reloadingBy === s.id) tur.reloadingBy = null;
         s.carryingCrate = false;
+      } else if (s.order.type === 'resupplyAlly') {
+        if (s.carryingCrate) {
+          spawnCrate(world, s.x, s.z);
+          s.carryingCrate = false;
+        }
+        s.ammoResupplyTargetId = null;
       }
       s.order = null;
       s.coverSlotId = null;
@@ -3115,7 +3397,7 @@ function updateSoldier(world, s, dt, bb) {
       const bars = world.barricades;
       for (let bi = 0; bi < bars.length; bi++) {
         const b = bars[bi];
-        if (b.kind === 'concrete' || b.hp <= 0 || b.built < 0.4) continue;
+        if (isHeavyBarricade(b) || b.hp <= 0 || b.built < 0.4) continue;
         if (closestBarricadePoint2(b, s.x, s.z).d2 < 1.35 * 1.35) {
           meta.soldierVaults.set(s.id, { t: 0, dur: 0.42 });
           s.vaulting = true;
@@ -3153,7 +3435,7 @@ function updateSoldier(world, s, dt, bb) {
   }
 
   // Granada autónoma del soldado (1 por soldado, con verificación anti-fuego amigo)
-  if (!s.isElevated && (s.grenades || 0) > 0 && (s.grenadeCooldown || 0) <= 0 && (bb?.totalThreats || 0) >= 3) {
+  if (!s.isElevated && !s.downed && !s.pinnedBy && s.ammo > 0 && (s.grenades || 0) > 0 && (s.grenadeCooldown || 0) <= 0 && (bb?.totalThreats || 0) >= 3) {
     trySoldierAutoGrenade(world, s, bb);
   }
 
@@ -3170,15 +3452,25 @@ function updateSoldier(world, s, dt, bb) {
       return;
     }
     s.state = '¡SIN MUNICIÓN!';
+    s.stress = clamp(Math.max(s.stress || 0, 0.56), 0.04, 1.0);
     if (s.barkCooldown <= 0) {
-      pushBubble(world, s, pick(BARKS.needAmmo), 'amber', 2.4, 2);
-      s.barkCooldown = 5.5;
+      pushBubble(world, s, pick(BARKS.noAmmoPanic?.length ? BARKS.noAmmoPanic : BARKS.needAmmo), 'red', 2.5, 3);
+      s.barkCooldown = 5.0;
     }
     if (s.stance === 'auto' && !s.order) {
-      s.order = { type: 'resupplySelf', source: 'ai' };
+      const cr = findNearestGroundCrate(world, s.x, s.z);
+      let gx = fob.x - 1.5;
+      let gz = fob.z - 1.0;
+      let crateId = null;
+      if (cr && dist2(s.x, s.z, cr.x, cr.z) < dist2(s.x, s.z, gx, gz)) {
+        gx = cr.x;
+        gz = cr.z;
+        crateId = cr.id;
+      }
+      s.order = { type: 'resupplySelf', crateId, x: gx, z: gz, source: 'ai' };
       s.intent = 'resupply';
-      s.intentGoalX = KEY_LOCATIONS.fobDepot.x;
-      s.intentGoalZ = KEY_LOCATIONS.fobDepot.z;
+      s.intentGoalX = gx;
+      s.intentGoalZ = gz;
       s.intentTone = 'support';
     }
     return;
@@ -3192,9 +3484,15 @@ function updateSoldier(world, s, dt, bb) {
   const effRange = inDark ? baseRange * (isSniper || isExo ? 0.86 : (isPyro ? 0.92 : 0.68)) : baseRange;
   const effRange2 = effRange * effRange;
 
-  // Caché de targetId cuando fireCooldown > dt (drop inmediato si muerto/fuera de rango/sin LoS)
+  // Caché de targetId cuando fireCooldown > dt (drop inmediato si muerto/fuera de rango/sin LoS o hay aliado placado)
   let target = null;
-  if (s.fireCooldown > dt && s.targetId) {
+  const urgentRescueFocus = bb.focusTargetObj && bb.focusTargetObj.alive &&
+    (bb.focusTargetObj.pinningSoldierId || bb.focusTargetObj.pouncing) &&
+    dist2(s.x, s.z, bb.focusTargetObj.x, bb.focusTargetObj.z) <= effRange2 &&
+    hasLineOfSight(world, s.x, s.z, bb.focusTargetObj.x, bb.focusTargetObj.z);
+  if (urgentRescueFocus) {
+    target = bb.focusTargetObj;
+  } else if (s.fireCooldown > dt && s.targetId) {
     const cached = bb.zombieById.get(s.targetId);
     if (
       cached &&
@@ -3279,7 +3577,7 @@ function updateSoldier(world, s, dt, bb) {
           zm.hitFlash = 0.16;
           zm.burnTimer = Math.max(zm.burnTimer || 0, 2.8);
           commitIncomingDamage(bb, zm, s.damage * 0.7);
-          if (zm.hp <= 0) killZombie(world, zm, s);
+          if (zm.hp <= 0) killZombieAndRelease(world, zm, s);
         }
         if (Math.random() < 0.12) {
           tryContextualBark(world, s, 'pyroFire', 'amber', 2.0, 2, bb, 6.0);
@@ -3408,7 +3706,7 @@ function updateSoldier(world, s, dt, bb) {
                 zm.x += ((zm.x - target.x) / dd) * 0.42;
                 zm.z += ((zm.z - target.z) / dd) * 0.42;
                 commitIncomingDamage(bb, zm, s.damage * 0.5);
-                if (zm.hp <= 0) killZombie(world, zm, s);
+                if (zm.hp <= 0) killZombieAndRelease(world, zm, s);
               }
             }
           } else if (hitZone === 'head') {
@@ -3451,7 +3749,7 @@ function updateSoldier(world, s, dt, bb) {
           }
           if (target.hp <= 0) {
             const wasSpecial = target.type === 'screamer' || target.type === 'spitter' || target.type === 'brute' || target.type === 'hurler' || target.type === 'charger' || target.type === 'amalgam';
-            killZombie(world, target, s);
+            killZombieAndRelease(world, target, s);
             if ((isSniper || isExo) && wasSpecial && s.barkCooldown <= 0) {
               pushBubble(world, s, pick(BARKS.sniper), 'cyan', 2.0, 2);
               s.barkCooldown = 9;
@@ -3478,7 +3776,7 @@ function updateSoldier(world, s, dt, bb) {
                   zm.lastHitZone = 'torso';
                   pushEvent(world, 'blood', { x: zm.x, y: (zm.y || 0) + 1.0, z: zm.z, dx: rdx, dz: rdz, count: 7, scale: 0.9 });
                   commitIncomingDamage(bb, zm, s.damage * pMult);
-                  if (zm.hp <= 0) killZombie(world, zm, s);
+                  if (zm.hp <= 0) killZombieAndRelease(world, zm, s);
                   extraLeft--;
                 }
               }
@@ -3542,7 +3840,7 @@ function updateTurret(world, t, dt, bb) {
       t.targetId = 'empty_warned';
       pushEvent(world, 'dryclick', { x: t.x, z: t.z });
       pushRadio(world, '¡Torreta centinela sin munición! Enviad caja.', 'amber');
-      const sgt = world.soldiers.find((s) => s.alive && !s.downed);
+      const sgt = world.soldiers.find((s) => s.alive && !s.downed && !s.pinnedBy);
       if (sgt) pushBubble(world, sgt, pick(BARKS.turretEmpty), 'red', 3.0, 3);
     }
     return;
@@ -3551,7 +3849,14 @@ function updateTurret(world, t, dt, bb) {
 
   const r2 = t.range * t.range;
   let target = null;
-  if (t.fireCooldown > dt && t.targetId && t.targetId !== 'empty_warned') {
+  const urgentTurretRescue = bb.focusTargetObj && bb.focusTargetObj.alive &&
+    (bb.focusTargetObj.pinningSoldierId || bb.focusTargetObj.pouncing) &&
+    dist2(t.x, t.z, bb.focusTargetObj.x, bb.focusTargetObj.z) <= r2 &&
+    isTargetInCone(t.x, t.z, bb.focusTargetObj.x, bb.focusTargetObj.z, t.baseAngle, t.arc) &&
+    hasLineOfSight(world, t.x, t.z, bb.focusTargetObj.x, bb.focusTargetObj.z);
+  if (urgentTurretRescue) {
+    target = bb.focusTargetObj;
+  } else if (t.fireCooldown > dt && t.targetId && t.targetId !== 'empty_warned') {
     const cached = bb.zombieById.get(t.targetId);
     if (
       cached &&
@@ -3600,9 +3905,9 @@ function updateTurret(world, t, dt, bb) {
       if (Math.random() < 0.28) {
         pushEvent(world, 'blood', { x: target.x, y: (target.y || 0) + 0.9, z: target.z, dx: Math.cos(ang), dz: Math.sin(ang), count: 4, scale: 0.65 });
       }
-      if (target.hp <= 0) killZombie(world, target, null);
+      if (target.hp <= 0) killZombieAndRelease(world, target, null);
       if (t.ammo === 100) {
-        const sgt = world.soldiers.find((s) => s.alive && !s.downed);
+        const sgt = world.soldiers.find((s) => s.alive && !s.downed && !s.pinnedBy);
         if (sgt) pushBubble(world, sgt, pick(BARKS.turretLow), 'amber', 2.6, 2);
       }
     }
@@ -3613,6 +3918,7 @@ function updateTurret(world, t, dt, bb) {
 }
 
 function trySoldierAutoGrenade(world, s, bb) {
+  if (!s || !s.alive || s.downed || s.pinnedBy) return false;
   const minD2 = 6.5 * 6.5;
   const maxD2 = 19.0 * 19.0;
   const clusterR = 4.6;
@@ -3763,6 +4069,7 @@ function updateZombieFusion(world, dt, bb) {
         const zm = zs[j];
         if (!zm.alive || zm.fused || zm.climbing || zm.type === 'amalgam') continue;
         if (dist2(zm.x, zm.z, ev.x, ev.z) <= r2) {
+          clearZombiePin(world, zm);
           zm.fused = true;
           zm.alive = false;
           consumed++;
@@ -3892,6 +4199,7 @@ function updateZombies(world, dt, bb) {
     }
     const slowMult = (z.slowTimer || 0) > 0 ? clamp(z.slowMult ?? 0.5, 0.48, 1.0) : 1.0;
     z.attackTimer = Math.max(0, z.attackTimer - dt);
+    z.pounceCooldown = Math.max(0, (z.pounceCooldown || 0) - dt);
     z.walkPhase += dt * z.speed * slowMult * 3.1;
 
     // Daño por quemaduras (lanzallamas PYRO / vehículos ardiendo)
@@ -3913,7 +4221,7 @@ function updateZombies(world, dt, bb) {
         });
       }
       if (z.hp <= 0) {
-        killZombie(world, z, null);
+        killZombieAndRelease(world, z, null);
         continue;
       }
     }
@@ -3928,7 +4236,7 @@ function updateZombies(world, dt, bb) {
         z.y = 0;
         z.hp *= 0.5;
         z.hitFlash = 0.25;
-        if (z.hp <= 0) killZombie(world, z, null);
+        if (z.hp <= 0) killZombieAndRelease(world, z, null);
         continue;
       }
       // Pegar al borde de la torre
@@ -3969,6 +4277,114 @@ function updateZombies(world, dt, bb) {
           z.climbing = false;
           z.climbProgress = 0;
           z.climbPostId = null;
+          z.y = 0;
+        }
+      }
+      continue;
+    }
+
+    // Zombi sujetando/mordiendo a un soldado placado (bloqueado encima hasta que lo abatan o devore)
+    if (z.pinningSoldierId) {
+      const victim = findById(soldiers, z.pinningSoldierId);
+      if (!victim || !victim.alive || victim.isElevated || !victim.downed || victim.pinnedBy !== z.id) {
+        if (victim && victim.pinnedBy === z.id) victim.pinnedBy = null;
+        z.pinningSoldierId = null;
+        z.y = 0;
+        z.pounceCooldown = Math.max(z.pounceCooldown || 0, 2.5);
+      } else {
+        const ang = Number.isFinite(z.angle) ? z.angle : 0;
+        z.x = victim.x - Math.cos(ang) * 0.42;
+        z.z = victim.z - Math.sin(ang) * 0.42;
+        z.y = 0.08;
+        z.biteAnimPhase = (z.biteAnimPhase || 0) + dt * 11;
+        if (z.attackTimer <= 0) {
+          z.attackTimer = 0.42;
+          pushEvent(world, 'blood', {
+            x: victim.x,
+            y: 0.35,
+            z: victim.z,
+            dx: Math.cos(ang),
+            dz: Math.sin(ang),
+            count: 5,
+            scale: 0.78,
+          });
+        }
+        victim.devourProgress = clamp((victim.devourProgress || 0) + dt * 0.42, 0, 1);
+        if (victim.devourProgress >= 1.0) {
+          killSoldierPermanently(world, victim, meta, bb, true);
+          z.pinningSoldierId = null;
+          z.y = 0;
+        }
+        continue;
+      }
+    }
+
+    // Salto/placaje parabólico activo sobre un soldado
+    if (z.pouncing) {
+      const victim = findById(soldiers, z.pounceTargetId);
+      if (!victim || !victim.alive || victim.isElevated) {
+        z.pouncing = false;
+        z.pounceTargetId = null;
+        z.y = 0;
+        continue;
+      }
+      z.pounceTimer = (z.pounceTimer || 0) + dt;
+      const dur = z.pounceDur || 0.42;
+      const t = clamp(z.pounceTimer / dur, 0, 1);
+      const sx = z.pounceStartX ?? z.x;
+      const sz = z.pounceStartZ ?? z.z;
+      z.x = sx + (victim.x - sx) * t;
+      z.z = sz + (victim.z - sz) * t;
+      z.y = Math.sin(t * Math.PI) * 1.38;
+      z.angle = Math.atan2(victim.z - z.z, victim.x - z.x);
+      const d2V = dist2(z.x, z.z, victim.x, victim.z);
+      if (t >= 1 || d2V <= 1.05 * 1.05) {
+        z.pouncing = false;
+        z.pounceTargetId = null;
+        if (victim.alive && !victim.isElevated && !victim.pinnedBy) {
+          const wasDowned = Boolean(victim.downed);
+          const ang = Number.isFinite(z.angle) ? z.angle : 0;
+          victim.downed = true;
+          victim.hp = 1;
+          victim.bleedTimer = 13;
+          if (!wasDowned) victim.devourProgress = 0;
+          victim.pinnedBy = z.id;
+          victim.posture = 'prone';
+          victim.order = null;
+          victim.lowHpRetreat = false;
+          victim.reloadTimer = 0;
+          victim.fireCooldown = 0;
+          victim.airstrikeCallTimer = 0;
+          victim.airstrikeTargetX = null;
+          victim.airstrikeTargetZ = null;
+          if (victim.carryingCrate) {
+            spawnCrate(world, victim.x, victim.z);
+            victim.carryingCrate = false;
+          }
+          victim.ammoResupplyTargetId = null;
+          clearDragLinksFor(world, victim, meta);
+          if (world.tank && world.tank.repairBy === victim.id) world.tank.repairBy = null;
+          releaseTurretClaimBy(world, victim.id);
+          clearAimTarget(victim);
+          z.pinningSoldierId = victim.id;
+          z.biteAnimPhase = 0;
+          z.attackTimer = 0.42;
+          z.x = victim.x - Math.cos(ang) * 0.42;
+          z.z = victim.z - Math.sin(ang) * 0.42;
+          z.y = 0.08;
+          pushEvent(world, 'blood', {
+            x: victim.x,
+            y: 0.4,
+            z: victim.z,
+            dx: Math.cos(ang),
+            dz: Math.sin(ang),
+            count: 14,
+            scale: 0.95,
+          });
+          pushEvent(world, 'maul', { x: victim.x, z: victim.z });
+          pushBubble(world, victim, pick(BARKS.pounced?.length ? BARKS.pounced : BARKS.downed), 'red', 3.4, 4);
+          pushRadio(world, `¡${victim.name} HA SIDO PLACADO! ¡Abatid al infectado de encima!`, 'red');
+        } else {
           z.y = 0;
         }
       }
@@ -4175,7 +4591,7 @@ function updateZombies(world, dt, bb) {
         if (world.screamWarnCooldown <= 0) {
           world.screamWarnCooldown = 9.0;
           pushRadio(world, '¡Aullador convocando corredores extra! Francotiradores, eliminadlo.', 'red');
-          const snp = soldiers.find((s) => s.alive && !s.downed && s.role === 'SNP');
+          const snp = soldiers.find((s) => s.alive && !s.downed && !s.pinnedBy && s.role === 'SNP');
           if (snp) pushBubble(world, snp, pick(BARKS.screamer), 'red', 2.8, 3);
         }
       }
@@ -4494,6 +4910,37 @@ function updateZombies(world, dt, bb) {
       continue;
     }
 
+    // Salto/placaje (pounce): runner, crawler, charger y walker (20%) entre 2.1..5.3m con LoS
+    if (
+      (z.type === 'runner' || z.type === 'crawler' || z.type === 'charger' || z.type === 'walker') &&
+      !z.vaulting &&
+      (z.pounceCooldown || 0) <= 0 &&
+      (z.type !== 'charger' || !z.chargeState || z.chargeState === 'none') &&
+      targetSoldier &&
+      targetSoldier.alive &&
+      !targetSoldier.isElevated &&
+      !targetSoldier.downed &&
+      !targetSoldier.pinnedBy &&
+      targetDist2 >= 2.1 * 2.1 &&
+      targetDist2 <= 5.3 * 5.3 &&
+      hasLineOfSight(world, z.x, z.z, targetSoldier.x, targetSoldier.z) &&
+      !isBlockedByTallWall(world, z.x, z.z, targetSoldier.x, targetSoldier.z)
+    ) {
+      if (z.type === 'walker' && Math.random() >= 0.20) {
+        z.pounceCooldown = 2.0;
+      } else {
+        z.pouncing = true;
+        z.pounceTimer = 0;
+        z.pounceDur = 0.42;
+        z.pounceStartX = z.x;
+        z.pounceStartZ = z.z;
+        z.pounceTargetId = targetSoldier.id;
+        z.pounceCooldown = 6.5;
+        z.angle = Math.atan2(targetSoldier.z - z.z, targetSoldier.x - z.x);
+        continue;
+      }
+    }
+
     // Progreso de salto (vault) activo sobre barricada o muro de hormigón
     if (z.vaulting) {
       z.vaultTimer = (z.vaultTimer || 0) + dt;
@@ -4505,7 +4952,7 @@ function updateZombies(world, dt, bb) {
       }
     }
 
-    // Barricada enfrente: runner/crawler saltan sacos; ratita salta sacos Y hormigón; resto golpea y se detiene
+    // Barricada enfrente: runner/crawler saltan sacos; ratita salta sacos, hormigón Y búnker; resto golpea y se detiene
     let hitBarIdx = -1;
     let canVaultBar = null;
     for (let i = 0; i < barricades.length; i++) {
@@ -4513,7 +4960,7 @@ function updateZombies(world, dt, bb) {
       if (b.hp <= 0) continue;
       const pt = closestBarricadePoint2(b, z.x, z.z);
       if (pt.d2 < 1.55 * 1.55) {
-        const isConc = b.kind === 'concrete';
+        const isConc = isHeavyBarricade(b);
         const agile = (z.type === 'rat') || (!isConc && (z.type === 'runner' || z.type === 'crawler'));
         if (agile) {
           canVaultBar = b;
@@ -4527,7 +4974,7 @@ function updateZombies(world, dt, bb) {
       z.vaulting = true;
       z.vaultTimer = 0;
       z.vaultDur = z.type === 'rat' ? 0.36 : 0.48;
-      z.vaultHeight = canVaultBar.kind === 'concrete' ? 1.38 : 1.08;
+      z.vaultHeight = isHeavyBarricade(canVaultBar) ? 1.38 : 1.08;
       z.y = 0.25;
     }
     if (hitBarIdx >= 0 && !z.vaulting) {
@@ -4539,7 +4986,7 @@ function updateZombies(world, dt, bb) {
         if (hitBar.hp <= 0) {
           barricades.splice(hitBarIdx, 1);
           pushEvent(world, 'break', { x: hitBar.x, z: hitBar.z });
-          const sgt = soldiers.find((s) => s.alive && !s.downed);
+          const sgt = soldiers.find((s) => s.alive && !s.downed && !s.pinnedBy);
           if (sgt) pushBubble(world, sgt, '¡ROMPEN LA BARRICADA!', 'red', 2.4, 3);
         }
       }

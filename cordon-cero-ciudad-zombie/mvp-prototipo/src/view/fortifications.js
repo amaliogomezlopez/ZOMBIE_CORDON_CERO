@@ -320,7 +320,185 @@ function buildConcreteBarricade(b) {
   };
 }
 
+function addConcreteBox(k, color, x, y, z, w, h, d, uvScaleX = 1.6, uvScaleY = 0.9) {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const pos = geo.attributes.position;
+  const norm = geo.attributes.normal;
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < pos.count; i++) {
+    const nx = Math.abs(norm.getX(i));
+    const ny = Math.abs(norm.getY(i));
+    const px = pos.getX(i), py = pos.getY(i), pz = pos.getZ(i);
+    let u, v;
+    if (ny > 0.7) {
+      u = px / Math.max(0.8, uvScaleX) + 0.5;
+      v = 0.56 + ((pz / Math.max(0.8, d)) + 0.5) * 0.36;
+    } else if (nx > 0.7) {
+      u = pz / Math.max(0.8, uvScaleX) + 0.5;
+      v = 0.54 + ((py / Math.max(0.4, h)) + 0.5) * Math.min(0.42, (h / uvScaleY) * 0.36);
+    } else {
+      u = px / Math.max(0.8, uvScaleX) + 0.5;
+      v = 0.54 + ((py / Math.max(0.4, h)) + 0.5) * Math.min(0.42, (h / uvScaleY) * 0.36);
+    }
+    uv.setXY(i, u, Math.max(0.52, Math.min(0.98, v)));
+  }
+  k.add(geo, color, x, y, z);
+  geo.dispose();
+}
+
+function addHazardStrip(k, x, y, z, w, h, ry) {
+  const plane = new THREE.PlaneGeometry(w, h);
+  const puv = plane.attributes.uv;
+  for (let i = 0; i < puv.count; i++) {
+    puv.setXY(i, puv.getX(i) * (w * 0.65), 0.26 + puv.getY(i) * 0.23);
+  }
+  k.add(plane, 0xffffff, x, y, z, 1, 1, 1, [0, ry, 0]);
+  plane.dispose();
+}
+
+function bunkerRebarTop(width, mat) {
+  // Anchored in local wire space where y = 0.80 aligns with the 1.72m lintel top at hScale = 1.0.
+  // Vertical rods extend down to y = 0.56 so they stay embedded in the lintel even while building (b.built >= 0.7).
+  const k = new MeshKit();
+  const half = width * 0.5;
+  const end = Math.max(0.3, half - 0.18);
+  const stubCount = Math.max(4, Math.round(width / 0.72));
+  for (let i = 0; i < stubCount; i++) {
+    const t = stubCount === 1 ? 0.5 : i / (stubCount - 1);
+    const rx = -end + t * (end * 2);
+    const rz = (i % 2 ? 1 : -1) * 0.16;
+    const h = 0.20 + ((i * 37) % 10) * 0.014;
+    const bend = (i % 3 === 0 ? 1 : -1) * 0.045;
+    k.rod(ink, [rx, 0.56, rz], [rx, 0.80 + h * 0.65, rz], 0.022, 5);
+    k.rod(steel, [rx, 0.80 + h * 0.62, rz], [rx + bend, 0.80 + h, rz * 1.1], 0.02, 5);
+  }
+  const loops = Math.max(2, Math.round(width / 1.7));
+  for (let i = 0; i < loops; i++) {
+    const lx = loops === 1 ? 0 : -end + 0.36 + (i / (loops - 1)) * Math.max(0.2, width - 1.08);
+    k.rod(ink, [lx - 0.11, 0.56, 0], [lx - 0.09, 0.96, 0], 0.024, 5);
+    k.rod(ink, [lx + 0.11, 0.56, 0], [lx + 0.09, 0.96, 0], 0.024, 5);
+    k.rod(rim, [lx - 0.095, 0.96, 0], [lx + 0.095, 0.96, 0], 0.024, 5);
+  }
+  for (let i = 0; i < k.uv.length; i += 2) {
+    k.uv[i] = 0.25;
+    k.uv[i + 1] = 0.12;
+  }
+  return k.mesh(mat, false);
+}
+
+function buildBunkerWall(b) {
+  // Authored with base at local y = -0.46 and top lintel at local y = +1.26 (total 1.72m),
+  // so cityScene.js's bags.scale.y = hScale & bags.position.y = 0.46 * hScale keeps the base planted at y = 0.
+  const grp = new THREE.Group();
+  const k = new MeshKit();
+  const width = b.length || 3.4;
+  const half = width * 0.5;
+  const concMain = 0xd2d7dc;
+  const concDark = 0xabb3bc;
+
+  // Heavy stepped base plinth (world 0.00..0.16 -> local -0.46..-0.30).
+  addConcreteBox(k, concDark, 0, -0.37, 0, width + 0.08, 0.18, 1.04, 2.2, 0.45);
+  // Thick solid lower parapet (world 0.16..0.92 -> local -0.30..+0.46).
+  addConcreteBox(k, concMain, 0, 0.08, 0, width, 0.76, 0.76, 2.0, 0.9);
+  // Firing sill ledge crowning the lower parapet (world 0.86..0.92 -> local +0.40..+0.46).
+  addConcreteBox(k, concDark, 0, 0.43, 0, width + 0.06, 0.06, 0.88, 2.0, 0.35);
+
+  // Open horizontal embrasure firing window (world 0.92..1.34 -> local +0.46..+0.88).
+  const pillarW = Math.min(0.48, Math.max(0.32, width * 0.13));
+  for (const s of [-1, 1]) {
+    addConcreteBox(k, concMain, s * (half - pillarW * 0.5), 0.67, 0, pillarW, 0.42, 0.80, 0.9, 0.5);
+  }
+  const midPiers = width >= 3.0 ? Math.max(1, Math.floor((width - 1.2) / 2.2)) : 0;
+  for (let i = 1; i <= midPiers; i++) {
+    const px = -half + (i / (midPiers + 1)) * width;
+    addConcreteBox(k, concDark, px, 0.67, 0, 0.26, 0.42, 0.76, 0.8, 0.5);
+  }
+
+  // Reinforced overhanging top lintel beam (world 1.34..1.72 -> local +0.88..+1.26).
+  addConcreteBox(k, concMain, 0, 1.05, 0, width + 0.14, 0.34, 0.90, 2.0, 0.55);
+  addConcreteBox(k, concDark, 0, 1.23, 0, width + 0.20, 0.06, 0.96, 2.0, 0.35);
+
+  // Hazard chevron strips along both lower parapet faces (UV band v: 0.26..0.49).
+  const stripLen = Math.max(0.5, width - 0.22);
+  for (const s of [-1, 1]) {
+    addHazardStrip(k, 0, 0.04, s * 0.386, stripLen, 0.24, s > 0 ? 0 : Math.PI);
+  }
+
+  // Comic-ink trim, buttresses, steel window guards, top tie-bar & bolts (white swatch v: 0.05..0.20).
+  const trimStart = k.uv.length;
+  k.box(ink, 0, -0.451, 0, width + 0.18, 0.018, 1.18);
+  // Lower buttress ribs giving strong pillbox silhouette.
+  const ribCount = Math.max(2, Math.round(width / 1.45));
+  for (let i = 0; i < ribCount; i++) {
+    const rx = ribCount === 1 ? 0 : -half + 0.24 + (i / (ribCount - 1)) * Math.max(0.2, width - 0.48);
+    for (const s of [-1, 1]) {
+      k.box(ink, rx, -0.04, s * 0.42, 0.22, 0.72, 0.16);
+      k.box(steel, rx, -0.34, s * 0.49, 0.26, 0.10, 0.12);
+    }
+  }
+  // End anchor plates, hex bolts & vertical steel pillar edge frames around firing slit.
+  for (const s of [-1, 1]) {
+    const px = s * (half - 0.22);
+    k.box(ink, px, -0.31, 0, 0.36, 0.06, 1.09);
+    k.box(steel, px, -0.28, 0, 0.30, 0.036, 1.02);
+    for (const sz of [-0.42, 0.42]) {
+      k.cylinder(rim, px, -0.255, sz, 0.028, 0.034, null, 6);
+    }
+    const edgeX = s * (half - pillarW);
+    k.box(ink, edgeX, 0.67, 0, 0.048, 0.44, 0.83);
+    // Steel corner caps at roof ends (kept on bags so they never float while building).
+    k.box(yellow, s * (half - 0.16), 1.275, 0, 0.16, 0.045, 0.84);
+    k.box(ink, s * (half + 0.05), 1.05, 0, 0.06, 0.38, 0.93);
+  }
+  // Steel blast trim framing top and bottom lips of the open horizontal embrasure slit.
+  for (const s of [-1, 1]) {
+    k.box(ink, 0, 0.458, s * 0.42, width + 0.04, 0.044, 0.08);
+    k.box(steel, 0, 0.466, s * 0.45, width - 0.08, 0.026, 0.032);
+    k.box(ink, 0, 0.885, s * 0.43, width + 0.12, 0.05, 0.08);
+    k.box(rim, 0, 1.205, s * 0.47, width + 0.16, 0.022, 0.03);
+  }
+  // Roof tie-bar seated flush atop lintel.
+  k.box(ink, 0, 1.268, 0, width - 0.24, 0.038, 0.20);
+  k.box(steel, 0, 1.288, 0, width - 0.32, 0.026, 0.13);
+  // Steel vertical guards on intermediate divider piers.
+  for (let i = 1; i <= midPiers; i++) {
+    const px = -half + (i / (midPiers + 1)) * width;
+    for (const ps of [-1, 1]) {
+      k.box(ink, px + ps * 0.13, 0.67, 0, 0.04, 0.44, 0.79);
+    }
+  }
+  for (let i = trimStart; i < k.uv.length; i += 2) {
+    k.uv[i] = 0.25;
+    k.uv[i + 1] = 0.12;
+  }
+
+  const { concreteIntactMat: cIntact, concreteDamagedMat: cDamaged } = concreteMats();
+  let damaged = false;
+  const bags = k.mesh(cIntact, false);
+  const wire = bunkerRebarTop(width, cIntact);
+  bags.position.y = 0.46;
+  wire.position.y = 0.92;
+  grp.add(bags, wire);
+  grp.position.set(b.x, 0, b.z);
+  grp.rotation.y = -b.angle;
+  return {
+    grp, bags, wire,
+    setDamaged(isDamaged) {
+      const flag = Boolean(isDamaged);
+      if (flag === damaged) return;
+      damaged = flag;
+      bags.material = flag ? cDamaged : cIntact;
+      wire.material = flag ? cDamaged : cIntact;
+    },
+    dispose() {
+      bags.geometry.dispose();
+      wire.geometry.dispose();
+    }
+  };
+}
+
 export function buildBarricade(b) {
+  if (b.kind === 'bunker') return buildBunkerWall(b);
   if (b.kind === 'concrete') return buildConcreteBarricade(b);
   const grp = new THREE.Group();
   const k = new MeshKit();

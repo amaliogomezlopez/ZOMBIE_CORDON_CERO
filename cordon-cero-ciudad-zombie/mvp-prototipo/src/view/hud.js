@@ -1,6 +1,35 @@
+import * as CONFIG from '../config.js';
 import { WORLD_SIZE, WORLD_HALF, KEY_LOCATIONS, WAVES, COSTS } from '../config.js';
 import { outfitDock } from './toolIcons.js';
 import { formatClock, computeMedals } from '../sim/world.js';
+
+const DEFAULT_TOOL_PHASE = {
+  select: 'any',
+  barricade: 'any',
+  concreteWall: 'prep',
+  turret: 'prep',
+  weld: 'any',
+  mine: 'prep',
+  drone: 'active',
+  medbay: 'prep',
+  supply: 'any',
+  ammoDrop: 'any',
+  recruitSniper: 'any',
+  recruitRifle: 'any',
+  airstrike: 'active',
+  tank: 'any',
+};
+
+function getToolPhaseRule(tool) {
+  const src = CONFIG.TOOL_PHASE;
+  if (src && typeof src === 'object') {
+    if (typeof src[tool] === 'string') return src[tool];
+    if (Array.isArray(src.prep) && src.prep.includes(tool)) return 'prep';
+    if (Array.isArray(src.active) && src.active.includes(tool)) return 'active';
+    if (Array.isArray(src.any) && src.any.includes(tool)) return 'any';
+  }
+  return DEFAULT_TOOL_PHASE[tool] || 'any';
+}
 
 function setText(node, value) {
   const text = String(value);
@@ -43,6 +72,8 @@ const shortState = {
   'Repliegue herido':'Herido', 'Proteg. VIP':'Escolta', 'Devorado':'¡Atacado!',
   'Rastreando sector':'Rastreo', 'Rastreando blanco':'Blanco', 'Apoyo aéreo':'Apoyo',
   'A rescate':'Rescate', '¡Soltado!':'Alerta', 'Fuego pesado':'Pesado', 'Rayo EXO':'EXO',
+  'Abastece':'Munición', 'Abasteciendo aliado':'Abastece', 'A por munición':'Sin balas',
+  '¡Placado!':'¡Placado!',
 };
 
 function getAccuracyTier(acc) {
@@ -196,6 +227,17 @@ export class TacticalHUD {
     this.lastAppliedMapId = '';
     this.lastZoneTxt = '';
     this.lastZoneCls = '';
+    this.lastZoneTitle = '';
+    this.toolBtns = [...document.querySelectorAll('[data-tool]')].map((btn) => ({
+      btn,
+      tool: btn.dataset.tool,
+      baseTitle: btn.getAttribute('title') || '',
+      lastAvail: null,
+      lastLock: null,
+      lastTitle: null,
+    }));
+    this.tankToolEntry = this.toolBtns.find((t) => t.tool === 'tank') || null;
+    this.ammoToolEntry = this.toolBtns.find((t) => t.tool === 'ammoDrop') || null;
     this.tags = [];
     this.tagState = [];
     this.aarInterval = null;
@@ -259,6 +301,7 @@ export class TacticalHUD {
     const airCost = COSTS.airstrike ?? 95;
     const snpCost = COSTS.recruitSnp ?? 85;
     const rifCost = COSTS.recruitFus ?? 55;
+    const ammoCost = COSTS.ammoDrop ?? 45;
     const tankCost = COSTS.tank ?? 120;
     setTxt('key-barricade', `B · ${barCost}`);
     setTxt('key-concrete', `N · ${concCost}`);
@@ -269,7 +312,14 @@ export class TacticalHUD {
     setTxt('key-airstrike', `G · ${airCost}`);
     setTxt('key-sniper', `K · ${snpCost}`);
     setTxt('key-rifle', `J · ${rifCost}`);
+    setTxt('key-ammo', `Y · ${ammoCost}`);
     setTxt('key-tank', `U · ${tankCost}`);
+    if (this.ammoToolEntry) {
+      this.ammoToolEntry.baseTitle = `Soltar caja de munición y granadas en el punto elegido (Y · ${ammoCost})`;
+    }
+    if (this.tankToolEntry && !this.lastTankActive) {
+      this.tankToolEntry.baseTitle = `Desplegar o dirigir tanque pesado CENTAURO (U · ${tankCost} sum)`;
+    }
   }
 
   bindControls() {
@@ -500,6 +550,7 @@ export class TacticalHUD {
     const airCost = COSTS.airstrike ?? 95;
     const snpCost = COSTS.recruitSnp ?? 85;
     const rifCost = COSTS.recruitFus ?? 55;
+    const ammoCost = COSTS.ammoDrop ?? 45;
     const tankCost = COSTS.tank ?? 120;
     const labels = {
       select: '',
@@ -510,6 +561,7 @@ export class TacticalHUD {
       mine: `CAMPO DE MINAS · Clic en la calle para plantar mina antipersonal (${mineCost} sum)`,
       drone: `DRON AVISPA · Clic para desplegar apoyo aéreo autónomo (${droneCost} sum)`,
       medbay: `HOSPITAL DE CAMPAÑA · Clic para desplegar estación médica (${medCost} sum)`,
+      ammoDrop: `CAJA DE MUNICIÓN · Clic para soltar balas y granadas (${ammoCost} sum)`,
       airstrike: `APOYO AÉREO NAPALM · Clic en el punto de impacto (${airCost} sum)`,
       recruitSniper: `RECLUTAR FRANCOTIRADOR (SNP) · Clic en punto o nido libre (${snpCost} sum)`,
       recruitRifle: `RECLUTAR FUSILERO (FUS) · Clic donde quieras desplegar refuerzo (${rifCost} sum)`,
@@ -713,12 +765,15 @@ export class TacticalHUD {
       if (this.lastZoneTxt !== zoneTxt) {
         this.lastZoneTxt = zoneTxt;
         setText(this.el.zone, zoneTxt);
-        this.el.zone.parentElement?.setAttribute(
-          'title',
-          this.activeMapId === 'corredor'
-            ? `Avenida Larga · Línea defensiva activa (${zoneTxt})`
-            : 'Encrucijada · Defensa perimetral 360°'
-        );
+      }
+      const zoneTitle = this.activeMapId === 'corredor'
+        ? (world.layoutSeed
+          ? `Avenida Larga · Línea defensiva activa (${zoneTxt}) · Semilla #${world.layoutSeed} · Pulsa M2 para otro mapa aleatorio`
+          : `Avenida Larga · Línea defensiva activa (${zoneTxt})`)
+        : 'Encrucijada · Defensa perimetral 360°';
+      if (this.lastZoneTitle !== zoneTitle) {
+        this.lastZoneTitle = zoneTitle;
+        this.el.zone.parentElement?.setAttribute('title', zoneTitle);
       }
       if (this.lastZoneCls !== zoneCls) {
         this.lastZoneCls = zoneCls;
@@ -745,7 +800,9 @@ export class TacticalHUD {
         if (this.lastTankStatus !== statusTxt) {
           this.lastTankStatus = statusTxt;
           setText(this.el.tankStatus, statusTxt);
-          this.el.btnTank.setAttribute('title', `CENTAURO desplegado (${pct}% HP) · Clic para dirigir o apoyar (U)`);
+          if (this.tankToolEntry) {
+            this.tankToolEntry.baseTitle = `CENTAURO desplegado (${pct}% HP) · Clic para dirigir o apoyar (U)`;
+          }
         }
         if (this.el.tankHpBar && this.lastTankHpPct !== pct) {
           this.lastTankHpPct = pct;
@@ -762,7 +819,9 @@ export class TacticalHUD {
           this.lastTankActive = false;
           this.lastTankStateCls = '';
           this.el.btnTank.classList.remove('deployed', 'low', 'crit');
-          this.el.btnTank.setAttribute('title', `Desplegar o dirigir tanque pesado CENTAURO (U · ${COSTS.tank ?? 120} sum)`);
+          if (this.tankToolEntry) {
+            this.tankToolEntry.baseTitle = `Desplegar o dirigir tanque pesado CENTAURO (U · ${COSTS.tank ?? 120} sum)`;
+          }
         }
         if (this.lastTankStatus !== statusTxt) {
           this.lastTankStatus = statusTxt;
@@ -774,6 +833,7 @@ export class TacticalHUD {
         }
       }
     }
+    this.updateToolAvailability(world);
     setText(this.el.radarStatus, `ECO: ${world.radarEchoes}`);
     const noisePct = Math.round(Math.min(1, Math.max(0, world.noisePeak || 0)) * 100) / 100;
     if (noisePct !== this.lastNoisePct) {
@@ -844,7 +904,7 @@ export class TacticalHUD {
           ref.lastDowned = isDowned;
           ref.card.classList.toggle('downed', isDowned);
         }
-        const beingEaten = Boolean(isDowned && (s.devourProgress || 0) > 0.05);
+        const beingEaten = Boolean(isDowned && (Boolean(s.pinnedBy) || (s.devourProgress || 0) > 0.05));
         if (ref.lastBeingEaten !== beingEaten) {
           ref.lastBeingEaten = beingEaten;
           ref.card.classList.toggle('being-eaten', beingEaten);
@@ -933,8 +993,8 @@ export class TacticalHUD {
         const stateText = !isAlive
           ? 'KIA'
           : (s.downed
-            ? (beingEaten ? '¡Atacado!' : 'CAÍDO')
-            : (shortState[s.state] || s.state));
+            ? (s.pinnedBy ? '¡Placado!' : (beingEaten ? '¡Atacado!' : 'CAÍDO'))
+            : (s.pinnedBy ? '¡Placado!' : (shortState[s.state] || s.state)));
         if (ref.lastStateText !== stateText) {
           ref.lastStateText = stateText;
           setText(ref.state, stateText);
@@ -954,6 +1014,122 @@ export class TacticalHUD {
 
     // Proyecciones diegéticas en pantalla
     this.renderWorldOverlay(world, scene);
+  }
+
+  updateToolAvailability(world) {
+    if (!this.toolBtns || this.toolBtns.length === 0) return;
+    const isPrep = world.phase === 'prep';
+    const isActivePhase = world.phase === 'active' || world.phase === 'extraction';
+    const supplies = Number(world.supplies) || 0;
+    const supplyCd = typeof world.supplyCooldown === 'number' && world.supplyCooldown > 0
+      ? Math.ceil(world.supplyCooldown)
+      : 0;
+    const tankActive = Boolean(world.tank && world.tank.active);
+    const tankCd = !tankActive && world.tank && typeof world.tank.cooldown === 'number' && world.tank.cooldown > 0
+      ? Math.ceil(world.tank.cooldown)
+      : 0;
+    const turretCount = Array.isArray(world.turrets)
+      ? world.turrets.filter((t) => t && t.alive !== false).length
+      : 0;
+    const droneCount = Array.isArray(world.drones)
+      ? world.drones.filter((d) => d && d.alive !== false && (typeof d.hp !== 'number' || d.hp > 0)).length
+      : 0;
+    const medbayCount = Array.isArray(world.medbays)
+      ? world.medbays.filter((m) => m && m.alive !== false && (typeof m.hp !== 'number' || m.hp > 0)).length
+      : 0;
+    const aliveSoldiers = Array.isArray(world.soldiers)
+      ? world.soldiers.filter((s) => s && s.alive).length
+      : 0;
+
+    const maxTurrets = COSTS.maxTurrets ?? 4;
+    const maxDrones = COSTS.maxDrones ?? 3;
+    const maxMedbays = COSTS.maxMedbays ?? 2;
+    const maxSoldiers = COSTS.maxSoldiers ?? 22;
+
+    const costMap = {
+      barricade: COSTS.barricadeSegment ?? 10,
+      concreteWall: COSTS.concreteWall ?? 35,
+      turret: COSTS.turret ?? 60,
+      mine: COSTS.mine ?? 25,
+      drone: COSTS.drone ?? 70,
+      medbay: COSTS.medbay ?? 80,
+      ammoDrop: COSTS.ammoDrop ?? 45,
+      recruitSniper: COSTS.recruitSnp ?? 85,
+      recruitRifle: COSTS.recruitFus ?? 55,
+      airstrike: COSTS.airstrike ?? 95,
+      tank: COSTS.tank ?? 120,
+    };
+
+    for (const entry of this.toolBtns) {
+      const { btn, tool } = entry;
+      let avail = true;
+      let lock = '';
+      let reason = '';
+
+      if (tool !== 'select') {
+        const phaseRule = getToolPhaseRule(tool);
+        if (phaseRule === 'prep' && !isPrep) {
+          avail = false;
+          lock = 'PREP';
+          reason = 'Bloqueado · Solo en PREPARACIÓN';
+        } else if (phaseRule === 'active' && !isActivePhase) {
+          avail = false;
+          lock = 'ASALTO';
+          reason = 'Bloqueado · Solo en ASALTO';
+        } else if (tool === 'turret' && turretCount >= maxTurrets) {
+          avail = false;
+          lock = 'MÁX';
+          reason = `Límite alcanzado (${turretCount}/${maxTurrets})`;
+        } else if (tool === 'drone' && droneCount >= maxDrones) {
+          avail = false;
+          lock = 'MÁX';
+          reason = `Límite alcanzado (${droneCount}/${maxDrones})`;
+        } else if (tool === 'medbay' && medbayCount >= maxMedbays) {
+          avail = false;
+          lock = 'MÁX';
+          reason = `Límite alcanzado (${medbayCount}/${maxMedbays})`;
+        } else if ((tool === 'recruitSniper' || tool === 'recruitRifle') && aliveSoldiers >= maxSoldiers) {
+          avail = false;
+          lock = 'MÁX';
+          reason = `Escuadra llena (${aliveSoldiers}/${maxSoldiers})`;
+        } else if (tool === 'supply' && supplyCd > 0) {
+          avail = false;
+          lock = `${supplyCd}s`;
+          reason = `En espera (${supplyCd}s)`;
+        } else if (tool === 'tank' && !tankActive && tankCd > 0) {
+          avail = false;
+          lock = `${tankCd}s`;
+          reason = `En espera (${tankCd}s)`;
+        } else if (tool === 'tank' && tankActive) {
+          avail = true;
+          lock = '';
+          reason = '';
+        } else {
+          const cost = costMap[tool] || 0;
+          if (cost > 0 && supplies < cost) {
+            avail = false;
+            lock = '$';
+            reason = `Faltan suministros (${Math.floor(supplies)}/${cost})`;
+          }
+        }
+      }
+
+      if (entry.lastAvail !== avail) {
+        entry.lastAvail = avail;
+        btn.classList.toggle('unavailable', !avail);
+        btn.setAttribute('aria-disabled', avail ? 'false' : 'true');
+      }
+      if (entry.lastLock !== lock) {
+        entry.lastLock = lock;
+        if (lock) btn.dataset.lock = lock;
+        else delete btn.dataset.lock;
+      }
+      const nextTitle = reason ? `${entry.baseTitle} · ${reason}` : entry.baseTitle;
+      if (entry.lastTitle !== nextTitle) {
+        entry.lastTitle = nextTitle;
+        btn.setAttribute('title', nextTitle);
+      }
+    }
   }
 
   updateFpvHud(world, scene, s) {
@@ -1237,7 +1413,10 @@ export class TacticalHUD {
       for (const s of world.soldiers) {
         if (!s || !s.alive) continue;
         const baseH = (s.y || 0) + (s.downed ? 1.45 : 2.35);
-        if (s.downed && (s.devourProgress || 0) > 0.1) {
+        if (s.downed && s.pinnedBy) {
+          const pt = scene.projectToScreen(s.x, baseH, s.z);
+          if (pt) add(pt, 'world-tag soldier-pinned', '¡PLACADO!');
+        } else if (s.downed && (s.devourProgress || 0) > 0.1) {
           const pt = scene.projectToScreen(s.x, baseH, s.z);
           if (pt) add(pt, 'world-tag soldier-devoured', '¡DEVORADO!');
         } else if (s.draggedBy) {

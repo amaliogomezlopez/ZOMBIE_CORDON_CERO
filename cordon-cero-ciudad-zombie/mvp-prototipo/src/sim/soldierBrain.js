@@ -203,13 +203,17 @@ function getSector(x, z, midZ = 14.5) {
   return 'north';
 }
 
+function isHeavyBarricade(b) {
+  return b && (b.kind === 'concrete' || b.kind === 'bunker');
+}
+
 function getBarricadeSig(world) {
   const mid = world.mapId || world.mapDef?.id || 'encrucijada';
   let sig = (world.barricades.length * 131 + hashShort(mid) + (world.currentZone || 0) * 1993) | 0;
   for (let i = 0; i < world.barricades.length; i++) {
     const b = world.barricades[i];
     const ok = b.built >= 0.45 && b.hp > 25 ? 1 : 0;
-    const isConc = b.kind === 'concrete' ? 2 : 0;
+    const isConc = isHeavyBarricade(b) ? 2 : 0;
     sig = ((sig * 31) + Math.round(b.x * 10) + Math.round(b.z * 10) * 7 + (ok + isConc) * 997) | 0;
   }
   const vehicles = world.vehicles || [];
@@ -278,14 +282,14 @@ function rebuildCoverSlots(world, bb) {
   const staticFlanks = world?.mapDef?.staticFlanks?.length ? world.mapDef.staticFlanks : DEFAULT_STATIC_FLANKS;
   const midZ = (world?.mapDef?.defenseLines?.length > 0) ? (getCurrentDefenseZ(world) + 2.0) : 14.5;
 
-  // 1) Intact barricades (sandbag & concrete)
+  // 1) Intact barricades (sandbag, concrete & bunker)
   for (let i = 0; i < world.barricades.length; i++) {
     const b = world.barricades[i];
     if (b.built < 0.45 || b.hp <= 25) continue;
     const nx = -Math.sin(b.angle);
     const nz = Math.cos(b.angle);
     const sideSign = nz >= 0 ? 1 : -1;
-    const offset = b.kind === 'concrete' ? 1.52 : 1.38;
+    const offset = isHeavyBarricade(b) ? 1.52 : 1.38;
     const sx = b.x + nx * sideSign * offset;
     const sz = b.z + nz * sideSign * offset;
     if (isSlotSafePosition(world, sx, sz)) {
@@ -419,6 +423,8 @@ function createBlackboard() {
       downed: new Set(),
       grates: new Set(),
       turrets: new Set(),
+      resupplyAllies: new Map(),
+      crates: new Set(),
       barricades: new Set(),
       repairTowers: new Set(),
       repairTank: false,
@@ -435,6 +441,7 @@ function createBlackboard() {
     coverSlots: [],
     activeCivs: [],
     downedAllies: [],
+    lowAmmoAllies: [],
     livingMedCount: 0,
     livingHealthyMedCount: 0,
     livingIngCount: 0,
@@ -462,7 +469,11 @@ function updateFocusTarget(world, bb) {
     const z = zombies[i];
     if (!z.alive || z.fused) continue;
     let prio = 0;
-    if (z.type === 'amalgam') {
+    if (z.pinningSoldierId) {
+      prio = 10.0;
+    } else if (z.pouncing) {
+      prio = 8.5;
+    } else if (z.type === 'amalgam') {
       prio = 5.0;
     } else if (z.type === 'charger' && (z.chargeState === 'windup' || z.chargeState === 'charging')) {
       prio = 4.0;
@@ -496,14 +507,17 @@ function updateFocusTarget(world, bb) {
   if (bestZ && bestZ.id !== bb.lastFocusId) {
     bb.lastFocusId = bestZ.id;
     if ((world.time - bb.lastFocusBarkAt) > 6.5) {
-      const caller = (bb.livingSgt && bb.livingSgt.alive && !bb.livingSgt.downed)
+      const caller = (bb.livingSgt && bb.livingSgt.alive && !bb.livingSgt.downed && !bb.livingSgt.pinnedBy)
         ? bb.livingSgt
-        : world.soldiers.find((s) => s.alive && !s.downed && !s.isElevated);
+        : world.soldiers.find((s) => s.alive && !s.downed && !s.pinnedBy && !s.isElevated);
       if (caller) {
-        const key = bestZ.type === 'amalgam'
-          ? 'amalgam'
-          : (bestZ.type === 'charger' ? 'charger' : 'focusFire');
-        if (tryContextualBark(world, caller, key, bestZ.type === 'amalgam' ? 'red' : 'amber', 2.8, 3, bb, 1.5)) {
+        const key = (bestZ.pinningSoldierId || bestZ.pouncing)
+          ? (BARKS.pounced?.length ? 'pounced' : 'downed')
+          : bestZ.type === 'amalgam'
+            ? 'amalgam'
+            : (bestZ.type === 'charger' ? 'charger' : 'focusFire');
+        const tone = (bestZ.pinningSoldierId || bestZ.pouncing || bestZ.type === 'amalgam') ? 'red' : 'amber';
+        if (tryContextualBark(world, caller, key, tone, 2.8, 3, bb, 1.5)) {
           bb.lastFocusBarkAt = world.time;
         }
       }
@@ -521,6 +535,8 @@ function refreshClaimsAndSquad(world, bb) {
   c.downed.clear();
   c.grates.clear();
   c.turrets.clear();
+  c.resupplyAllies.clear();
+  c.crates.clear();
   c.barricades.clear();
   c.repairTowers.clear();
   c.repairTank = false;
@@ -532,6 +548,7 @@ function refreshClaimsAndSquad(world, bb) {
   bb.sectorCount.east = 0;
   bb.sectorCount.south = 0;
   bb.downedAllies.length = 0;
+  bb.lowAmmoAllies.length = 0;
   bb.livingMedCount = 0;
   bb.livingHealthyMedCount = 0;
   bb.livingIngCount = 0;
@@ -550,12 +567,15 @@ function refreshClaimsAndSquad(world, bb) {
     const s = world.soldiers[i];
     if (s.isVIP !== undefined) hasVipFlag = true;
     if (!s.alive) continue;
-    if (s.downed) {
+    if (s.downed || s.pinnedBy) {
       if (!s.isElevated) {
         bb.downedAllies.push(s);
         if (s.draggedBy) c.downed.add(s.id);
       }
       continue;
+    }
+    if (!s.isElevated && s.maxAmmo > 0 && s.ammo < s.maxAmmo * 0.25) {
+      bb.lowAmmoAllies.push(s);
     }
     if (s.draggingId) c.downed.add(s.draggingId);
     const sRank = s.rank ?? (s.role === 'SGT' ? 5 : s.role === 'TAC' ? 4 : 1);
@@ -605,6 +625,12 @@ function refreshClaimsAndSquad(world, bb) {
       c.barricades.add(o.targetId);
     } else if (o.type === 'reloadTurret' && o.targetId) {
       c.turrets.add(o.targetId);
+      if (o.crateId) c.crates.add(o.crateId);
+    } else if (o.type === 'resupplyAlly' && o.targetId) {
+      c.resupplyAllies.set(o.targetId, s.id);
+      if (o.crateId) c.crates.add(o.crateId);
+    } else if (o.type === 'resupplySelf' && o.crateId) {
+      c.crates.add(o.crateId);
     } else if (o.type === 'escortAlly' && o.targetId) {
       c.escortAllies.add(o.targetId);
     } else if (o.type === 'protectVip') {
@@ -725,7 +751,7 @@ export function commitIncomingDamage(bb, zm, dmg) {
 }
 
 export function tryContextualBark(world, s, key, tone, ttl, priority, bb, minGlobalGap = 2.6) {
-  if (!s || !s.alive || s.downed || s.barkCooldown > 0) return false;
+  if (!s || !s.alive || s.downed || s.pinnedBy || s.barkCooldown > 0) return false;
   const lines = BARKS[key];
   if (!lines || lines.length === 0) return false;
   const lastG = bb ? bb.lastGlobalBark : -99;
@@ -884,8 +910,8 @@ function pickBestCoverSlot(world, s, bb, preferRear = false, preferSector = null
     const dotProt = (slot.faceX * (dxT / dT)) + (slot.faceZ * (dzT / dT));
     let score = 0.24 + clamp(dotProt, -0.4, 1.0) * 0.16 - dangerPen - crowdPen;
 
-    // Extra preference for concrete walls on contested lines
-    if (slot.coverKind === 'concrete') score += 0.07;
+    // Extra preference for concrete / bunker walls on contested lines
+    if (slot.coverKind === 'concrete' || slot.coverKind === 'bunker') score += 0.08;
 
     // Map 2 active defense line discipline (stay behind or on current zone line!)
     if (hasLines) {
@@ -1020,6 +1046,11 @@ function mirrorPlayerOrderIntent(world, s) {
     s.intentGoalX = o.x ?? null;
     s.intentGoalZ = o.z ?? null;
     s.intentTone = 'support';
+  } else if (o.type === 'resupplyAlly') {
+    s.intent = 'resupplyAlly';
+    s.intentGoalX = o.x ?? null;
+    s.intentGoalZ = o.z ?? null;
+    s.intentTone = 'support';
   } else if (o.type === 'resupplySelf') {
     const fob = getFobDepot(world);
     s.intent = 'resupply';
@@ -1029,9 +1060,59 @@ function mirrorPlayerOrderIntent(world, s) {
   }
 }
 
+function findBestGroundCrate(world, x, z, bb, ownCrateId = null) {
+  const crates = world.cratesOnGround;
+  if (!crates || crates.length === 0) return null;
+  let best = null;
+  let bestD2 = Infinity;
+  let fallback = null;
+  let fallbackD2 = Infinity;
+  for (let i = 0; i < crates.length; i++) {
+    const cr = crates[i];
+    if (!cr) continue;
+    const d2 = dist2(x, z, cr.x, cr.z);
+    if (d2 < fallbackD2) { fallbackD2 = d2; fallback = cr; }
+    const claimed = bb?.claims?.crates?.has(cr.id) && cr.id !== ownCrateId;
+    if (!claimed && d2 < bestD2) { bestD2 = d2; best = cr; }
+  }
+  return best || fallback;
+}
+
+function findNearestAmmoTargetForSelf(world, s, bb, fob) {
+  let bestX = fob.x - 1.5;
+  let bestZ = fob.z - 1.0;
+  let bestD2 = dist2(s.x, s.z, bestX, bestZ);
+  let bestCrateId = null;
+
+  const cr = findBestGroundCrate(world, s.x, s.z, bb, s.order?.crateId || null);
+  if (cr) {
+    const cd2 = dist2(s.x, s.z, cr.x, cr.z);
+    if (cd2 < bestD2) {
+      bestD2 = cd2;
+      bestX = cr.x;
+      bestZ = cr.z;
+      bestCrateId = cr.id;
+    }
+  }
+
+  for (let i = 0; i < world.soldiers.length; i++) {
+    const o = world.soldiers[i];
+    if (!o.alive || o.downed || o.pinnedBy || o.isElevated || !o.carryingCrate || o.id === s.id) continue;
+    if (o.ammoResupplyTargetId !== s.id && !(o.order?.type === 'resupplyAlly' && o.order.targetId === s.id)) continue;
+    const od2 = dist2(s.x, s.z, o.x, o.z);
+    if (od2 < bestD2) {
+      bestD2 = od2;
+      bestX = o.x;
+      bestZ = o.z;
+      bestCrateId = null;
+    }
+  }
+  return { x: bestX, z: bestZ, crateId: bestCrateId };
+}
+
 function updateSoldierPosture(world, s, nearDangerDist, bb) {
   const prev = s.posture || 'stand';
-  if ((s.stunTimer || 0) > 0 || s.downed) {
+  if ((s.stunTimer || 0) > 0 || s.downed || s.pinnedBy) {
     s.posture = 'prone';
     return;
   }
@@ -1058,7 +1139,7 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
   s.decisionLock = Math.max(0, (s.decisionLock ?? 0) - dt);
   s.emergencyCooldown = Math.max(0, (s.emergencyCooldown ?? 0) - dt);
 
-  if ((s.stunTimer || 0) > 0 || s.downed) {
+  if ((s.stunTimer || 0) > 0 || s.downed || s.pinnedBy) {
     s.posture = 'prone';
     return;
   }
@@ -1125,15 +1206,21 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
   const urgentSector = findUnderdefendedHighPressureSector(bb);
   const needSectorShift = Boolean(urgentSector && getSector(s.x, s.z, midZ) !== urgentSector && !s.order);
 
+  let hasFreeDowned = false;
+  for (let i = 0; i < bb.downedAllies.length; i++) {
+    const da = bb.downedAllies[i];
+    if (!da.pinnedBy && !da.draggedBy) { hasFreeDowned = true; break; }
+  }
+
   // Critical emergencies bypass decisionTimer & decisionLock (throttled via emergencyCooldown)
   const isCriticalEmergency = s.emergencyCooldown <= 0 && (
     inHazard ||
-    (nearDangerDist < 4.2 && s.intent !== 'retreat') ||
-    (s.panic && s.intent !== 'retreat') ||
+    (nearDangerDist < 4.2 && s.intent !== 'retreat' && !(s.ammo <= 0 && s.order?.type === 'resupplySelf')) ||
+    (s.panic && s.intent !== 'retreat' && !(s.ammo <= 0 && s.order?.type === 'resupplySelf')) ||
     (s.ammo < 12 && s.order?.type !== 'resupplySelf') ||
-    (s.lowHpRetreat && s.intent !== 'healMedbay' && s.intent !== 'retreat') ||
+    (s.lowHpRetreat && s.intent !== 'healMedbay' && s.intent !== 'retreat' && !(s.ammo <= 0 && s.order?.type === 'resupplySelf')) ||
     (hpRatio < 0.30 && s.order?.type !== 'healMedbay' && !s.order?.lowHp) ||
-    (bb.downedAllies.length > 0 && s.role === 'MED' && !s.lowHpRetreat && s.order?.type !== 'revive')
+    (hasFreeDowned && s.role === 'MED' && !s.lowHpRetreat && s.order?.type !== 'revive')
   );
 
   const shouldShiftCover = !s.order && s.emergencyCooldown <= 0 && (crowded || noLoS || needSectorShift);
@@ -1149,6 +1236,7 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
       curOrder.type === 'retreatZone' ||
       curOrder.type === 'healMedbay' ||
       curOrder.type === 'reloadTurret' ||
+      curOrder.type === 'resupplyAlly' ||
       curOrder.type === 'revive' ||
       curOrder.type === 'power' ||
       curOrder.type === 'weld' ||
@@ -1168,6 +1256,9 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
       } else if (curOrder.type === 'revive') {
         const da = bb.downedAllies.find((d) => d.id === curOrder.targetId);
         if (da) { s.intentGoalX = da.x; s.intentGoalZ = da.z; }
+      } else if (curOrder.type === 'resupplyAlly') {
+        const al = world.soldiers.find((o) => o.id === curOrder.targetId);
+        if (al) { s.intentGoalX = al.x; s.intentGoalZ = al.z; }
       }
       return;
     }
@@ -1318,6 +1409,7 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
     for (let i = 0; i < bb.downedAllies.length; i++) {
       const a = bb.downedAllies[i];
       if (a.id === s.id) continue;
+      if (a.pinnedBy) continue;
       if (a.draggedBy && a.draggedBy !== s.id) continue;
       const alreadyByOther = bb.claims.downed.has(a.id) && !(curOrder?.type === 'revive' && curOrder.targetId === a.id);
       if (alreadyByOther) continue;
@@ -1514,7 +1606,7 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
         const b = world.barricades[i];
         if (b.built >= 1 && b.hp >= b.maxHp * 0.75) continue;
         if (bb.claims.barricades.has(b.id) && !(curOrder?.type === 'barricade' && curOrder.targetId === b.id)) continue;
-        const barScore = b.kind === 'concrete' ? 0.74 : 0.68;
+        const barScore = isHeavyBarricade(b) ? 0.74 : 0.68;
         consider(
           'barricade',
           barScore,
@@ -1530,18 +1622,32 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
     }
   }
 
-  // 5) Reload low-ammo turret (FUS, or backup SGT/TAC if turret completely dry)
-  if (s.role === 'FUS' || s.role === 'SGT' || s.role === 'TAC') {
+  // 5) Ammo logistics runners: reload low turrets (< 120) or resupply dry/low front-line allies (< 25%)
+  const hasAmmoSource = (world.cratesOnGround.length > 0) || ((world.fobCrates || 0) > 0);
+  const canRunResupply = (
+    hasAmmoSource &&
+    !s.lowHpRetreat &&
+    !s.panic &&
+    hpRatio >= 0.50 &&
+    !s.draggingId &&
+    (s.maxAmmo <= 0 || s.ammo >= s.maxAmmo * 0.25)
+  );
+  const isResupplyRole = (s.role === 'ING' || s.role === 'FUS' || (s.role === 'MED' && bb.downedAllies.length === 0));
+  const runnerAmmoBonus = (s.maxAmmo > 0 && s.ammo > s.maxAmmo * 0.55) ? 0.05 : 0;
+  const runnerRearBonus = s.z >= defZ + 1.0 ? 0.04 : -0.02;
+  const runnerFreeBonus = (!curOrder || curOrder.type === 'cover' || curOrder.type === 'patrol') ? 0.03 : 0;
+
+  if (hasAmmoSource && !s.lowHpRetreat && (isResupplyRole || s.role === 'SGT' || s.role === 'TAC')) {
     for (let i = 0; i < world.turrets.length; i++) {
       const tur = world.turrets[i];
-      const threshold = s.role === 'FUS' ? 160 : 1;
+      const threshold = isResupplyRole ? 120 : 1;
       if (tur.ammo >= threshold) continue;
       if (tur.reloadingBy && tur.reloadingBy !== s.id) continue;
-      if (world.cratesOnGround.length === 0 && world.fobCrates <= 0) continue;
-      const crate = world.cratesOnGround[0];
+      const crate = findBestGroundCrate(world, s.x, s.z, bb, curOrder?.type === 'reloadTurret' ? curOrder.crateId : null);
+      const tScore = clamp((tur.ammo <= 0 ? 0.87 : 0.77) + runnerAmmoBonus + runnerRearBonus + runnerFreeBonus, 0.70, 0.94);
       consider(
         'reload',
-        tur.ammo <= 0 ? 0.84 : 0.72,
+        tScore,
         { type: 'reloadTurret', targetId: tur.id, crateId: crate ? crate.id : null, source: 'ai' },
         tur.x,
         tur.z,
@@ -1553,25 +1659,60 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
     }
   }
 
-  // 6) Resupply self
-  if (s.ammo < 12) {
+  if (canRunResupply && isResupplyRole && !s.isVIP && bb.lowAmmoAllies.length > 0) {
+    let bestNeedAlly = null;
+    let bestNeedScore = -1;
+    for (let i = 0; i < bb.lowAmmoAllies.length; i++) {
+      const ally = bb.lowAmmoAllies[i];
+      if (!ally.alive || ally.downed || ally.pinnedBy || ally.isElevated || ally.id === s.id) continue;
+      const claimedBy = bb.claims.resupplyAllies.get(ally.id);
+      if (claimedBy && claimedBy !== s.id) continue;
+      const dAlly = Math.hypot(ally.x - s.x, ally.z - s.z);
+      const baseNeed = ally.ammo <= 0 ? 0.83 : 0.74;
+      const aScore = clamp(baseNeed + runnerAmmoBonus + runnerRearBonus + runnerFreeBonus - clamp(dAlly / 110, 0, 0.08), 0.68, 0.91);
+      if (aScore > bestNeedScore) {
+        bestNeedScore = aScore;
+        bestNeedAlly = ally;
+      }
+    }
+    if (bestNeedAlly) {
+      const crate = findBestGroundCrate(world, s.x, s.z, bb, curOrder?.type === 'resupplyAlly' ? curOrder.crateId : null);
+      consider(
+        'resupplyAlly',
+        bestNeedScore,
+        { type: 'resupplyAlly', targetId: bestNeedAlly.id, crateId: crate ? crate.id : null, source: 'ai' },
+        bestNeedAlly.x,
+        bestNeedAlly.z,
+        'support',
+        null,
+        { key: BARKS.resupplyAlly?.length ? 'resupplyAlly' : 'supply', tone: 'cyan', prio: 2 }
+      );
+    }
+  }
+
+  // 6) Resupply self (dry soldiers sprint to nearest crate, carrier, or FOB depot)
+  if (s.ammo <= 0 || s.ammo < 12) {
+    const ammoSrc = findNearestAmmoTargetForSelf(world, s, bb, fob);
+    const isDry = s.ammo <= 0;
+    const panicKey = BARKS.noAmmoPanic?.length ? 'noAmmoPanic' : 'needAmmo';
     consider(
       'resupply',
-      0.91,
-      { type: 'resupplySelf', source: 'ai' },
-      fob.x,
-      fob.z,
+      isDry ? 0.96 : 0.91,
+      { type: 'resupplySelf', crateId: ammoSrc.crateId, x: ammoSrc.x, z: ammoSrc.z, source: 'ai' },
+      ammoSrc.x,
+      ammoSrc.z,
       'support',
       null,
-      { key: 'needAmmo', tone: 'amber', prio: 2 }
+      { key: isDry ? panicKey : 'needAmmo', tone: isDry ? 'red' : 'amber', prio: isDry ? 3 : 2 }
     );
   } else if (world.phase === 'prep' && s.ammo < 22) {
+    const ammoSrc = findNearestAmmoTargetForSelf(world, s, bb, fob);
     consider(
       'resupply',
       0.70,
-      { type: 'resupplySelf', source: 'ai' },
-      fob.x,
-      fob.z,
+      { type: 'resupplySelf', crateId: ammoSrc.crateId, x: ammoSrc.x, z: ammoSrc.z, source: 'ai' },
+      ammoSrc.x,
+      ammoSrc.z,
       'support',
       null,
       null
@@ -1691,7 +1832,7 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
 
   if (!shouldApply) return;
 
-  // Release old turret claim if switching away from reloadTurret
+  // Release old turret / ally-resupply claim if switching away
   if (curOrder?.type === 'reloadTurret' && bestOrder?.type !== 'reloadTurret') {
     for (let i = 0; i < world.turrets.length; i++) {
       const t = world.turrets[i];
@@ -1699,13 +1840,27 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
     }
     s.carryingCrate = false;
   }
+  if (curOrder?.type === 'resupplyAlly' && bestOrder?.type !== 'resupplyAlly') {
+    if (bb.claims.resupplyAllies.get(curOrder.targetId) === s.id) {
+      bb.claims.resupplyAllies.delete(curOrder.targetId);
+    }
+    s.ammoResupplyTargetId = null;
+    s.carryingCrate = false;
+  }
 
-  // Claim new turret if starting reloadTurret
+  // Claim new turret or ally-resupply target
   if (bestOrder?.type === 'reloadTurret') {
     for (let i = 0; i < world.turrets.length; i++) {
       const t = world.turrets[i];
       if (t.id === bestOrder.targetId) { t.reloadingBy = s.id; break; }
     }
+    if (bestOrder.crateId) bb.claims.crates.add(bestOrder.crateId);
+  } else if (bestOrder?.type === 'resupplyAlly') {
+    s.ammoResupplyTargetId = bestOrder.targetId;
+    bb.claims.resupplyAllies.set(bestOrder.targetId, s.id);
+    if (bestOrder.crateId) bb.claims.crates.add(bestOrder.crateId);
+  } else {
+    s.ammoResupplyTargetId = null;
   }
 
   // Update live claims immediately for subsequent soldiers in this tick
@@ -1954,7 +2109,7 @@ export function steerSoldierTowards(world, s, tx, tz, speed, dt, stopRadius, sep
     const gx1 = clamp(Math.floor((s.x + 5.8 - minX) / cellX), 0, res - 1);
     const gz0 = clamp(Math.floor((s.z - 5.8 - minZ) / cellZ), 0, res - 1);
     const gz1 = clamp(Math.floor((s.z + 5.8 - minZ) / cellZ), 0, res - 1);
-    const dangerMult = s.intent === 'retreat' ? 0.95 : 0.42;
+    const dangerMult = (s.intent === 'retreat' || (s.intent === 'resupply' && s.ammo <= 0)) ? 0.95 : 0.42;
     for (let gz = gz0; gz <= gz1; gz++) {
       const row = gz * res;
       for (let gx = gx0; gx <= gx1; gx++) {
@@ -2000,7 +2155,7 @@ export function steerSoldierTowards(world, s, tx, tz, speed, dt, stopRadius, sep
       const bzProbe = s.z + DIR_SIN[k] * 1.45;
       for (let bi = 0; bi < world.barricades.length; bi++) {
         const b = world.barricades[bi];
-        if (b.kind !== 'concrete' || b.hp <= 0 || b.built < 0.4) continue;
+        if (!isHeavyBarricade(b) || b.hp <= 0 || b.built < 0.4) continue;
         if (s.order?.type === 'barricade' && s.order.targetId === b.id) continue;
         const hl = (b.length || 2.2) * 0.5;
         const bc = Math.cos(b.angle || 0);
@@ -2145,6 +2300,13 @@ function scoreZombieCandidate(world, zm, x, z, d2, range, coneCenter, halfArc, r
       if (ratNearCiv) weight *= 0.36;
       else if (d < 10.5) weight *= 0.74;
     }
+  }
+
+  // Movie rescue priority: zombies pinning or pouncing onto a squadmate jump straight to the top
+  if (zm.pinningSoldierId) {
+    weight *= 0.08;
+  } else if (zm.pouncing) {
+    weight *= 0.14;
   }
 
   // Squad-wide focus-fire priority multiplier (squad + turrets + tank focus down key monsters)

@@ -282,7 +282,7 @@ export function makeSpecialist(role) {
     pivot.add(thigh);
     return {s,thigh,shin};
   });
-  let currentKick=0, armsBaseX=0, armsBaseY=0, armsBaseRotZ=0;
+  let currentKick=0, armsBaseX=0, armsBaseY=0, armsBaseRotZ=0, struggleTime=0;
   const shoulderX=.055, shoulderY=1.306;
   function applyRecoil() {
     arms.position.x=armsBaseX-.063*currentKick*Math.cos(armsBaseRotZ);
@@ -298,15 +298,39 @@ export function makeSpecialist(role) {
   return {
     root,
     muzzleOffset:new THREE.Vector3(roleReach(role),MUZZLE.height,MUZZLE.lateral),
-    updateAnim(moving,speed,down,dt,phase,posture='stand') {
+    updateAnim(moving,speed,down,dt,phase,posture='stand',isPinned=false) {
       const swing=moving&&!down?Math.min(.63,speed*.145):0;
       const step=Math.sin(phase), bounce=swing*.072*Math.cos(phase*2);
-      if(down) {
+      if(down && isPinned) {
+        struggleTime += dt > 0 ? dt : 0;
+        const t = struggleTime * 11.5 + phase * 0.35;
+        const squirm = Math.sin(t);
+        const flail = Math.sin(t * 1.43 + 0.8);
+        const tremor = Math.sin(t * 3.7) * 0.032;
+        pivot.position.set(Math.sin(t * 1.9) * 0.035, 0.27 + Math.abs(Math.sin(t * 0.9)) * 0.05, squirm * 0.09);
+        pivot.rotation.set(squirm * 0.24 + tremor, Math.sin(t * 0.85) * 0.18, 1.46 - Math.abs(squirm) * 0.08);
+        body.position.y = Math.abs(flail) * 0.035;
+        body.rotation.set(flail * 0.18 + tremor, squirm * 0.26, -0.06 + Math.sin(t * 1.7) * 0.10);
+        // Defensive arm flail pushing up off the biting zombie, anchored at the shoulders.
+        const pushZ = 0.12 + flail * 0.22;
+        alignArmsHorizontal(-pushZ);
+        armsBaseX += 0.09 + Math.abs(flail) * 0.06;
+        arms.position.z = squirm * 0.04;
+        arms.rotation.x = flail * 0.30 + tremor * 1.5;
+        arms.rotation.y = squirm * 0.28;
+        for(const {s,thigh,shin} of limbs) {
+          const kick = Math.sin(t * 1.25 + (s > 0 ? 0 : 2.1));
+          thigh.rotation.z = 0.28 + s * 0.22 + kick * 0.34;
+          shin.rotation.z = -0.52 - Math.max(0, kick) * 0.42;
+          thigh.position.y = 0.805;
+        }
+      } else if(down) {
         pivot.position.set(0,.254,0);
-        pivot.rotation.z=1.46;
+        pivot.rotation.set(0,0,1.46);
         body.position.y=0;
         body.rotation.set(0,0,0);
         armsBaseX=0; armsBaseY=0; armsBaseRotZ=0;
+        arms.position.z=0; arms.rotation.x=0; arms.rotation.y=0;
         for(const {s,thigh,shin} of limbs) {
           thigh.rotation.z=.174+s*.125;
           shin.rotation.z=-.348;
@@ -314,12 +338,12 @@ export function makeSpecialist(role) {
         }
       } else if(posture==='prone') {
         const crawlBounce=moving?.015*Math.cos(phase*2):0;
-        pivot.rotation.z=-1.36;
+        pivot.rotation.set(0,0,-1.36);
         pivot.position.set(-.58,.18+(moving?.018*Math.abs(step):0),0);
         body.position.y=crawlBounce;
-        body.rotation.y=moving?.08*step:0;
-        body.rotation.z=.12;
+        body.rotation.set(0,moving?.08*step:0,.12);
         alignArmsHorizontal(pivot.rotation.z+body.rotation.z);
+        arms.position.z=0; arms.rotation.x=0; arms.rotation.y=0;
         for(const {s,thigh,shin} of limbs) {
           thigh.rotation.z=.08+(moving?.16*step*s:s*.06);
           shin.rotation.z=-.18-(moving?.24*Math.max(0,step*s):0);
@@ -327,12 +351,12 @@ export function makeSpecialist(role) {
         }
       } else if(posture==='crouch') {
         const moveCrouch=moving&&swing>.05;
-        pivot.rotation.z=0;
+        pivot.rotation.set(0,0,0);
         pivot.position.set(0,moveCrouch?-.21+bounce*.5:-.31,0);
         body.position.y=moveCrouch?bounce*.45:0;
-        body.rotation.y=moveCrouch?swing*.08*step:0;
-        body.rotation.z=moveCrouch?-.16:-.14;
+        body.rotation.set(0,moveCrouch?swing*.08*step:0,moveCrouch?-.16:-.14);
         alignArmsHorizontal(body.rotation.z);
+        arms.position.z=0; arms.rotation.x=0; arms.rotation.y=0;
         for(const {s,thigh,shin} of limbs) {
           if(moveCrouch) {
             const bend=Math.max(0,Math.cos(phase)*s)*swing;
@@ -350,12 +374,12 @@ export function makeSpecialist(role) {
           }
         }
       } else {
-        pivot.rotation.z=0;
+        pivot.rotation.set(0,0,0);
         pivot.position.set(0,0,0);
         body.position.y=bounce;
-        body.rotation.y=swing*.096*step;
-        body.rotation.z=0;
+        body.rotation.set(0,swing*.096*step,0);
         armsBaseX=0; armsBaseY=0; armsBaseRotZ=0;
+        arms.position.z=0; arms.rotation.x=0; arms.rotation.y=0;
         for(const {s,thigh,shin} of limbs) {
           const bend=Math.max(0,Math.cos(phase)*s)*swing;
           thigh.rotation.z=.174+s*.125+step*s*swing+bend*.55;

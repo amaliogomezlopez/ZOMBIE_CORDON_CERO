@@ -193,10 +193,7 @@ const EXTRA_AMBIENT_FIRES = {
     { x: 28.5, z: -8.5, intensity: 0.62, radius: 1.9 },
     { x: -9.8, z: -31.8, intensity: 0.58, radius: 1.8 },
   ],
-  corredor: [
-    { x: 11.6, z: -37.5, intensity: 0.60, radius: 1.85 },
-    { x: -11.8, z: -43.0, intensity: 0.55, radius: 1.75 },
-  ],
+  corredor: [],
 };
 
 function computeAssignedSector(spec) {
@@ -286,6 +283,8 @@ function buildSoldierObject(spec, id, weaponTier = 1) {
     airstrikeTargetZ: Number.isFinite(spec.airstrikeTargetZ) ? spec.airstrikeTargetZ : null,
     draggingId: spec.draggingId ?? null,
     draggedBy: spec.draggedBy ?? null,
+    pinnedBy: null,
+    ammoResupplyTargetId: null,
     devourProgress: spec.devourProgress || 0,
     headshots: spec.headshots || 0,
     lowHpRetreat: Boolean(spec.lowHpRetreat),
@@ -340,7 +339,8 @@ function buildSoldierObject(spec, id, weaponTier = 1) {
 function cloneForCheckpoint(world) {
   return {
     mapId: world.mapId || 'encrucijada',
-    mapDef: world.mapDef || getMapDef(world.mapId),
+    layoutSeed: world.layoutSeed ?? null,
+    mapDef: world.mapDef || getMapDef(world.mapId, world.layoutSeed),
     currentZone: world.currentZone || 0,
     supplies: world.supplies,
     bridgeHp: world.bridgeHp,
@@ -377,6 +377,8 @@ function cloneForCheckpoint(world) {
         airstrikeTargetZ: null,
         draggingId: null,
         draggedBy: null,
+        pinnedBy: null,
+        ammoResupplyTargetId: null,
         devourProgress: 0,
         headshots: s.headshots || 0,
         lowHpRetreat: false,
@@ -406,8 +408,8 @@ export function saveLevelCheckpoint(world) {
   world.levelCheckpoint = cloneForCheckpoint(world);
 }
 
-export function createInitialWorld(mapId = 'encrucijada') {
-  const mapDef = getMapDef(mapId);
+export function createInitialWorld(mapId = 'encrucijada', seed = null) {
+  const mapDef = getMapDef(mapId, seed);
   const helipad = mapDef.helipad || KEY_LOCATIONS.helipad;
   const truckSpawn = mapDef.truckSpawn || KEY_LOCATIONS.truckSpawn;
   const tankSpawn = mapDef.tankSpawn || { x: 7.4, z: 42 };
@@ -430,6 +432,7 @@ export function createInitialWorld(mapId = 'encrucijada') {
 
   const world = {
     mapId: mapDef.id,
+    layoutSeed: mapDef.layoutSeed ?? null,
     mapDef,
     currentZone: 0,
     zoneRetreatBanner: '',
@@ -671,8 +674,8 @@ export function createInitialWorld(mapId = 'encrucijada') {
   return world;
 }
 
-export function switchMap(world, mapId) {
-  const fresh = createInitialWorld(mapId);
+export function switchMap(world, mapId, seed = null) {
+  const fresh = createInitialWorld(mapId, seed);
   if (world && typeof world === 'object') {
     Object.assign(world, fresh);
     return world;
@@ -683,20 +686,22 @@ export function switchMap(world, mapId) {
 export function restartCurrentLevel(world) {
   const cp = world.levelCheckpoint;
   if (!cp) {
-    const fresh = createInitialWorld(world.mapId || 'encrucijada');
+    const fresh = createInitialWorld(world.mapId || 'encrucijada', world.layoutSeed ?? null);
     fresh.started = true;
     Object.assign(world, fresh);
     return true;
   }
 
   const mapId = cp.mapId || world.mapId || 'encrucijada';
-  const mapDef = cp.mapDef || getMapDef(mapId);
+  const layoutSeed = cp.layoutSeed ?? world.layoutSeed ?? null;
+  const mapDef = cp.mapDef || getMapDef(mapId, layoutSeed);
   const helipad = mapDef.helipad || KEY_LOCATIONS.helipad;
   const truckSpawn = mapDef.truckSpawn || KEY_LOCATIONS.truckSpawn;
   const tankSpawn = mapDef.tankSpawn || { x: 7.4, z: 42 };
   const tankGoal = mapDef.tankGoal || { x: -1, z: 6 };
 
   world.mapId = mapId;
+  world.layoutSeed = mapDef.layoutSeed ?? layoutSeed;
   world.mapDef = mapDef;
   world.currentZone = cp.currentZone || 0;
   world.zoneRetreatBanner = '';
@@ -842,6 +847,8 @@ export function restartCurrentLevel(world) {
       airstrikeTargetZ: null,
       draggingId: null,
       draggedBy: null,
+      pinnedBy: null,
+      ammoResupplyTargetId: null,
       devourProgress: 0,
       headshots: s.headshots || 0,
       lowHpRetreat: false,
@@ -1185,10 +1192,12 @@ export function addBarricadeSegment(world, x1, z1, x2, z2, built = 0.0, countCos
   if (len < 1.2) return 0;
   const bounds = getMapBounds(world);
   const maxBarZ = Math.min(bounds.maxZ - 1.0, bounds.canalZ + 6.0);
+  const isBunker = kind === 'bunker';
   const isConcrete = kind === 'concrete';
-  const cost = isConcrete ? COSTS.concreteWall : COSTS.barricadeSegment;
-  const maxHp = isConcrete ? 400 : 140;
-  const startHp = built >= 1 ? maxHp : (isConcrete ? 140 : 45);
+  const normKind = isBunker ? 'bunker' : (isConcrete ? 'concrete' : 'sandbag');
+  const cost = (isBunker || isConcrete) ? COSTS.concreteWall : COSTS.barricadeSegment;
+  const maxHp = isBunker ? 460 : (isConcrete ? 400 : 140);
+  const startHp = built >= 1 ? maxHp : (isBunker ? 180 : (isConcrete ? 140 : 45));
   const steps = Math.max(1, Math.round(len / 2.2));
   let added = 0;
   for (let i = 0; i < steps; i++) {
@@ -1211,7 +1220,7 @@ export function addBarricadeSegment(world, x1, z1, x2, z2, built = 0.0, countCos
       hp: startHp,
       maxHp,
       built,
-      kind: isConcrete ? 'concrete' : 'sandbag',
+      kind: normKind,
     });
     added++;
     if (countCost) world.barricadesBuilt++;
@@ -2152,6 +2161,43 @@ export function triggerExplosion(world, x, z, radius, damage, fire = false, even
   }
 }
 
+export function dropAmmoSupply(world, x, z) {
+  const bounds = getMapBounds(world);
+  if (world.supplies < COSTS.ammoDrop) {
+    pushRadio(world, `Suministros insuficientes para munición aérea (${COSTS.ammoDrop}).`, 'amber');
+    return false;
+  }
+  if (
+    isInsideBuilding(world, x, z, 0.5)
+    || x < bounds.minX + 0.5 || x > bounds.maxX - 0.5
+    || z < bounds.minZ + 0.5 || z > bounds.maxZ - 0.5
+  ) {
+    return false;
+  }
+  world.supplies -= COSTS.ammoDrop;
+  spawnCrate(world, x, z);
+
+  for (const s of world.soldiers) {
+    if (s.alive && !s.isElevated && dist(x, z, s.x, s.z) <= 7.8) {
+      s.ammo = s.maxAmmo;
+      s.grenades = Math.min(s.maxGrenades || 1, (s.grenades || 0) + 1);
+    }
+  }
+  for (const t of world.turrets) {
+    if (dist(x, z, t.x, t.z) <= 7.8) {
+      t.ammo = Math.min(t.maxAmmo, t.ammo + 260);
+    }
+  }
+
+  pushEvent(world, 'ammoDrop', { x, z });
+  pushRadio(world, '¡Lanzamiento de munición aéreo recibido! Pelotón y torretas reabastecidos en 7.8m.', 'cyan');
+  const near = world.soldiers
+    .filter((s) => s.alive && !s.downed)
+    .sort((a, b) => dist2(a.x, a.z, x, z) - dist2(b.x, b.z, x, z))[0];
+  if (near && BARKS.ammoDrop) pushBubble(world, near, pick(BARKS.ammoDrop), 'cyan', 2.8, 2);
+  return true;
+}
+
 export function spawnCrate(world, x, z) {
   world.cratesOnGround.push({
     id: makeSeedId('crt', world.nextId++),
@@ -2200,6 +2246,12 @@ export function spawnZombie(world, type, x, z) {
     slowMult: 1.0,
     headshotFlash: 0,
     lastHitZone: 'torso',
+    pouncing: false,
+    pounceTimer: 0,
+    pounceTargetId: null,
+    pinningSoldierId: null,
+    biteAnimPhase: 0,
+    pounceCooldown: 0,
     walkPhase: Math.random() * Math.PI * 2,
     hitFlash: 0,
   });
@@ -2268,7 +2320,7 @@ export function resolveBarricadePush(world, entity, radius = 0.48, skipVaulting 
     const b = world.barricades[i];
     if (!b || b.hp <= 0) continue;
     const halfLen = (b.length || 2.2) * 0.5;
-    const halfThick = b.kind === 'concrete' ? 0.52 : 0.44;
+    const halfThick = b.kind === 'bunker' ? 0.56 : (b.kind === 'concrete' ? 0.52 : 0.44);
     const cos = Math.cos(b.angle || 0);
     const sin = Math.sin(b.angle || 0);
     const dx = entity.x - b.x;
@@ -2381,7 +2433,7 @@ export function startWaveActive(world) {
   world.spawnTimer = 0.2;
 
   // Vanguardia inicial inmediata para que el combate arranque con masa zombi real
-  const baseVanguard = [22, 34, 46, 62, 78][world.waveIndex] || 22;
+  const baseVanguard = [42, 60, 80, 105, 135][world.waveIndex] || 42;
   const vanguard = Math.min(world.spawnQueue.length, Math.round(baseVanguard * spawnMult));
   const zones = world.mapDef?.spawnZones;
   for (let i = 0; i < vanguard; i++) {

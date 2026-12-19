@@ -154,7 +154,9 @@ function instances(geometry,material) {
 export class Horde {
   constructor(scene) {
     this.matrix=new THREE.Matrix4();
+    this.tmpMat=new THREE.Matrix4();
     this.frustum=new THREE.Frustum();
+    this.bodyScale=new THREE.Vector3();
     this.shadowScale=new THREE.Vector3();
     this.bounds=new THREE.Sphere(new THREE.Vector3(),1.7);
     this.byType={};
@@ -242,22 +244,50 @@ export class Horde {
       const v=(id*.61803398875)%1;
       const sc=z.scale*(.94+.115*v);
       const index=mesh.count++;
-      const phase=(this.visPhase[s]/TAU)%1;
+      const walkPhase=this.visPhase[s];
+      const phase=((walkPhase/TAU)%1+1)%1;
+      const isPouncing=Boolean(z.pouncing);
+      const isPinned=Boolean(z.pinningSoldierId);
+      const isSlowed=(z.slowTimer||0)>0;
+      const bitePhase=isPinned ? (z.biteAnimPhase!==undefined ? z.biteAnimPhase : walkPhase*2.2) : 0;
+      const posePhase=isPinned ? ((bitePhase*1.45/TAU)%1+1)%1 : phase;
       const chargeState=z.chargeState;
       const chargeGlow=chargeState==='windup'?.45:chargeState==='charging'?.62:0;
       const flash=Math.min(1,Math.max(z.hitFlash*8,chargeGlow));
-      const lunge=Math.max(Math.min(1,z.attackTimer*1.35),chargeState==='charging'?.85:0);
-      anim.setXYZW(index,base+phase*frames,flash,v,lunge);
+      const baseLunge=Math.max(Math.min(1,z.attackTimer*1.35),chargeState==='charging'?.85:0);
+      const lunge=isPinned ? Math.max(baseLunge,.82+.18*Math.sin(bitePhase*1.5)) : isPouncing ? Math.max(baseLunge,.75) : baseLunge;
+      anim.setXYZW(index,base+posePhase*frames,flash,v,lunge);
+      let drawY=y, pitchZ=0, rollX=0, sx=sc, sy=sc, sz=sc;
+      if(isPinned) {
+        drawY-=0.34*sc;
+        pitchZ=-0.95-Math.sin(bitePhase)*0.28;
+        rollX=Math.sin(bitePhase*1.7)*0.16;
+      } else if(isPouncing) {
+        pitchZ=-0.92;
+        sx=sc*1.18;
+        sy=sc*0.90;
+      } else if(isSlowed) {
+        drawY-=0.08*sc;
+        rollX=Math.sin(walkPhase)*0.10;
+      }
       m.makeRotationY(-angle);
-      m.multiplyScalar(sc);
+      if(isPouncing) {
+        m.scale(this.bodyScale.set(sx,sy,sz));
+        m.multiply(this.tmpMat.makeRotationZ(pitchZ));
+      } else {
+        if(pitchZ!==0) m.multiply(this.tmpMat.makeRotationZ(pitchZ));
+        if(rollX!==0) m.multiply(this.tmpMat.makeRotationX(rollX));
+        m.scale(this.bodyScale.set(sx,sy,sz));
+      }
       m.elements[15]=1;
-      m.setPosition(x,y,zz);
+      m.setPosition(x,drawY,zz);
       mesh.setMatrixAt(index,m);
       const isRat=z.type==='rat';
-      const shadowY=(isRat||z.vaulting||z.leaping||z.state==='vault') ? .024 : (y<1.8?y+.024:.024);
+      const shadowY=(isRat||z.vaulting||z.leaping||isPouncing||z.state==='vault') ? .024 : (y<1.8?y+.024:.024);
       const shadowFade=y<1.8?Math.max(.55,1-y*.14):Math.max(.32,1-y*.14);
+      const shadowW=(isRat?1.18:z.lowProfile?2.6:isPouncing?1.88:1.55)*sc*shadowFade;
       m.makeRotationY(-angle);
-      m.scale(this.shadowScale.set((isRat?1.18:z.lowProfile?2.6:1.55)*sc*shadowFade,1,(isRat?.62:1)*sc*shadowFade));
+      m.scale(this.shadowScale.set(shadowW,1,(isRat?.62:1)*sc*shadowFade));
       m.setPosition(x+.08,shadowY,zz-.07);
       this.shadow.setMatrixAt(this.shadow.count++,m);
     }

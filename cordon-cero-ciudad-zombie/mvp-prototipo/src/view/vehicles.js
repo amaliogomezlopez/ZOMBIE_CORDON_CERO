@@ -243,7 +243,7 @@ export function dressVehicles(view) {
   let palette;
   const prepared=[];
   for(const [i,entry] of view.vehicleEntries.entries()) {
-    if(!entry.upgraded) continue;
+    if(!entry.upgraded || entry.v?.type==='bus') continue;
     if(!palette) entry.modelWrap.traverse(o=>{ palette ??= o.material?.map?.image; });
     if(!palette) continue;
     const paint=new MeshKit(),metal=new MeshKit(),localShards=new MeshKit();
@@ -323,6 +323,282 @@ function makeHeadlightBeamTex() {
     ctx.closePath();
     ctx.fill();
   });
+}
+
+let busBodyMat, busLedMat;
+function getBusMaterials() {
+  if (!busBodyMat) busBodyMat = makeCelLambert();
+  if (!busLedMat) {
+    const map = createCanvasTexture(256, 48, (ctx, w, h) => {
+      ctx.fillStyle = '#0f1219';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#252c38';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(2, 2, w - 4, h - 4);
+      // Subtle LED dot-matrix grid overlay
+      ctx.fillStyle = '#1b1d24';
+      for (let y = 4; y < h; y += 4) ctx.fillRect(0, y, w, 1);
+      ctx.fillStyle = '#ffba3b';
+      ctx.font = '900 30px "Consolas", "Courier New", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('LÍNEA 07', w * 0.5, h * 0.53);
+      // Dim glitch block for wrecked feel
+      ctx.fillStyle = 'rgba(15,18,25,0.45)';
+      ctx.fillRect(w * 0.72, 6, 12, h - 12);
+    }, { anisotropy: 2 });
+    busLedMat = new THREE.MeshBasicMaterial({ map, toneMapped: false });
+  }
+  return { busBodyMat, busLedMat };
+}
+
+// Wrecked urban transit bus oriented along local Z (front = -Z, rear = +Z, matching cityScene.js).
+// Returns a Group containing 1 batched MeshKit geometry + 1 tiny unlit destination LED sign.
+export function createBusMesh(v = {}) {
+  const W = v.w || 2.8, D = v.d || 9.2, H = 2.95;
+  const hw = W * 0.5, hl = D * 0.5;
+  const idStr = String(v.id || `${v.x || 0}_${v.z || 0}`);
+  let seed = 4207;
+  for (let i = 0; i < idStr.length; i++) seed = (Math.imul(seed, 31) + idStr.charCodeAt(i)) >>> 0;
+  const rand = seeded(seed);
+
+  const inkCol = 0x121826, slate = 0x445362, slateDk = 0x2f3a46;
+  const cream = 0xd6cdb8, creamDirty = 0xb5ab96, roofCap = 0xc2b8a3;
+  const transitBlue = 0x285e8f, transitYellow = 0xeab538;
+  const glassDark = 0x141f2f, glassMid = 0x3b5d78, glassShard = 0x8fb0c7;
+  const woodA = 0x7d5a36, woodB = 0x5d4126, rust = 0x6a3a2b;
+  const tireCol = 0x1b1e26, hubCol = 0x6d7c8b, metalCol = 0x516270;
+  const tailRed = 0xb92c28, headAmber = 0xd9a85a, markerAmber = 0xe89b2d;
+
+  const k = new MeshKit();
+
+  // Chassis belly pan & axle blocks (leaves room for wheel wells).
+  k.box(inkCol, 0, 0.36, 0, W * 0.84, 0.24, D - 0.55);
+  const wheelZs = [-hl * 0.58, hl * 0.52];
+  for (const wz of wheelZs) k.box(slateDk, 0, 0.38, wz, W - 0.55, 0.16, 0.24);
+
+  // Lower weathered slate hull skirt (y: 0.44..1.32) with subtle chamfered body panel.
+  plate(k, slate, 0, 0.88, 0, W, 0.88, D - 0.14, 0.08);
+  // Subtle lower grime/rust band & transit livery stripe wrapping hull sides, front & rear.
+  for (const s of [-1, 1]) {
+    k.box(rust, s * (hw + 0.008), 0.54, 0.3, 0.02, 0.16, D - 1.1);
+    k.box(transitBlue, s * (hw + 0.012), 1.05, 0, 0.026, 0.24, D - 0.26);
+    k.box(transitYellow, s * (hw + 0.016), 1.21, 0, 0.028, 0.09, D - 0.24);
+    // Dark ink trim molding rails along skirt & waist belt.
+    k.box(inkCol, s * (hw + 0.018), 1.32, 0, 0.036, 0.07, D - 0.18);
+    k.box(inkCol, s * (hw + 0.014), 0.45, 0, 0.028, 0.06, D - 0.28);
+  }
+  for (const sz of [-1, 1]) {
+    const faceZ = sz * (hl - 0.06);
+    k.box(transitBlue, 0, 1.05, faceZ, W - 0.18, 0.24, 0.03);
+    k.box(transitYellow, 0, 1.21, faceZ, W - 0.16, 0.09, 0.034);
+    k.box(inkCol, 0, 1.32, faceZ, W - 0.08, 0.07, 0.04);
+  }
+
+  // Dark recessed cabin interior cavity behind shattered panoramic side windows.
+  k.box(0x10141f, 0, 1.98, 0.15, W - 0.30, 1.28, D - 0.72);
+  // Subtle interior bus seat backs visible through broken panes.
+  for (let i = 0; i < 6; i++) {
+    const sz = -2.1 + i * 1.02;
+    for (const s of [-1, 1]) {
+      k.box(0x2a3b4f, s * (hw - 0.56), 1.62, sz, 0.62, 0.52, 0.16);
+    }
+  }
+
+  // Upper cabin corner pillars & horizontal roof fascia band (cream weathered paint).
+  const cabinWallX = hw - 0.07;
+  const sideSpanStart = -hl + 1.48;
+  const sideSpanEnd = hl - 0.42;
+  const bayCount = 5;
+  const bayStep = (sideSpanEnd - sideSpanStart) / bayCount;
+  const boardedLeft = Math.floor(rand() * (bayCount - 1));
+  const boardedRight = (boardedLeft + 2) % bayCount;
+
+  for (const s of [-1, 1]) {
+    const xFace = s * cabinWallX;
+    // Lower window sill & upper window header cream belts.
+    k.box(cream, xFace, 1.42, 0.06, 0.14, 0.16, D - 0.24);
+    k.box(creamDirty, xFace, 2.52, 0.06, 0.14, 0.28, D - 0.24);
+    // Front & rear chunky corner pillars.
+    k.box(cream, xFace, 1.98, -hl + 0.24, 0.16, 1.28, 0.36);
+    k.box(creamDirty, xFace, 1.98, hl - 0.22, 0.16, 1.28, 0.42);
+    // Crisp dark ink outer corner framing strips.
+    k.box(inkCol, s * (hw + 0.01), 1.60, -hl + 0.10, 0.07, 2.34, 0.08);
+    k.box(inkCol, s * (hw + 0.01), 1.60, hl - 0.08, 0.07, 2.34, 0.08);
+
+    // 5 panoramic side window bays with chunky ink mullions, shattered shards & plywood boards.
+    for (let i = 0; i <= bayCount; i++) {
+      const mz = sideSpanStart + i * bayStep;
+      k.box(inkCol, s * (hw - 0.03), 1.96, mz, 0.10, 1.04, 0.16);
+      k.box(cream, s * (hw - 0.06), 1.96, mz, 0.07, 1.00, 0.10);
+    }
+    for (let i = 0; i < bayCount; i++) {
+      const cz = sideSpanStart + (i + 0.5) * bayStep;
+      const bw = bayStep - 0.16;
+      const isBoarded = (s < 0 ? i === boardedLeft : i === boardedRight);
+      // Dark window gasket surround.
+      k.box(inkCol, s * (hw - 0.04), 1.50, cz, 0.09, 0.05, bw + 0.04);
+      k.box(inkCol, s * (hw - 0.04), 2.40, cz, 0.09, 0.05, bw + 0.04);
+      if (isBoarded) {
+        // Weathered crossed plywood planks nailed over smashed window cavity.
+        k.box(glassDark, s * (hw - 0.11), 1.95, cz, 0.04, 0.88, bw);
+        k.box(woodA, s * (hw + 0.01), 2.08, cz, 0.045, 0.24, bw + 0.10, [0.07, 0, 0]);
+        k.box(woodB, s * (hw + 0.015), 1.78, cz, 0.045, 0.22, bw + 0.12, [-0.09, 0, 0]);
+        k.box(woodA, s * (hw + 0.025), 1.95, cz, 0.04, 0.18, bw + 0.08, [0.58, 0, 0]);
+        k.box(inkCol, s * (hw + 0.045), 2.11, cz - bw * 0.42, 0.02, 0.04, 0.04);
+        k.box(inkCol, s * (hw + 0.045), 1.79, cz + bw * 0.42, 0.02, 0.04, 0.04);
+      } else {
+        // Partially intact tinted pane + jagged broken glass teeth along sill & corners.
+        if (i % 2 === 0) {
+          k.box(glassDark, s * (hw - 0.09), 1.95, cz, 0.03, 0.86, bw);
+          k.box(glassMid, s * (hw - 0.072), 2.12, cz - bw * 0.18, 0.015, 0.34, bw * 0.48, [0.22, 0, 0]);
+          k.box(glassShard, s * (hw - 0.068), 1.66, cz + bw * 0.26, 0.016, 0.22, 0.18, [0.42, 0, 0]);
+        } else {
+          // Blown-out open pane with jagged glass teeth clinging to frame corners.
+          k.box(glassShard, s * (hw - 0.08), 1.60, cz - bw * 0.34, 0.02, 0.20, 0.18, [0.35, 0, 0]);
+          k.box(glassMid, s * (hw - 0.08), 2.28, cz + bw * 0.30, 0.02, 0.24, 0.22, [-0.45, 0, 0]);
+          k.box(glassShard, s * (hw - 0.08), 1.56, cz + bw * 0.12, 0.018, 0.14, 0.14, [0.7, 0, 0]);
+        }
+      }
+    }
+  }
+
+  // Front double-folding transit entry door on curb side (+X, z ≈ -hl + 0.90), slightly ajar/bashed.
+  const doorZ = -hl + 0.92;
+  k.box(inkCol, hw - 0.06, 1.50, doorZ, 0.12, 2.02, 1.06);
+  // Two vertical door leaves — rear leaf swung slightly outward at an angle.
+  k.box(slate, hw + 0.01, 1.48, doorZ - 0.25, 0.06, 1.88, 0.46, [0, 0.04, 0]);
+  k.box(glassDark, hw + 0.03, 1.82, doorZ - 0.25, 0.03, 0.92, 0.32);
+  k.box(slate, hw + 0.12, 1.48, doorZ + 0.26, 0.06, 1.88, 0.46, [0, -0.34, 0]);
+  k.box(glassMid, hw + 0.14, 1.82, doorZ + 0.26, 0.03, 0.92, 0.30, [0, -0.34, 0]);
+  // Driver window on left side (-X) opposite entry door.
+  k.box(inkCol, -hw + 0.04, 1.96, doorZ, 0.10, 1.04, 1.08);
+  k.box(glassDark, -hw + 0.06, 1.96, doorZ, 0.04, 0.90, 0.92);
+  k.box(glassShard, -hw + 0.02, 2.04, doorZ - 0.18, 0.016, 0.36, 0.18, [0.4, 0, 0]);
+
+  // Slanted cracked front windshield & destination LED box housing (local front = -Z).
+  k.box(cream, 0, 1.38, -hl + 0.14, W - 0.08, 0.22, 0.26);
+  // Slightly angled upper brow + LED shroud box (y: 2.34..2.70).
+  k.box(creamDirty, 0, 2.50, -hl + 0.16, W - 0.06, 0.36, 0.34, [0.08, 0, 0]);
+  k.box(inkCol, 0, 2.48, -hl + 0.01, 1.56, 0.30, 0.14, [0.05, 0, 0]);
+  // Slanted dark windshield frame & cracked panes.
+  const wsZ = -hl + 0.16;
+  k.box(inkCol, 0, 1.94, wsZ, W - 0.20, 1.04, 0.12, [0.16, 0, 0]);
+  k.box(glassDark, 0, 1.94, wsZ - 0.02, W - 0.36, 0.88, 0.08, [0.16, 0, 0]);
+  k.box(inkCol, 0, 1.94, wsZ - 0.05, 0.08, 0.92, 0.05, [0.16, 0, 0]);
+  // Comic pale-cyan starburst crack lines across slanted windshield.
+  k.box(glassShard, -0.58, 1.96, wsZ - 0.065, 0.82, 0.026, 0.02, [0.16, 0, 0.42]);
+  k.box(glassShard, -0.46, 1.88, wsZ - 0.065, 0.62, 0.022, 0.02, [0.16, 0, -0.65]);
+  k.box(glassMid, 0.56, 2.02, wsZ - 0.065, 0.72, 0.024, 0.02, [0.16, 0, -0.35]);
+  // Windshield wipers (right wiper bent crooked upward).
+  k.rod(inkCol, [-0.72, 1.48, -hl + 0.02], [-0.22, 1.72, -hl - 0.02], 0.022, 5);
+  k.rod(inkCol, [0.68, 1.48, -hl + 0.02], [0.42, 2.05, -hl - 0.08], 0.022, 5);
+
+  // Rear face (local +Z): upper dark glass, engine ventilation grille, soot & taillights.
+  k.box(creamDirty, 0, 1.98, hl - 0.10, W - 0.12, 1.24, 0.20);
+  k.box(inkCol, 0, 2.02, hl - 0.01, W - 0.56, 0.82, 0.06);
+  k.box(glassDark, 0, 2.02, hl + 0.01, W - 0.72, 0.68, 0.04);
+  k.box(glassShard, 0.52, 2.12, hl + 0.032, 0.52, 0.03, 0.018, [0, 0, 0.5]);
+  k.box(inkCol, 0, 0.90, hl + 0.01, W - 0.58, 0.52, 0.06);
+  for (let i = 0; i < 5; i++) k.box(metalCol, 0, 0.72 + i * 0.09, hl + 0.035, W - 0.68, 0.038, 0.03);
+  k.box(rust, -0.62, 0.72, hl + 0.02, 0.64, 0.26, 0.03);
+  for (const s of [-1, 1]) {
+    // Front headlights (one shattered dark, one dusty amber).
+    k.box(inkCol, s * 0.96, 0.78, -hl + 0.02, 0.52, 0.22, 0.08);
+    k.box(s < 0 ? headAmber : 0x262930, s * 0.96, 0.78, -hl - 0.015, 0.40, 0.14, 0.04);
+    // Rear taillights.
+    k.box(inkCol, s * 1.02, 0.78, hl + 0.01, 0.42, 0.20, 0.08);
+    k.box(tailRed, s * 1.02, 0.78, hl + 0.04, 0.30, 0.12, 0.04);
+    // Tiny amber roof corner marker lamps.
+    k.box(markerAmber, s * 1.18, 2.66, -hl + 0.10, 0.14, 0.08, 0.08);
+    k.box(tailRed, s * 1.18, 2.66, hl - 0.08, 0.14, 0.08, 0.08);
+    // Exhaust pipe stub rear right.
+    if (s > 0) k.cylinder(metalCol, 0.85, 0.40, hl + 0.06, 0.06, 0.26, alongZ, 8);
+  }
+
+  // Chunky comic bumpers (front bumper dented & slightly tilted!).
+  k.box(inkCol, 0.03, 0.50, -hl - 0.07, W + 0.08, 0.28, 0.24, [0, 0.025, -0.04]);
+  k.box(metalCol, 0.03, 0.52, -hl - 0.12, W - 0.18, 0.12, 0.12, [0, 0.025, -0.04]);
+  k.box(transitYellow, -0.96, 0.52, -hl - 0.18, 0.42, 0.09, 0.03, [0, 0.025, -0.04]);
+  k.box(transitYellow, 1.02, 0.47, -hl - 0.16, 0.42, 0.09, 0.03, [0, 0.025, -0.04]);
+  k.box(inkCol, 0, 0.50, hl + 0.06, W + 0.06, 0.26, 0.20);
+  k.box(metalCol, 0, 0.52, hl + 0.11, W - 0.24, 0.10, 0.10);
+
+  // Chamfered roof cap (y: 2.64..2.84) with dark ink perimeter rain gutter framing.
+  plate(k, roofCap, 0, 2.74, 0, W - 0.04, 0.22, D - 0.12, 0.09);
+  for (const s of [-1, 1]) k.box(inkCol, s * (hw - 0.02), 2.65, 0, 0.08, 0.07, D - 0.16);
+  k.box(inkCol, 0, 2.65, -hl + 0.08, W - 0.04, 0.07, 0.08);
+  k.box(inkCol, 0, 2.65, hl - 0.06, W - 0.04, 0.07, 0.08);
+  // Roof transverse seam ribs.
+  for (let i = -3; i <= 3; i++) k.box(slateDk, 0, 2.86, i * 1.15, W - 0.46, 0.035, 0.06);
+
+  // 2 ribbed rooftop AC condenser units (bringing bus height ~2.95..3.08m).
+  for (const az of [-1.45, 2.25]) {
+    k.box(inkCol, 0, 2.94, az, 1.56, 0.22, 1.72);
+    plate(k, creamDirty, 0, 2.97, az, 1.48, 0.20, 1.64, 0.05);
+    for (let r = -2; r <= 2; r++) k.box(metalCol, r * 0.24, 3.07, az, 0.08, 0.03, 1.38);
+    k.box(inkCol, 0, 3.075, az - 0.34, 0.88, 0.03, 0.44);
+    k.box(inkCol, 0, 3.075, az + 0.34, 0.88, 0.03, 0.44);
+  }
+  // Popped/tilted emergency escape hatch between the AC units.
+  k.box(inkCol, 0, 2.87, 0.42, 0.92, 0.08, 0.92);
+  k.box(transitYellow, 0, 2.96, 0.46, 0.88, 0.07, 0.88, [0.24, 0.05, -0.08]);
+  k.box(inkCol, 0, 2.99, 0.46, 0.66, 0.04, 0.66, [0.24, 0.05, -0.08]);
+
+  // 4 framed wheel wells with flat/skewed tires & chunky hubcaps.
+  const tirePositions = [
+    [-1, wheelZs[0], 0.08, 0.04],
+    [1, wheelZs[0], -0.14, 0.02],
+    [-1, wheelZs[1], 0.02, 0.0],
+    [1, wheelZs[1], -0.10, 0.06],
+  ];
+  for (const [s, wz, camber, flatDrop] of tirePositions) {
+    const wx = s * (hw - 0.16);
+    // Chunky inked wheel arch flare.
+    k.box(inkCol, s * (hw + 0.02), 0.72, wz, 0.10, 0.56, 1.24);
+    k.box(slateDk, s * (hw + 0.01), 0.95, wz, 0.11, 0.14, 1.26);
+    // Recessed wheel well cavity backing.
+    k.box(0x0c0f17, s * (hw - 0.34), 0.56, wz, 0.32, 0.64, 1.08);
+    // Skewed/flattened tire cylinder (axle along X so tire rolls along Z; slightly low so bottom flattens on y = 0).
+    const rot = [0, camber * 0.6, -Math.PI * 0.5 + camber];
+    k.cylinder(tireCol, wx, 0.42 - flatDrop, wz, 0.46, 0.30, rot, 12);
+    k.cylinder(hubCol, wx + s * 0.14, 0.42 - flatDrop, wz, 0.25, 0.06, rot, 10);
+    k.cylinder(inkCol, wx + s * 0.17, 0.42 - flatDrop, wz, 0.10, 0.05, rot, 8);
+  }
+
+  // Tilted side mirrors extending from front corner pillars.
+  // Left mirror (-X): bent sharply downward.
+  k.rod(inkCol, [-hw, 2.26, -hl + 0.28], [-hw - 0.32, 2.12, -hl - 0.04], 0.026, 5);
+  k.rod(inkCol, [-hw, 1.78, -hl + 0.28], [-hw - 0.26, 1.80, -hl - 0.02], 0.024, 5);
+  k.box(inkCol, -hw - 0.32, 1.94, -hl - 0.05, 0.10, 0.44, 0.22, [0.18, 0.24, -0.34]);
+  k.box(glassMid, -hw - 0.31, 1.94, -hl + 0.05, 0.08, 0.36, 0.04, [0.18, 0.24, -0.34]);
+  // Right mirror (+X): slightly crooked outward.
+  k.rod(inkCol, [hw, 2.28, -hl + 0.26], [hw + 0.34, 2.22, -hl - 0.12], 0.026, 5);
+  k.rod(inkCol, [hw, 1.80, -hl + 0.26], [hw + 0.30, 1.86, -hl - 0.08], 0.024, 5);
+  k.box(inkCol, hw + 0.34, 2.02, -hl - 0.12, 0.10, 0.44, 0.22, [-0.08, -0.18, 0.14]);
+  k.box(glassMid, hw + 0.33, 2.02, -hl - 0.02, 0.08, 0.36, 0.04, [-0.08, -0.18, 0.14]);
+
+  const { busBodyMat: bodyMat, busLedMat: ledMat } = getBusMaterials();
+  const grp = new THREE.Group();
+  grp.name = v.id ? `veh_${v.id}_bus` : 'veh_bus_wreck';
+
+  const bodyMesh = k.mesh(bodyMat, true);
+  bodyMesh.name = v.id ? `veh_${v.id}_body` : 'bus_body';
+  grp.add(bodyMesh);
+
+  // Tiny unlit destination LED display facing front (-Z).
+  const ledGeo = new THREE.PlaneGeometry(1.42, 0.24);
+  const ledMesh = new THREE.Mesh(ledGeo, ledMat);
+  ledMesh.position.set(0, 2.48, -hl - 0.068);
+  ledMesh.rotation.set(0.05, Math.PI, 0);
+  ledMesh.name = 'bus_led_sign';
+  grp.add(ledMesh);
+
+  grp.userData.dispose = () => {
+    bodyMesh.geometry.dispose();
+    ledGeo.dispose();
+  };
+  return grp;
 }
 
 // Allied armored tank ("CENTAURO-1"). Local forward is +X, yaw = -tank.angle.

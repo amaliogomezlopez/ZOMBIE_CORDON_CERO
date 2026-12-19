@@ -1,4 +1,4 @@
-import { SIM_DT, KEY_LOCATIONS, COSTS, WAVES } from './config.js';
+import { SIM_DT, KEY_LOCATIONS, COSTS, WAVES, TOOL_PHASE } from './config.js';
 import {
   createInitialWorld,
   addBarricadeSegment,
@@ -7,6 +7,7 @@ import {
   placeMinefield,
   deployDrone,
   deployMedbay,
+  dropAmmoSupply,
   callSupplyTruck,
   callAirstrike,
   sendNextWaveNow,
@@ -16,6 +17,7 @@ import {
   fireFpvShot,
   restartCurrentLevel,
   callTank,
+  pushRadio,
 } from './sim/world.js';
 import { stepSimulation } from './sim/ai.js';
 import { ZoomAudioEngine } from './audio/zoomAudio.js';
@@ -49,7 +51,7 @@ const hud = new TacticalHUD({
   onStart: () => startGame(),
   onRestart: () => resetGame(),
   onRetryLevel: () => retryLevelNow(),
-  onSelectMap: (mapId) => switchMapTo(mapId),
+  onSelectMap: (mapId) => switchMapTo(mapId, null),
   onSendNow: () => {
     audio.unlock();
     sendNextWaveNow(world);
@@ -83,6 +85,7 @@ const hud = new TacticalHUD({
   onCycleFpv: (dir) => cycleFpvSoldier(dir),
   onTogglePointerLock: () => togglePointerLock(),
   onSelectTool: (tool) => {
+    if (!isToolAllowed(tool, true)) return;
     if (tool === 'supply') {
       audio.unlock();
       callSupplyTruck(world);
@@ -145,7 +148,7 @@ function startGame() {
   hud.showLevelBanner(`${world.mapDef?.shortName || 'Sector 04'} · NIVEL 1: ${WAVES[0].name}`);
 }
 
-function switchMapTo(mapId) {
+function switchMapTo(mapId, seed = null) {
   const safeId = mapId === 'corredor' ? 'corredor' : 'encrucijada';
   const wasStarted = Boolean(world.started);
   if (document.pointerLockElement === dom) {
@@ -162,7 +165,7 @@ function switchMapTo(mapId) {
   keys.clear();
 
   scene.dispose?.();
-  world = createInitialWorld(safeId);
+  world = createInitialWorld(safeId, seed);
   scene = new CityScene(viewport, world);
   dom = scene.renderer.domElement;
   bindCanvasEvents(dom);
@@ -181,11 +184,27 @@ function switchMapTo(mapId) {
     hud.buildSquadCards(world.soldiers);
     setCameraMode('tactical');
     hud.setPauseState(false, false);
-    hud.showLevelBanner(`${world.mapDef?.name || safeId} · NIVEL 1: ${WAVES[0].name}`);
+    const seedTag = world.layoutSeed ? ` · #${world.layoutSeed}` : '';
+    hud.showLevelBanner(`${world.mapDef?.name || safeId}${seedTag} · NIVEL 1: ${WAVES[0].name}`);
   } else {
     hud.prepare(world, scene);
   }
   return safeId;
+}
+
+function isToolAllowed(tool, announce = false) {
+  const rule = (TOOL_PHASE && TOOL_PHASE[tool]) || 'any';
+  const isPrep = world.phase === 'prep';
+  const isCombat = world.phase === 'active' || world.phase === 'extraction';
+  if (rule === 'prep' && !isPrep) {
+    if (announce) pushRadio(world, 'Esa fortificación solo puede desplegarse en fase de preparación.', 'amber');
+    return false;
+  }
+  if (rule === 'active' && !isCombat) {
+    if (announce) pushRadio(world, 'Esa habilidad táctica solo está disponible durante el asalto.', 'amber');
+    return false;
+  }
+  return true;
 }
 
 function togglePause() {
@@ -394,7 +413,7 @@ window.__CORDON_CERO__ = {
   setGround: () => activateGroundPreset(),
   setPaused: (paused) => setPaused(Boolean(paused)),
   retryLevel: () => retryLevelNow(),
-  setMap: (mapId) => switchMapTo(mapId),
+  setMap: (mapId, seed = null) => switchMapTo(mapId, seed),
   setVolume: (v) => {
     const vol = audio.setVolume(v);
     hud.setVolumeUI?.(vol, !audio.enabled);
@@ -463,16 +482,17 @@ window.addEventListener('keydown', (e) => {
 
   // Atajos en cámara Táctica / Libre
   if (k === 'escape') setTool('select');
-  else if (k === 'b') setTool('barricade');
-  else if (k === 'n') setTool('concreteWall');
-  else if (k === 't') setTool('turret');
+  else if (k === 'b' && isToolAllowed('barricade', true)) setTool('barricade');
+  else if (k === 'n' && isToolAllowed('concreteWall', true)) setTool('concreteWall');
+  else if (k === 't' && isToolAllowed('turret', true)) setTool('turret');
   else if (k === 'r') setTool('weld');
-  else if (k === 'm') setTool('mine');
-  else if (k === 'o') setTool('drone');
-  else if (k === 'p') setTool('medbay');
-  else if (k === 'g') setTool('airstrike');
-  else if (k === 'k') setTool('recruitSniper');
-  else if (k === 'j') setTool('recruitRifle');
+  else if (k === 'm' && isToolAllowed('mine', true)) setTool('mine');
+  else if (k === 'o' && isToolAllowed('drone', true)) setTool('drone');
+  else if (k === 'p' && isToolAllowed('medbay', true)) setTool('medbay');
+  else if (k === 'y' && isToolAllowed('ammoDrop', true)) setTool('ammoDrop');
+  else if (k === 'g' && isToolAllowed('airstrike', true)) setTool('airstrike');
+  else if (k === 'k' && isToolAllowed('recruitSniper', true)) setTool('recruitSniper');
+  else if (k === 'j' && isToolAllowed('recruitRifle', true)) setTool('recruitRifle');
   else if (k === 'u') { audio.unlock(); callTank(world, false); }
   else if (k === 's' && e.shiftKey) callSupplyTruck(world);
   else if (k === 'c') {
@@ -555,9 +575,11 @@ function bindCanvasEvents(el) {
       } else if (activeTool === 'drone') {
         if (deployDrone(world, pt.x, pt.z)) setTool('select');
       } else if (activeTool === 'medbay') {
-        if (deployMedbay(world, pt.x, pt.z)) setTool('select');
+        if (isToolAllowed('medbay', true) && deployMedbay(world, pt.x, pt.z)) setTool('select');
+      } else if (activeTool === 'ammoDrop') {
+        if (dropAmmoSupply(world, pt.x, pt.z)) setTool('select');
       } else if (activeTool === 'airstrike') {
-        if (callAirstrike(world, pt.x, pt.z)) setTool('select');
+        if (isToolAllowed('airstrike', true) && callAirstrike(world, pt.x, pt.z)) setTool('select');
       } else if (activeTool === 'recruitSniper') {
         if (recruitSoldier(world, 'SNP', pt.x, pt.z)) {
           hud.buildSquadCards(world.soldiers);
@@ -682,6 +704,8 @@ window.addEventListener('mousemove', (e) => {
     scene.updatePreview({ type: 'ring', x: pt.x, z: pt.z, radius: 3.0, color: 0x2ee8ff });
   } else if (activeTool === 'medbay') {
     scene.updatePreview({ type: 'ring', x: pt.x, z: pt.z, radius: 5.2, color: 0x2eff78 });
+  } else if (activeTool === 'ammoDrop') {
+    scene.updatePreview({ type: 'ring', x: pt.x, z: pt.z, radius: 7.8, color: 0xffd24a });
   } else if (activeTool === 'airstrike') {
     scene.updatePreview({ type: 'ring', x: pt.x, z: pt.z, radius: 8.5, color: 0xff8a3d });
   } else if (activeTool === 'recruitSniper') {
@@ -973,6 +997,11 @@ function frame(ts) {
           hud.showLevelBanner('¡UN SOLDADO HA SIDO DEVORADO!');
           audio.handleEvent({ type: 'scream', x: ev.x, z: ev.z });
           continue;
+        } else if (ev.type === 'ammoDrop') {
+          scene.spawnParticle?.(ev.x, 1.2, ev.z, scene.glowSpark, 1.25, 2.0, 0.42, { opacity: 1, grow: 0.4 });
+          hud.showLevelBanner('¡CAJA DE MUNICIÓN Y GRANADAS ENTREGADA!');
+          audio.handleEvent({ type: 'deploy', x: ev.x, z: ev.z });
+          continue;
         } else if (ev.type === 'fusion') {
           audio.handleEvent({ type: 'scream', x: ev.x, z: ev.z });
           continue;
@@ -986,6 +1015,10 @@ function frame(ts) {
     if (scene.cameraMode === 'fpv' && fpvSoldierId) {
       const curr = world.soldiers.find((s) => s.id === fpvSoldierId);
       if (!curr || !curr.alive) cycleFpvSoldier(1);
+    }
+    // Liberar herramienta bloqueada si cambió la fase (prep <-> asalto)
+    if (activeTool !== 'select' && !isToolAllowed(activeTool, false)) {
+      setTool('select');
     }
   }
   audio.tick(world.time, world);

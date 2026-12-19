@@ -21,7 +21,7 @@ import { buildDistrict } from './district.js';
 import { buildOutpost } from './outpost.js';
 import { detailBridge } from './canal.js';
 import { MeshKit } from './meshKit.js';
-import { dressVehicles, buildTank, updateTankMesh, buildGunTruckTurret } from './vehicles.js';
+import { dressVehicles, buildTank, updateTankMesh, buildGunTruckTurret, createBusMesh } from './vehicles.js';
 import { buildTurret, updateTurret, buildHelicopter, updateHelicopter, buildViewmodel, syncWeaponVariant } from './arsenal.js';
 import {
   createTwilightEnvMap,
@@ -1294,6 +1294,23 @@ export class CityScene {
     const modelWrap = new THREE.Group();
     grp.add(modelWrap);
 
+    if (v.type === 'bus') {
+      const busMesh = createBusMesh(v);
+      modelWrap.add(busMesh);
+      return {
+        v,
+        grp,
+        modelWrap,
+        fallback: busMesh,
+        upgraded: true,
+        emergencyRig: null,
+        lastDamageState: null,
+        material: null,
+        trimMaterial: null,
+        disposeBus: () => busMesh.userData?.dispose?.(),
+      };
+    }
+
     const fallback = this._buildVehicleFallback(v);
     modelWrap.add(fallback);
 
@@ -2515,7 +2532,7 @@ export class CityScene {
 
       if (m.visual) {
         const spd = Math.hypot(s.vx || 0, s.vz || 0);
-        m.visual.updateAnim?.(spd > 0.2, spd, s.downed, dt, pose.walkPhase, s.posture || 'stand');
+        m.visual.updateAnim?.(spd > 0.2, spd, s.downed, dt, pose.walkPhase, s.posture || 'stand', Boolean(s.pinnedBy));
         m.visual.setHitFlash?.(s.hitFlash || 0, s.panic);
         m.visual.setWeaponRecoil?.(s.recoil || 0);
       }
@@ -2581,13 +2598,15 @@ export class CityScene {
         this.scene.add(mesh.grp);
         this.barricadeMeshes.set(b.id, mesh);
       }
-      const isConc = b.kind === 'concrete';
-      const hScale = isConc ? (0.62 + 0.38 * b.built) : (0.35 + 0.65 * b.built);
+      const isHeavy = b.kind === 'concrete' || b.kind === 'bunker';
+      const hScale = b.kind === 'bunker'
+        ? (0.72 + 0.28 * b.built)
+        : (b.kind === 'concrete' ? (0.62 + 0.38 * b.built) : (0.35 + 0.65 * b.built));
       mesh.bags.scale.y = hScale;
       mesh.bags.position.y = 0.46 * hScale;
       mesh.wire.position.y = .92 * hScale;
       mesh.wire.visible = b.built >= 0.7;
-      const dmgThreshold = (b.maxHp || (isConc ? 400 : 120)) * 0.45;
+      const dmgThreshold = (b.maxHp || (isHeavy ? 400 : 120)) * 0.45;
       if (mesh.setDamaged) mesh.setDamaged(b.hp < dmgThreshold);
       else mesh.bags.material.color.setHex(b.hp < dmgThreshold ? 0x9c6044 : 0xffffff);
     }
@@ -2851,7 +2870,7 @@ export class CityScene {
           pm.collapseAnim = Math.min(1, pm.collapseAnim + dt * 2.2);
           const e = 1 - (1 - pm.collapseAnim) ** 2;
           pm.grp.position.set(pm.baseX + jx, -e * 3.1, pm.baseZ + jz);
-          pm.grp.rotation.set(e * 0.22, 0, e * (post.id === 'post-nw' ? -0.78 : 0.78));
+          pm.grp.rotation.set(e * 0.22, 0, e * (pm.baseX < 0 ? -0.78 : 0.78));
           pm.beacon.material.color.setHex(0xff3028);
           if (pm.collapseAnim < 0.9 && Math.random() < dt * 10) {
             this.spawnParticle(pm.baseX, 1.4, pm.baseZ, this.smokeTex, 1.6, 2.2, 0.9, { opacity: 0.72, grow: 0.8 });
@@ -3631,6 +3650,7 @@ export class CityScene {
     for (const [, m] of this.droneMeshes) m.dispose?.();
     for (const [, m] of this.medbayMeshes) m.dispose?.();
     for (const [, m] of this.civMeshes) m.visual?.dispose?.();
+    for (const entry of (this.vehicleEntries || [])) entry.disposeBus?.();
     this.soldierMeshes.clear();
     this.barricadeMeshes.clear();
     this.turretMeshes.clear();

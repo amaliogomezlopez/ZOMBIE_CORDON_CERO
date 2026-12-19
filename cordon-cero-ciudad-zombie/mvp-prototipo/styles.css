@@ -239,6 +239,15 @@ body.fpv-active #hud-top {
   color: #ffd3cc;
   animation: pulse-eaten 0.48s ease-in-out infinite;
 }
+.world-tag.soldier-pinned {
+  border-color: #ff3b30;
+  background: rgba(96, 8, 12, 0.98);
+  color: #ffe8e3;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  box-shadow: 0 0 0 1px #060913, 0 0 12px rgba(255, 59, 48, 0.62);
+  animation: pulse-eaten 0.4s ease-in-out infinite;
+}
 .world-tag.soldier-rescue {
   border-color: var(--phosphor);
   background: rgba(10, 36, 26, 0.94);
@@ -1393,7 +1402,7 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
 .bar-hp > div { background: var(--phosphor); }
 .bar-ammo > div { background: var(--amber); }
 
-/* Dock táctico compacto (6×2 + divisor + tanque + divisor + postura 1×2) */
+/* Dock táctico compacto (6×2 + divisor + apoyo 1×2 + divisor + postura 1×2) */
 #tool-dock {
   display: flex;
   align-items: stretch;
@@ -1414,31 +1423,49 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
   margin: 2px 1px;
 }
 
+.support-stack {
+  display: grid;
+  grid-template-columns: clamp(62px, 5vw, 78px);
+  grid-template-rows: repeat(2, 51px);
+  gap: 4px;
+}
+
 .tool-btn.tank-btn {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  width: clamp(58px, 4.6vw, 76px);
-  min-width: 58px;
+  gap: 1px;
+  width: 100%;
+  min-width: 0;
   height: 100%;
-  padding: 4px 3px;
+  padding: 2px 2px;
   border-color: #3c6e80;
   background: #172736;
 }
+.tool-btn.tank-btn .tank-top {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  max-width: 100%;
+  line-height: 1;
+}
 .tool-btn.tank-btn svg {
-  width: 22px;
-  height: 22px;
+  width: 14px;
+  height: 14px;
   color: #7ee3ff;
   flex: none;
 }
 .tool-btn.tank-btn .tool-key {
+  font-size: 8.5px;
+  letter-spacing: -0.02em;
   color: #7ee3ff;
   line-height: 1;
 }
 .tool-btn.tank-btn .tool-name {
   grid-column: auto;
+  font-size: 9.5px;
   line-height: 1.05;
 }
 .tool-btn.tank-btn:hover {
@@ -1459,9 +1486,10 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
 }
 .tank-status {
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 7.5px;
   font-weight: 700;
   line-height: 1;
+  letter-spacing: -0.01em;
   color: var(--ink-muted);
   white-space: nowrap;
 }
@@ -1470,8 +1498,8 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
 .tank-btn.deployed.crit .tank-status { color: var(--red); }
 .tank-hp-track {
   width: 100%;
-  height: 3.5px;
-  margin-top: 2px;
+  height: 3px;
+  margin-top: 1px;
   background: #0a1014;
   border-radius: 1px;
   overflow: hidden;
@@ -1496,6 +1524,7 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
 }
 
 .tool-btn {
+  position: relative;
   display: grid;
   grid-template-columns:auto auto;
   column-gap:3px;
@@ -1510,7 +1539,9 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
   border-radius: 3px;
   background: var(--chassis-alt);
   color: var(--ink);
-  transition: background 0.12s ease, border-color 0.12s ease;
+  opacity: 1;
+  filter: none;
+  transition: background 0.12s ease, border-color 0.12s ease, opacity 0.18s ease, filter 0.18s ease;
 }
 
 .tool-btn svg { width:20px; height:20px; color:#d5e0fb; }
@@ -1519,6 +1550,7 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
 .tool-btn.tech svg { color:#7ee3ff; }
 .tool-btn.med svg { color:#55e9b5; }
 .tool-btn.fortify svg { color:#d8c49a; }
+.tool-btn.ammo svg { color:#ffd46a; }
 .tool-btn.active svg { color:inherit; }
 .tool-btn:hover { background:#34496c; border-color:#c5d6ef; }
 .tool-btn:active { transform:translateY(1px); }
@@ -1567,6 +1599,19 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
   background: #463720;
   color: #ffe3a8;
 }
+.tool-btn.ammo {
+  border-color: #7c6734;
+  background: #231f16;
+}
+.tool-btn.ammo:hover {
+  border-color: #ffe39a;
+  background: #362e1c;
+}
+.tool-btn.ammo.active {
+  border-color: var(--amber);
+  background: #4f3816;
+  color: #ffe8a8;
+}
 .tool-btn.stance.active {
   border-color: var(--phosphor);
   background: #12363b;
@@ -1585,6 +1630,7 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
 .tool-btn.tech .tool-key { color: #8cf0ff; }
 .tool-btn.med .tool-key { color: #7df2a8; }
 .tool-btn.fortify .tool-key { color: #f2cf8a; }
+.tool-btn.ammo .tool-key { color: #ffd46a; }
 .tool-btn.stance.active .tool-key { color: var(--phosphor); }
 .tool-btn.danger .tool-key { color: #ff8f83; }
 
@@ -1594,6 +1640,61 @@ body.fpv-active #banner-stack { top:calc(var(--bar-top) + 42px); }
   font-weight: 600;
   line-height: 1.1;
   white-space: nowrap;
+}
+
+.tool-btn.unavailable,
+.tool-btn.tank-btn.unavailable,
+.tool-btn.ammo.unavailable,
+.tool-btn.danger.unavailable,
+.tool-btn.recruit.unavailable,
+.tool-btn.tech.unavailable,
+.tool-btn.med.unavailable,
+.tool-btn.fortify.unavailable {
+  opacity: 0.34;
+  filter: saturate(0.28);
+  border-color: #2b3544;
+  background: #141a24;
+  color: #7e8b9e;
+  cursor: not-allowed;
+}
+.tool-btn.unavailable svg,
+.tool-btn.unavailable .tool-key,
+.tool-btn.tank-btn.unavailable svg,
+.tool-btn.tank-btn.unavailable .tool-key,
+.tool-btn.tank-btn.unavailable .tank-status {
+  color: inherit;
+}
+.tool-btn.unavailable:hover,
+.tool-btn.tank-btn.unavailable:hover {
+  opacity: 0.48;
+  border-color: #42526a;
+  background: #19212e;
+}
+.tool-btn.unavailable:active {
+  transform: none;
+}
+.tool-btn.unavailable[data-lock]:not([data-lock=""])::after {
+  content: attr(data-lock);
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  z-index: 2;
+  padding: 1px 2.5px;
+  border-radius: 2px;
+  border: 1px solid #d7e2f5;
+  background: #05080f;
+  color: #fff8e2;
+  font-family: var(--font-mono);
+  font-size: 6.5px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.tool-btn.tank-btn.unavailable[data-lock]:not([data-lock=""])::after {
+  font-size: 6px;
+  padding: 1px 2px;
 }
 
 /* ================= OVERLAY PRIMERA PERSONA (FPV) ================= */
@@ -2181,7 +2282,8 @@ code {
   .unit-ecg { flex-basis:24px; width:24px; }
   .tool-grid { grid-template-columns:repeat(6, 68px); }
   .tool-btn svg { width:18px; height:18px; }
-  .tool-btn.tank-btn { width:64px; min-width:64px; }
+  .support-stack { grid-template-columns:64px; }
+  .tool-btn.tank-btn svg { width:13px; height:13px; }
   .stance-stack { grid-template-columns:56px; }
 }
 @media (max-width:1380px) {
@@ -2203,8 +2305,11 @@ code {
   .tool-key { font-size:8.5px; }
   .tool-name { font-size:9.5px; }
   .tool-grid { grid-template-columns:repeat(6, 58px); gap:3px; }
-  .tool-btn.tank-btn { width:58px; min-width:58px; padding:3px 2px; }
-  .tool-btn.tank-btn svg { width:18px; height:18px; }
+  .support-stack { grid-template-columns:62px; gap:3px; }
+  .tool-btn.tank-btn { padding:2px 2px; }
+  .tool-btn.tank-btn svg { width:13px; height:13px; }
+  .tool-btn.tank-btn .tool-key { font-size:8px; }
+  .tool-btn.tank-btn .tool-name { font-size:9px; }
   .stance-stack { grid-template-columns:48px; gap:3px; }
   .unit-card .unit-ecg { display:none; }
   .unit-card .unit-state { font-size:8px; }
@@ -2226,8 +2331,8 @@ code {
   .tool-key { font-size:8px; }
   .tool-name { font-size:9px; }
   .tool-grid { grid-template-columns:repeat(6, 56px); grid-template-rows:repeat(2,62px); gap:3px; }
-  .tool-btn.tank-btn { width:54px; min-width:54px; }
-  .tool-btn.tank-btn svg { width:17px; height:17px; }
+  .support-stack { grid-template-columns:62px; grid-template-rows:repeat(2,62px); gap:3px; }
+  .tool-btn.tank-btn svg { width:13px; height:13px; }
   .stance-stack { grid-template-columns:44px; grid-template-rows:repeat(2,62px); gap:3px; }
 }
 @media (max-width:1120px) {
@@ -2244,7 +2349,8 @@ code {
   .grenade-pip { flex-basis:5px; width:5px; height:5px; }
   .tool-btn svg { width:12px; height:12px; }
   .tool-grid { grid-template-columns:repeat(6, 54px); gap:3px; }
-  .tool-btn.tank-btn { width:52px; min-width:52px; }
+  .support-stack { grid-template-columns:62px; }
+  .tool-btn.tank-btn svg { width:12px; height:12px; }
   .stance-stack { grid-template-columns:42px; }
   .bestiary { grid-template-columns:repeat(4,1fr); }
   .wiki-content,.aar-body { grid-template-columns:1fr; }
@@ -2254,7 +2360,7 @@ code {
 }
 @media (max-width:840px) {
   #squad-strip { grid-template-columns:repeat(3,minmax(0,1fr)); max-height:172px; }
-  .tool-grid,.stance-stack { grid-template-rows:repeat(2,84px); }
+  .tool-grid,.support-stack,.stance-stack { grid-template-rows:repeat(2,84px); }
 }
 @media (max-width:750px) {
   .hud-bar, #hud-bottom { overflow-x:auto; }
