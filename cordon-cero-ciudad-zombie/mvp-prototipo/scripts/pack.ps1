@@ -17,6 +17,11 @@ $files = @(($files + $models) | Sort-Object -Unique)
 if ($models.Count -ne 14 -or @($files -like 'assets/audio/*.mp3').Count -ne 58) {
   throw 'El paquete debe contener 14 modelos y 58 pistas de audio'
 }
+if (@($files -like 'assets/historia/*.webp').Count -ne 14 -or
+    @($files -like 'assets/historia/*.mp3').Count -ne 54 -or
+    $files -notcontains 'assets/historia/CREDITOS.txt') {
+  throw 'La campaña debe contener 14 ilustraciones, 54 locuciones y sus créditos'
+}
 foreach ($relative in $files) {
   if (-not (Test-Path -LiteralPath (Join-Path $root $relative) -PathType Leaf)) { throw "Falta $relative" }
 }

@@ -394,12 +394,14 @@ function updateFocusTarget(world, bb) {
 
   for (let i = 0; i < zombies.length; i++) {
     const z = zombies[i];
-    if (!z.alive || z.fused) continue;
+    if (!z.alive || z.fused || z.hidden) continue;
     let prio = 0;
     if (z.pinningSoldierId) {
       prio = 10.0;
     } else if (z.pouncing) {
       prio = 8.5;
+    } else if (z.boss) {
+      prio=5.8;
     } else if (z.type === 'amalgam') {
       prio = 5.0;
     } else if (z.type === 'charger' && (z.chargeState === 'windup' || z.chargeState === 'charging')) {
@@ -2037,7 +2039,7 @@ function isHazmatNearAlly(world, zm, bb) {
 }
 
 function scoreZombieCandidate(world, zm, x, z, d2, range, coneCenter, halfArc, role, soldier, bb, cellLen, isSniper, isTac, isMg) {
-  if (!zm.alive || d2 > range * range) return -1;
+  if (!zm.alive || zm.hidden || d2 > range * range) return -1;
   if (coneCenter !== null && halfArc !== null) {
     let diff = Math.atan2(zm.z - z, zm.x - x) - coneCenter;
     while (diff > Math.PI) diff -= Math.PI * 2;
@@ -2110,6 +2112,8 @@ function scoreZombieCandidate(world, zm, x, z, d2, range, coneCenter, halfArc, r
   }
 
   // Squad-wide focus-fire priority multiplier (squad + turrets + tank focus down key monsters)
+  if(zm.boss)weight*=.6;
+  if(zm.type==='plague'||zm.type==='demolisher')weight*=.65;
   if (bb && bb.focusTargetId && zm.id === bb.focusTargetId) {
     weight *= 0.36;
   }

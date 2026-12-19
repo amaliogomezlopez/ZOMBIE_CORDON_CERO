@@ -1,4 +1,5 @@
 import { MARCH, SQUAD_ROSTER } from './config.js';
+import { buildDistricts } from './districts.js';
 
 // Definiciones de mapas jugables para Cordón Cero.
 // Todos los datos aquí son JSON-seguros (sin Infinity, NaN ni funciones).
@@ -967,6 +968,8 @@ export const MAPS = {
 
   corredor: generateCorridorLayout(40719),
 };
+
+buildDistricts(MAPS);
 
 export function getMapDef(mapId, seed = null) {
   if (mapId === 'corredor') {

@@ -225,8 +225,28 @@ function weapon(key) {
   group.name = key;
   const pistol=key==='compact';
   const special = key === 'HVY' || key === 'PYRO' || key === 'EXO';
-  const muzzle = special ? specialist(k,group,key) :
+  let muzzle = special ? specialist(k,group,key) :
     pistol ? sideArm(k,group) : longGun(k,group,key==='mg',key==='dmr');
+  if(key==='silent'){
+    k.cylinder(ink,0,.01,muzzle-.077,.043,.249,alongZ,12);
+    for(let i=0;i<5;i++)k.cylinder(dark,0,.01,muzzle-.03-i*.027,.044,.009,alongZ,10);
+    muzzle-=.197;
+  }
+  if(key==='shotgun'){
+    k.cylinder(steel,0,-.053,-.496,.034,.426,alongZ,10);
+    plate(k,0x864531,0,-.018,-.376,.124,.129,.256,.013);
+    for(let i=0;i<7;i++)k.box(0x64352d,0,-.021,-.251-i*.038,.13,.134,.016);
+    for(let i=0;i<4;i++){
+      k.cylinder(0x9c3030,-.061,.014,.08-i*.04,.017,.089);
+      k.cylinder(bronze,-.061,.061,.08-i*.04,.018,.014);
+    }
+  }
+  if(key==='fire'||key==='armor'){
+    const paint=key==='fire'?0xe3542f:0x68d4ed;
+    k.box(paint,0,-.133,-.092,.07,.035,.108);
+    k.box(paint,-.052,.04,.019,.01,.018,.19);
+    for(const z of [-.409,-.45])k.cylinder(paint,0,.01,z,.061,.014,alongZ,10);
+  }
   grip(k,pistol);
   group.add(assembly(k,false));
   group.rotation.set(pistol ? .047 : .008,pistol ? .214 : .153,pistol ? .053 : .015);
@@ -322,8 +342,9 @@ export function buildViewmodel(view) {
   syncWeaponVariant(view,'FUS');
 }
 
-export function syncWeaponVariant(view,role) {
-  const key = role === 'HVY' || role === 'PYRO' || role === 'EXO' ? role :
+export function syncWeaponVariant(view,role,kit='standard') {
+  const key = kit!=='standard'?({launcher:'HVY',marksman:'dmr',heavy:'mg'}[kit]||kit) :
+    role === 'HVY' || role === 'PYRO' || role === 'EXO' ? role :
     role === 'MG' ? 'mg' : role === 'TAC' || role === 'SNP' ? 'dmr' :
     role === 'ING' || role === 'MED' ? 'compact' : 'rifle';
   if(!view.weaponKits.has(key)) view.weaponKits.set(key,weapon(key));

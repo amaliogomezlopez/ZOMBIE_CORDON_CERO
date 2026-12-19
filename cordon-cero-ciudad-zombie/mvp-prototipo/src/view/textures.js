@@ -87,7 +87,7 @@ export function createTwilightEnvMap(renderer) {
 
 // The road is painted in world metres. Paint chips, rain glints, cracks and contact
 // shadows share one mipmapped sheet, so none of them need separate decal draws.
-export function createGroundTextures(worldSize, worldHalf, vehicles = []) {
+export function createGroundTextures(worldSize, worldHalf, vehicles = [], evacuation=true) {
   const rand = mulberry32(40491);
   const W = 2048;
   const surface = makeCanvas(W, W, () => {});
@@ -186,6 +186,7 @@ export function createGroundTextures(worldSize, worldHalf, vehicles = []) {
   }
 
   // Circular landing pad with a segmented chevron ring and four aiming ticks.
+  if(evacuation) {
   g.save(); g.translate(0,29.5);
   circle('#1c2a3c',0,0,6.43); circle('#384c5b',0,0,5.92);
   for(let i=0;i<40;i++) {
@@ -196,6 +197,12 @@ export function createGroundTextures(worldSize, worldHalf, vehicles = []) {
   for(let i=0;i<4;i++){g.rotate(Math.PI/2);rect(chalk,-.14,4.05,.28,1.61);}
   for(const s of [-1,1]) stripe('#f4bf55',1.64*s-.48,-2.62,.96,5.24);
   stripe('#f4bf55',-1.28,-.48,2.56,.96); g.restore();
+  }else{
+    for(const s of [-1,1])for(let i=0;i<3;i++){
+      const z=29.2+i*4.6;
+      line('#f4d788',.35,[[4*s-1.1,z-1.7],[4*s,z],[4*s+1.1,z-1.7]]);
+    }
+  }
 
   for(const [x,z] of [[-1.5,-4.5],[3.6,2.2],[-3.8,-16.5],[16.5,.4],[-18.2,-.5],[.8,17.5]]) {
     circle(ink,x,z,.64); circle('#667b8a',x,z,.54); circle(ink,x,z,.47); circle('#394659',x,z,.39);
@@ -988,7 +995,7 @@ export function createMetroSignTexture() {
   }, { anisotropy: 4 });
 }
 
-export function createCorridorGroundTextures(worldWidth = 68, worldDepth = 112, defenseLines = []) {
+export function createCorridorGroundTextures(worldWidth = 68, worldDepth = 112, defenseLines = [], evacuation=true) {
   const rand = mulberry32(70741);
   const cw = 1024;
   const ch = 1536;
@@ -1104,7 +1111,7 @@ export function createCorridorGroundTextures(worldWidth = 68, worldDepth = 112, 
   g.font = 'bold 3.6px "Segoe UI", sans-serif';
   g.textAlign = 'center';
   g.textBaseline = 'middle';
-  g.fillText('H', 0, 35.6);
+  g.fillText(evacuation?'H':'↓', 0, 35.6);
 
   // Subtle asphalt emissive map (lane markers glow slightly when grid online)
   const em = makeCanvas(512, 768, (ctx) => {

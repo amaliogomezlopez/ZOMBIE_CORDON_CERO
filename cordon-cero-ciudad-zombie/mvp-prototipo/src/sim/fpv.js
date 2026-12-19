@@ -1,6 +1,6 @@
 // Shared by the camera, trigger and simulation. The observer never owns a weapon.
 export function handsOccupied(s) {
-  if (!s?.alive || s.downed || s.pinnedBy || s.draggedBy) return 'down';
+  if (!s?.alive || s.downed || s.pinnedBy || s.draggedBy || s.passenger) return 'down';
   if (s.stunTimer > 0) return 'stun';
   if (s.draggingId) return 'rescue';
   if (s.airstrikeCallTimer > 0) return 'radio';

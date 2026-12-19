@@ -137,6 +137,7 @@ export const RECRUIT_NAMES = [
   'Méndez', 'Ortega', 'Blanco', 'Serrano', 'Ibarra', 'Lozano',
   'Ramos', 'Gómez', 'Vargas', 'Herrero', 'Castillo', 'Pardo',
   'Navas', 'Cano', 'Nieto', 'Ríos', 'Cortés', 'Delgado',
+  'Fuentes', 'Lara', 'Roca', 'Ros', 'Vidal', 'Bosch',
 ];
 
 export const WEAPON_TIERS = [
@@ -170,7 +171,7 @@ export const SQUAD_ROSTER = [
   { id: 's12', role: 'SNP', name: 'Duarte "Sombra"', hp: 95, maxHp: 95, ammo: 60, maxAmmo: 60, fireRate: 0.95, damage: 125, range: 38, speed: MARCH.SNP, spread: 0.008, noise: 0.92, x: 13.8, y: 4.5, z: 12.8, isElevated: true, postId: 'post-se', stance: 'hold' },
 ];
 
-// 11 arquetipos de zombi
+// Arquetipos de infectado y jefes de campaña
 export const ZOMBIE_TYPES = {
   walker:   { hp: 122,  speed: 3.24, dmg: 12, bDmg: 11, scale: 1.00, color: 0x5c6661, eyeColor: 0xcfe8c8, label: 'Caminante' },
   runner:   { hp: 78,   speed: 5.25, dmg: 15, bDmg: 10, scale: 0.94, color: 0x7e423d, eyeColor: 0xff8f78, label: 'Corredor' },
@@ -183,6 +184,18 @@ export const ZOMBIE_TYPES = {
   hurler:   { hp: 215,  speed: 2.9, dmg: 15, bDmg: 28, scale: 1.22, range: 27, hurlCooldown: 4.2, color: 0x4b5c42, eyeColor: 0xd9ff66, label: 'Lanzador' },
   amalgam:  { hp: 2200, speed: 2.75, dmg: 46, bDmg: 75, scale: 2.05, color: 0x441c2c, eyeColor: 0xff2f6d, label: 'Coloso' },
   rat:      { hp: 30,   speed: 5.95,  dmg: 7,  bDmg: 4,  scale: 0.44, lowProfile: true, jumpHeight: 0.72, color: 0x3b2c2a, eyeColor: 0xff3b2f, label: 'Ratita' },
+  armored:  { hp: 270, speed: 2.85, dmg: 18, bDmg: 20, scale: 1.09, color: 0x364b68, eyeColor: 0x9deaff, label: 'Blindado' },
+  climber:  { hp: 148, speed: 4.77, dmg: 21, bDmg: 10, scale: .92, color: 0xd29042, eyeColor: 0xffd184, label: 'Trepador' },
+  bloated:  { hp: 255, speed: 2.71, dmg: 16, bDmg: 20, scale: 1.16, color: 0xbec94c, eyeColor: 0xe9ff8a, label: 'Hinchado' },
+  digger:   { hp: 177, speed: 3.78, dmg: 18, bDmg: 28, scale: 1.01, color: 0xa36837, eyeColor: 0xffcd38, label: 'Excavador' },
+  hound:    { hp: 83, speed: 6.85, dmg: 13, bDmg: 9, scale: .96, lowProfile:true, color: 0x8e482f, eyeColor: 0xff6354, label: 'Sabueso' },
+  stalker:  { hp: 112, speed: 4.55, dmg: 23, bDmg: 12, scale: .95, color: 0x54557a, eyeColor: 0xd395ff, label: 'Acechador' },
+  plague:   { hp: 208, speed: 3.08, dmg: 14, bDmg: 10, scale: 1.01, color: 0x298575, eyeColor: 0x70ff8a, label: 'Pestilente' },
+  demolisher:{ hp: 455, speed: 2.84, dmg: 16, bDmg: 95, scale: 1.32, color: 0xdf662e, eyeColor: 0xff9421, label: 'Demoledor' },
+  carrier:  { hp: 239, speed: 3.28, dmg: 12, bDmg: 14, scale: 1.11, color: 0xad4870, eyeColor: 0xff8ad3, label: 'Portador' },
+  warden:   { hp: 4600, speed: 2.65, dmg: 36, bDmg: 77, scale: 2.06, color: 0xb9c6bf, eyeColor: 0x4effe3, label: 'Celador', boss:true },
+  docker:   { hp: 6800, speed: 2.66, dmg: 39, bDmg: 90, scale: 2.22, color: 0xed9b23, eyeColor: 0xffda23, label: 'Estibador', boss:true },
+  colonel:  { hp: 9500, speed: 2.64, dmg: 45, bDmg: 117, scale: 2.43, color: 0x883b45, eyeColor: 0xff1a39, label: 'Coronel', boss:true },
 };
 
 // 5 niveles masivos: 187, 280, 380, 490, 610 infectados (+ ratitas de cadáveres grandes)
@@ -256,6 +269,18 @@ export const WAVES = [
 ];
 
 export const BARKS = {
+  bus:['¡Diecisiete personas en ese autobús!', '¡Hay alguien pidiendo ayuda en el autobús!'],
+  ambulance:['Esa ambulancia necesita escolta hasta el paso.'],
+  relief:['¡Una radio del ejército! A ver si nos oyen.'],
+  crash:['¡Cayó el helicóptero! Salvemos la carga.'],
+  turn:['¡Han cambiado de calle! ¡Cubrid el flanco!'],
+  rain:['¡Con esta cortina de agua no veo nada!'],
+  collapse:['¡Cuidado con esa fachada!'],
+  breach:['¡Alejaos del escape de gas!'],
+  aidDone:['¡Ya está, Central!', 'Todo en orden por aquí.'],
+  giant:['¡Es enorme! Marcadlo y rodeadlo.'],
+  rumble:['¡Vibra el suelo! ¡Soldad el túnel!'],
+  ambush:['¡Cuidad la espalda! Hay algo entre las sombras.'],
   // Each response matches the line at the same index.
   standBy: ['¿Alguien ha visto mi café?', '¿Qué pedisteis para desayunar?', 'Al salir de aquí invito yo.', '¿Alguien lleva algo de comer?', '¿Esto cuenta como horas extra?', '¿Quién aparcó el autobús?', '¿He cerrado el coche?', '¿Seguro que este es el atajo?'],
   standByReply: ['En la torreta. Se mantiene caliente.', 'Lo que sea, pero sin sesos.', 'Hay doce testigos. Que conste.', 'En el puente tienen churros. Dicen.', 'Ficha al llegar al puente.', 'Espero que le quiten puntos.', 'Creo que se lo han llevado puesto.', 'El GPS acaba de dimitir.'],

@@ -1,8 +1,8 @@
-// Ejecutar con node scripts/combat.mjs [nombre] [intervalos] [factor CPU]. Usa Chrome local, sin ventana ni sonido externo.
+// Ejecutar con node scripts/combat.mjs [nombre] [intervalos] [factor CPU] [mapa] [220|650].
 // Cada resolución abre una pestaña independiente, espera a la carga y ejecuta 75 fotogramas
 // de combate antes de medir los intervalos de requestAnimationFrame. Sin capturas durante la medición.
-// La simulación y el HUD corren a velocidad 1×. Se repone la horda por la avenida norte para
-// mantener la carga al morir enemigos. El informe indica vivos, instancias dibujadas y reposición.
+// La simulación y el HUD corren a velocidad 1×. El informe indica vivos, instancias y reposición.
+// La carga original de 220 usa la avenida norte. La del límite se reparte entre los accesos.
 import puppeteer from 'puppeteer-core';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -10,11 +10,15 @@ import { serve } from './serve.mjs';
 
 const label = process.argv[2] || 'combate';
 if (!/^[\w-]+$/.test(label)) throw Error('Nombre no válido');
+const map = process.argv[5] || 'encrucijada';
+if(!['encrucijada','cibeles','cordon'].includes(map))throw Error('Mapa de carga no válido');
 const out = fileURLToPath(new URL('../verify/' + label + '/', import.meta.url));
 await mkdir(out, { recursive:true });
 const { server, url } = await serve(0, true);
-const settings = { seed:39103, warmup:75, frames:Number(process.argv[3] || 120), droneAt:8, napalmAt:36, target:220,
-  minAverage:200, minAlive:180, minShare:.95 };
+const target=Number(process.argv[6]||220);
+if(![220,650].includes(target))throw Error('La horda de carga debe tener 220 o 650 infectados');
+const settings = { map, seed:39103, warmup:75, frames:Number(process.argv[3] || 120), droneAt:8, napalmAt:36, target,
+  minAverage:target===650?600:200, minAlive:target===650?560:180, minShare:.95 };
 if (!Number.isInteger(settings.frames) || settings.frames<120) throw Error('Se requieren al menos 120 fotogramas');
 settings.cpuSlowdown = Number(process.argv[4] || 1);
 if (!(settings.cpuSlowdown >= 1 && settings.cpuSlowdown <= 10)) throw Error('Factor de CPU no válido');
@@ -23,7 +27,9 @@ const report = { settings, runs:[] };
 async function benchmark({ seed, warmup, frames, droneAt, napalmAt, target, minAverage, minAlive, minShare }) {
   const { w, scene:s, audio } = window.qa;
   const sim = await import('./src/sim/world.js');
-  const { COSTS, ZOMBIE_TYPES } = await import('./src/config.js');
+  const { dispatch } = await import('./src/sim/support.js');
+  const { navigatorFor, placeOnStreet } = await import('./src/sim/navigation.js');
+  const { COSTS, ZOMBIE_TYPES, MAX_ZOMBIES } = await import('./src/config.js');
   const gpu = s.renderer.getContext();
   const ext = gpu.getExtension('WEBGL_debug_renderer_info');
   const info = s.renderer.info;
@@ -55,6 +61,7 @@ async function benchmark({ seed, warmup, frames, droneAt, napalmAt, target, minA
       }
     }
     for (const p of s.burst.live) ensureFinite('particle',p);
+    if(w.op)for(const obj of [w.op,...w.op.nodes,...w.op.assets,...w.op.hazards,...w.op.forts])ensureFinite('op',obj);
     for (const m of s.horde.batches) {
       const matrix = m.instanceMatrix.array.subarray(0,m.count*16);
       assert(matrix.every(Number.isFinite), 'Matriz de instancia no finita');
@@ -72,11 +79,18 @@ async function benchmark({ seed, warmup, frames, droneAt, napalmAt, target, minA
   assert(audio.loadedCount === audio.totalCount && audio.enabled, 'Faltan muestras de audio');
   assert(!s.models.failed.size, 'Faltan modelos');
   assert(w.started && !w.ended && visibility(), 'No se inició el juego con el HUD completo');
-  const roster = { walker:98, runner:48, brute:7, hazmat:6, spitter:9, crawler:25, screamer:4,
-    charger:5, hurler:5, amalgam:2, rat:11 };
+  const roster = { walker:74, runner:48, brute:7, hazmat:6, spitter:9, crawler:25, screamer:4,
+    charger:5, hurler:5, amalgam:2, rat:11, armored:3, climber:2, bloated:2, digger:2, hound:4, stalker:2,
+    plague:2, demolisher:2, carrier:2, warden:1, docker:1, colonel:1 };
+  // En la medición del límite se conserva un solo ejemplar de cada jefe.
+  if(target===650){
+    assert(target===MAX_ZOMBIES,'El límite de la simulación ha cambiado');
+    for (const [type,n] of Object.entries(roster))if(!ZOMBIE_TYPES[type].boss)roster[type]=n*3;
+    roster.walker-=4;
+  }
   const kinds = Object.entries(roster).flatMap(([type,n])=>Array(n).fill(type));
   assert(kinds.length===target && Object.keys(ZOMBIE_TYPES).every(type=>roster[type]>0),'Plantilla de estrés incompleta');
-  // 47 es coprimo con 220. Intercalar sin concentrar un único arquetipo por fila.
+  // Intercalar sin concentrar un único arquetipo por fila.
   const kindAt = i => kinds[i*47%kinds.length];
   let spawned = 0;
   function setup() {
@@ -88,23 +102,39 @@ async function benchmark({ seed, warmup, frames, droneAt, napalmAt, target, minA
     w.speed = 1;
     w.supplies = Math.max(w.supplies, 2*COSTS.turret+COSTS.drone+COSTS.airstrike);
     s.camYaw = 0.44;
-    s.camDist = 64;
-    s.camTarget.set(0,0,3);
+    s.camDist = target===650?85:64;
+    s.camTarget.set(0,0,target===650?-8:3);
     s.customCamHeight = false;
     assert(sim.deployTurret(w, -6.5, 8, -8, -9) && sim.deployTurret(w, 6, 8, 8, -9), 'Fallo en el despliegue');
     w.phase = 'active';
+    if(w.op){
+      w.supplies+=450;
+      for(const [type,x,z] of [['light',-9,13],['wire',8,3],['humvee',1,11],['ambulance',-5,16],['gunship',14,3]]){
+        const error=dispatch(w,type,{x,z});
+        assert(!error,type+' · '+error);
+      }
+    }
     for (let i=0; i<target; i++) {
       const col = i%22, row = Math.floor(i/22);
       const x = (col - 10.5)*1.12 + Math.random()*.26;
       const z = 5.2 - row*1.52 + Math.random()*.22;
-      sim.spawnZombie(w, kindAt(i), x, z);
+      const enemy=sim.spawnZombie(w, kindAt(i), x, z);
+      if(w.op)placeOnStreet(navigatorFor(w,'infected'),enemy);
     }
-    assert(live()===target && new Set(w.zombies.map(z=>z.type)).size===11,'No se desplegaron los 11 tipos');
+    assert(live()===target && new Set(w.zombies.map(z=>z.type)).size===23,'No se desplegaron los 23 tipos');
     spawned = 0;
   }
+  const entrances=w.mapDef.spawnZones.filter(f=>f.minZ<10);
   function reinforce(count) {
     for (let i=count; i<target; i++) {
-      sim.spawnZombie(w, kindAt(spawned), -10 + (spawned%19)*1.08, -12-Math.floor(spawned/19)%4);
+      // Reponer centenares sobre el mismo parche de napalm encadena explosiones
+      // en el punto de creación y vacía el tramo que se pretende medir.
+      const lane=target===650&&entrances[spawned%entrances.length];
+      const x=lane?lane.minX+(lane.maxX-lane.minX)*Math.random():-10+(spawned%19)*1.08;
+      const z=lane?lane.minZ+(lane.maxZ-lane.minZ)*Math.random():-12-Math.floor(spawned/19)%4;
+      const enemy=sim.spawnZombie(w, kindAt(spawned), x, z);
+      if(!enemy)break; // Al límite puede faltar un paso para retirar los cuerpos.
+      if(w.op)placeOnStreet(navigatorFor(w,'infected'),enemy);
       spawned++;
     }
   }
@@ -127,6 +157,7 @@ async function benchmark({ seed, warmup, frames, droneAt, napalmAt, target, minA
   audit();
   const initial = {
     alive:live(), drawn:drawn(), distinct:new Set(w.zombies.filter(z=>z.alive).map(z => z.type)).size, roster,
+    map:w.mapId, supports:w.op?.assets.map(a=>a.type), forts:w.op?.forts.map(a=>a.type),
     ammo:ammo(), belts:belts(), kills:w.kills, simTime:round(w.time), memory:memory(),
   };
   const windows = [];
@@ -185,7 +216,7 @@ async function benchmark({ seed, warmup, frames, droneAt, napalmAt, target, minA
     elapsedMs:round(elapsed), fps:round(1000*frames/elapsed), p95Ms:round(sorted[Math.ceil(.95*frames)-1]),
     p50Ms:round(sorted[Math.ceil(.5*frames)-1]), worstMs:round(sorted.at(-1)), over33ms:times.filter(t=>t>33.333).length,
     slowFrames, range, observedFrames:{ samples:frames, tracers:shots, drone, explosion:explosions,
-      atLeast180:above, atLeast180Pct:round(100*above/frames) }, populationOK, peakParticles,
+      ['atLeast'+minAlive]:above, ['atLeast'+minAlive+'Pct']:round(100*above/frames) }, populationOK, peakParticles,
   };
   audit();
   result.finite = true;
@@ -208,10 +239,11 @@ async function benchmark({ seed, warmup, frames, droneAt, napalmAt, target, minA
   for (let i=0; i<5; i++) await rAF();
   audit();
   result.retry = w.phase==='prep' && !w.zombies.length && !drawn() && !w.drones.length &&
-    !w.explosions.length && !w.tracers.length && !w.debris.length && w.turrets.length===1 && visibility();
+    !w.explosions.length && !w.tracers.length && !w.debris.length && w.turrets.length===1 && visibility() &&
+    (!w.op || (!w.op.assets.length && !w.op.forts.length && !w.op.hazards.length));
   result.postRetry = memory();
-  result.validLoad = result.hud && initial.distinct===11 && populationOK && range.alive.max<=250 &&
-    range.drawn.avg>=180 && result.final.simSeconds>0 && result.final.soldierShots>0 && result.final.turretShots>0 &&
+  result.validLoad = result.hud && initial.distinct===23 && populationOK && range.alive.max<=Math.min(MAX_ZOMBIES,target+30) &&
+    range.drawn.avg>=minAlive && result.final.simSeconds>0 && result.final.soldierShots>0 && result.final.turretShots>0 &&
     shots>0 && drone>0 && droneShots>0 && explosions>0 && peakParticles>0 &&
     result.webgl.error===gpu.NO_ERROR && !result.webgl.contextLost;
   return result;
@@ -252,6 +284,10 @@ try {
       if (errors.length) throw Error('Falló la carga de la escena');
       await page.waitForFunction(() => window.qa?.scene.modelsLoaded && !document.getElementById('btn-start').disabled, { timeout:30000 });
       await page.click('#btn-start');
+      if (map!=='encrucijada'){
+        await page.evaluate(({map,seed})=>window.__CORDON_CERO__.setMap(map,seed),settings);
+        await page.waitForFunction(id=>window.qa?.w.mapId===id&&window.qa.scene.modelsLoaded,{},map);
+      }
       if (settings.cpuSlowdown > 1) await page.emulateCPUThrottling(settings.cpuSlowdown);
       Object.assign(run, await page.evaluate(benchmark, settings));
     } catch (e) {

@@ -23,7 +23,10 @@ import {
   BARKS,
 } from '../config.js';
 import { getMapDef } from '../maps.js';
+import { defaultTeam } from '../career.js';
+import { tankFull } from './tools.js';
 import { difficultyId, pressure, waveCounts, planRaids } from './difficulty.js';
+import { beginOperation, operationWave, frontZone } from './operation.js';
 import { speak } from './dialogue.js';
 import { handsOccupied, eyeHeight, fpvHitHeight } from './fpv.js';
 import { barricadeThickness, navigatorFor, placeOnStreet, pushOutside, vehicleFootprint, segmentInFootprint } from './navigation.js';
@@ -343,6 +346,7 @@ function buildSoldierObject(spec, id, weaponTier = 1) {
 
 function cloneForCheckpoint(world) {
   return {
+    op: world.op ? structuredClone(world.op) : null,
     difficulty: world.difficulty,
     priority: world.priority,
     mapId: world.mapId || 'encrucijada',
@@ -354,6 +358,7 @@ function cloneForCheckpoint(world) {
     bridgeHp: world.bridgeHp,
     kills: world.kills,
     civsSaved: world.civsSaved,
+    replacements: world.replacements,
     civsTotal: world.civsTotal,
     civilians: world.civilians.filter(c=>c.alive && !c.saved).map(c=>({...c,escorted:false,escortId:null})),
     barricadesBuilt: world.barricadesBuilt,
@@ -392,6 +397,7 @@ function cloneForCheckpoint(world) {
         headshots: s.headshots || 0,
         lowHpRetreat: false,
         persona: s.persona ? { ...s.persona } : computeSoldierPersona(s.id, s.role),
+        directive:s.directive ? {...s.directive}:null,
         order: s.order ? { ...s.order, ...(s.order.source ? { source: s.order.source } : {}) } : null,
         selected: false,
       };
@@ -418,7 +424,7 @@ export function saveLevelCheckpoint(world) {
   world.levelCheckpoint = cloneForCheckpoint(world);
 }
 
-export function createInitialWorld(mapId = 'encrucijada', seed = null, difficulty) {
+export function createInitialWorld(mapId = 'encrucijada', seed = null, difficulty, options = null) {
   const mapDef = getMapDef(mapId, seed);
   const helipad = mapDef.helipad || KEY_LOCATIONS.helipad;
   const truckSpawn = mapDef.truckSpawn || KEY_LOCATIONS.truckSpawn;
@@ -441,6 +447,7 @@ export function createInitialWorld(mapId = 'encrucijada', seed = null, difficult
   ];
 
   const world = {
+    op:null,
     difficulty: difficultyId(difficulty),
     priority: 'auto',
     mapId: mapDef.id,
@@ -460,6 +467,7 @@ export function createInitialWorld(mapId = 'encrucijada', seed = null, difficult
     maxBridgeHp: 100,
     kills: 0,
     civsSaved: 0,
+    replacements: 0,
     civsTotal: 0,
     barricadesBuilt: 0,
     cratesDelivered: 0,
@@ -601,7 +609,10 @@ export function createInitialWorld(mapId = 'encrucijada', seed = null, difficult
 
   // Inicializar pelotón (12 especialistas, dos de ellos francotiradores)
   for (const s of mapRoster) {
-    world.soldiers.push(buildSoldierObject(s, s.id));
+    // La avenida de partida rápida trae a Bravo. En la campaña conserva a
+    // Prieto, con su arma y su progreso, en el mismo punto del despliegue.
+    const regular=options && s.id==='s4' && s.role==='HVY' ? SQUAD_ROSTER.find(u=>u.id===s.id) : null;
+    world.soldiers.push(buildSoldierObject(regular?{...regular,x:s.x,z:s.z}:s, s.id));
   }
 
   // Barricadas iniciales tácticas definidas por el mapa
@@ -680,6 +691,7 @@ export function createInitialWorld(mapId = 'encrucijada', seed = null, difficult
   if (intro[1]) pushRadio(world, intro[1], 'white');
 
   // Guardar checkpoint limpio del NIVEL 1
+  beginOperation(world,options,seed);
   planRaids(world);
   saveLevelCheckpoint(world);
 
@@ -715,6 +727,11 @@ export function restartCurrentLevel(world) {
   const tankGoal = mapDef.tankGoal || { x: -1, z: 6 };
 
   world.difficulty = cp.difficulty;
+  world.op = cp.op ? structuredClone(cp.op) : null;
+  if(world.op)world.op.intro=null;
+  // Los atacantes no se restauran al reintentar. Tampoco sus efectos
+  // vinculados, que podrían bloquear la apertura de un túnel nuevo.
+  if(world.op)world.op.hazards=world.op.hazards.filter(h=>!['tunnel','shock','hook'].includes(h.type));
   world.priority = cp.priority;
   world.mapId = mapId;
   world.layoutSeed = mapDef.layoutSeed ?? layoutSeed;
@@ -733,16 +750,17 @@ export function restartCurrentLevel(world) {
   world.bridgeHp = Math.max(world.maxBridgeHp || 100, cp.bridgeHp);
   world.kills = cp.kills;
   world.civsSaved = cp.civsSaved;
+  world.replacements = cp.replacements;
   world.civsTotal = cp.civsTotal;
   world.barricadesBuilt = cp.barricadesBuilt;
   world.cratesDelivered = cp.cratesDelivered;
   world.gratesWelded = cp.gratesWelded;
   world.powerRestores = cp.powerRestores;
   world.waveIndex = cp.waveIndex;
-  world.level = cp.waveIndex + 1;
+  world.level = world.op?.round||cp.waveIndex+1;
   world.weaponTier = cp.weaponTier || 1;
   world.focusTargetId = null;
-  const wave = WAVES[world.waveIndex];
+  const wave = operationWave(world);
   world.phase = 'prep';
   world.phaseTimer = wave.prep;
   world.spawnQueue = [];
@@ -906,6 +924,7 @@ export function restartCurrentLevel(world) {
       panicTimer: 0,
       carryingCrate: false,
       order: null,
+      directive:s.directive?{...s.directive,next:0}:null,
       selected: false,
       fireCooldown: 0,
       reloadTimer: 0,
@@ -981,7 +1000,8 @@ export function restartCurrentLevel(world) {
   world.muzzleFlashes = [];
   world.bubbles = [];
   world.pendingEvents = [];
-  world.aarFrames = [];
+  // Mantener las oleadas superadas en la repetición y descartar el intento fallido.
+  world.aarFrames = world.aarFrames.filter(f=>f.wave<wave.num&&f.t<=cp.time);
   world.aarTimer = 0;
 
   planRaids(world);
@@ -1149,6 +1169,19 @@ export function killZombie(world, z, killerSoldier = null) {
   world.kills++;
   if (killerSoldier) killerSoldier.kills++;
   if (world.focusTargetId === z.id) world.focusTargetId = null;
+  if(world.op&&z.boss){
+    world.op.bossDefeated=true;
+    world.supplies+=70;
+    pushRadio(world,z.boss+' abatido · +70','cyan');
+    pushEvent(world,'deploy',{x:z.x,z:z.z});
+  }
+  if(world.op&&z.type==='bloated'){
+    world.op.hazards.push({x:z.x,z:z.z,type:'gas',r:4.7,left:7,tick:0});
+    pushEvent(world,'scream',{x:z.x,z:z.z});
+  }
+  if(z.type==='carrier'&&!z.fused){
+    for(let i=0;i<3;i++)spawnZombie(world,i?'rat':'crawler',z.x+Math.sin(i*2),z.z+Math.cos(i*2));
+  }
   addBloodDecal(world, z.x, z.z, z.type);
   pushEvent(world, 'blood', {
     x: z.x,
@@ -1189,7 +1222,8 @@ export function addBarricadeSegment(world, x1, z1, x2, z2, built = 0.0, countCos
   const isConcrete = kind === 'concrete';
   const normKind = isBunker ? 'bunker' : (isConcrete ? 'concrete' : 'sandbag');
   const cost = (isBunker || isConcrete) ? COSTS.concreteWall : COSTS.barricadeSegment;
-  const maxHp = isBunker ? 460 : (isConcrete ? 400 : 140);
+  const maxHp = (isBunker ? 460 : (isConcrete ? 400 : 140)) *
+    (world.soldiers.some(s=>s.alive&&s.role==='ING'&&s.branch===1)?1.25:1);
   const startHp = built >= 1 ? maxHp : (isBunker ? 180 : (isConcrete ? 140 : 45));
   const steps = Math.max(1, Math.round(len / 2.2));
   let added = 0;
@@ -1334,7 +1368,7 @@ export function placeMinefield(world, x, z) {
       x: mx,
       z: mz,
       radius: 1.55,
-      blastRadius: 4.8,
+      blastRadius: world.soldiers.some(s=>s.alive&&s.role==='ING'&&s.branch===0)?6:4.8,
       damage: 190,
       armed: true,
       armTimer: 0.45,
@@ -1488,14 +1522,22 @@ export function recruitSoldier(world, role = 'FUS', x = null, z = null, free = f
     resolveObstaclePush(world, pos, 0.65);
   }
 
-  // Si el array ya alcanzó el tope (incluyendo bajas), sustituir una baja para mantener tope exacto
+  // La tarjeta se reutiliza, pero el parte y el expediente conservan la baja.
   if (world.soldiers.length >= COSTS.maxSoldiers) {
     const deadIdx = world.soldiers.findIndex((s) => !s.alive);
-    if (deadIdx >= 0) world.soldiers.splice(deadIdx, 1);
+    if (deadIdx >= 0) {
+      const [lost] = world.soldiers.splice(deadIdx, 1);
+      world.replacements++;
+      if (world.op?.mode==='story'&&SQUAD_ROSTER.some(s=>s.id===lost.id)) {
+        const {id,name,role,reserve,kills,headshots,healXP,revives,welds,reloadsDone}=lost;
+        world.op.fallen[id]={id,name,role,reserve,kills,headshots,healXP,revives,welds,reloadsDone,alive:false};
+      }
+    }
   }
 
   const tierSpec = getWeaponTierSpec(world.weaponTier);
-  const surname = pick(RECRUIT_NAMES);
+  const taken = new Set(world.soldiers.map(s=>s.name.split(' "')[0].split(' ').at(-1)));
+  const surname = pick(RECRUIT_NAMES.filter(name=>!taken.has(name)));
   const prefixMap = {
     SNP: 'Franco',
     HVY: 'Art.',
@@ -1545,6 +1587,10 @@ export function recruitSoldier(world, role = 'FUS', x = null, z = null, free = f
   );
 
   if (!free) world.supplies -= cost;
+  // Repartir los refuerzos sin cambiar las asignaciones del jugador.
+  const sizes=[0,0,0];
+  for(const s of world.soldiers)if(s.alive)sizes[s.team??defaultTeam(s)]++;
+  soldier.team=sizes.indexOf(Math.min(...sizes));
   world.soldiers.push(soldier);
   pushEvent(world, 'recruit', { x: soldier.x, y: soldier.y, z: soldier.z, role: cleanRole, id: soldier.id, free });
   pushBubble(world, soldier, BARKS.recruit, 'cyan', 2.4, 2);
@@ -1598,6 +1644,21 @@ export function throwGrenade(world, x, z) {
   return true;
 }
 
+// La IA y el tirador manual comparten efectos de equipo y ángulo del blindaje.
+export function shotModifier(s,z) {
+  if(s.kit==='fire')z.burnTimer=Math.max(z.burnTimer,2.4);
+  if(s.firePolicy==='suppress'||(s.role==='MG'&&s.branch===1)){
+    z.slowTimer=Math.max(z.slowTimer,1.4);
+    z.slowMult=Math.min(z.slowMult,.58);
+  }
+  const front=(s.x-z.x)*Math.cos(z.angle)+(s.z-z.z)*Math.sin(z.angle);
+  let mult=1;
+  if(z.type==='armored'&&front>0&&s.kit!=='armor'&&s.role!=='EXO')mult*=.23;
+  if(z.boss&&z.shield&&s.kit!=='armor'&&front>0)mult*=.18;
+  if(s.role==='SNP'&&s.branch===1&&z.type!=='walker'&&z.type!=='runner')mult*=1.35;
+  return mult;
+}
+
 export function fireFpvShot(world, soldier, dirX, dirZ, pitch = 0) {
   if (!world.started || world.ended || world.speed <= 0 || handsOccupied(soldier)) {
     return { fired: false, reason: 'unavailable' };
@@ -1631,7 +1692,7 @@ export function fireFpvShot(world, soldier, dirX, dirZ, pitch = 0) {
   const isSniper = soldier.role === 'SNP' || soldier.role === 'EXO';
   const isTac = soldier.role === 'TAC';
   const isPyro = soldier.role === 'PYRO';
-  const isHvy = soldier.role === 'HVY';
+  const isHvy = soldier.role === 'HVY'||soldier.kit==='launcher';
   soldier.angle = Math.atan2(dz, dx);
   soldier.ammo = Math.max(0, soldier.ammo - 1);
   soldier.fireCooldown = Math.max(0.08, (1 / soldier.fireRate) * (isSniper ? 0.85 : 0.72));
@@ -1667,7 +1728,7 @@ export function fireFpvShot(world, soldier, dirX, dirZ, pitch = 0) {
   // Buscar impactos de zombis a lo largo del rayo (francotirador perfora hasta 2)
   const hits = [];
   for (const zm of world.zombies) {
-    if (!zm.alive) continue;
+    if (!zm.alive||zm.under) continue;
     const rx = zm.x - soldier.x;
     const rz = zm.z - soldier.z;
     const proj = rx * dx + rz * dz;
@@ -1743,7 +1804,7 @@ export function fireFpvShot(world, soldier, dirX, dirZ, pitch = 0) {
       const h = hits[i];
       const zm = h.zm;
       const mult = i === 0 ? 1.0 : 0.72;
-      zm.hp -= damage * mult;
+      zm.hp -= damage * mult * shotModifier(soldier,zm);
       zm.hitFlash = 0.2;
       zm.x += dx * (isSniper ? 0.45 : 0.18);
       zm.z += dz * (isSniper ? 0.45 : 0.18);
@@ -1758,7 +1819,7 @@ export function fireFpvShot(world, soldier, dirX, dirZ, pitch = 0) {
     }
     if (isHvy && soldier.splash > 0) {
       for (const zm of world.zombies) {
-        if (!zm.alive) continue;
+        if (!zm.alive || zm.under) continue;
         const d = Math.hypot(endX - zm.x, endY - (zm.y || 0) - 0.85, endZ - zm.z);
         if (d > 0.1 && d <= soldier.splash) {
           zm.hp -= damage * 0.55 * (1 - d / (soldier.splash * 1.15));
@@ -1800,7 +1861,7 @@ export function fireFpvShot(world, soldier, dirX, dirZ, pitch = 0) {
     life: 0.08,
     power: isSniper ? 2.6 : 1.9,
   });
-  addNoise(world, soldier.x, soldier.z, soldier.noise * 0.32);
+  addNoise(world, soldier.x, soldier.z, (soldier.noise||.5) * 0.32*(soldier.kit==='silent'?.2:1));
   if (hitBarrel && (hits.length === 0 || barrelDist < hits[0].proj)) {
     pushEvent(world, 'hit', { x: endX, z: endZ, metal: true });
   } else if (hitCount > 0) {
@@ -1851,7 +1912,7 @@ export function callSupplyTruck(world) {
 }
 
 export function callTank(world, free = false) {
-  if (!world.tank) return false;
+  if (!world.tank || (!free&&tankFull(world.tank))) return false;
   if (!free && world.supplies < COSTS.tank) {
     pushRadio(world, `Necesitas ${COSTS.tank} de suministro para el tanque CENTAURO-1.`, 'amber');
     return false;
@@ -2158,7 +2219,7 @@ export function triggerExplosion(world, x, z, radius, damage, fire = false, even
   }
 
   for (const zmb of world.zombies) {
-    if (!zmb.alive) continue;
+    if (!zmb.alive||zmb.under) continue;
     const d = dist(x, z, zmb.x, zmb.z);
     if (d <= radius) {
       const falloff = 1 - (d / radius) * 0.65;
@@ -2268,7 +2329,10 @@ export function spawnZombie(world, type, x, z, raider = false) {
     vx: 0,
     vz: 0,
     angle: Math.PI / 2,
-    hp: maxHp * (0.9 + Math.random() * 0.25),
+    hp: spec.boss ? maxHp : maxHp * (0.9 + Math.random() * 0.25),
+    boss:spec.boss?spec.label:null,
+    stage:spec.boss?1:0,
+    hidden:!!world.op&&type==='stalker',
     maxHp,
     speed: spec.speed * p.speed * randRange(0.88, 1.14),
     dmg: spec.dmg,
@@ -2302,6 +2366,7 @@ export function spawnZombie(world, type, x, z, raider = false) {
     walkPhase: Math.random() * Math.PI * 2,
     hitFlash: 0,
   });
+  return world.zombies.at(-1);
 }
 
 export function spawnCivilian(world, x, z) {
@@ -2452,7 +2517,7 @@ export function sendNextWaveNow(world) {
 }
 
 export function startWaveActive(world) {
-  const wave = WAVES[world.waveIndex];
+  const wave = operationWave(world);
   const spawnMult = world.mapDef?.zombieSpawnMult || 1.0;
   world.level = wave.num;
   world.phase = wave.extraction ? 'extraction' : 'active';
@@ -2472,11 +2537,12 @@ export function startWaveActive(world) {
 
   // Vanguardia inicial inmediata para que el combate arranque con masa zombi real
   const baseVanguard = [42, 60, 80, 105, 135][world.waveIndex] || 42;
-  const vanguard = Math.min(world.spawnQueue.length, Math.round(baseVanguard * spawnMult));
+  const vanguard = Math.min(world.spawnQueue.length, MAX_ZOMBIES-world.zombies.length,
+    Math.round(baseVanguard * spawnMult * (world.op?.pattern==='Estampida'?1.5:1)));
   const zones = world.mapDef?.spawnZones;
   for (let i = 0; i < vanguard; i++) {
     const type = world.spawnQueue.shift();
-    const zone = pickSpawnZone(zones);
+    const zone = frontZone(world) || pickSpawnZone(zones);
     const sx = randRange(zone.minX, zone.maxX);
     const sz = randRange(zone.minZ, zone.maxZ);
     spawnZombie(world, type, sx, sz);
@@ -2544,15 +2610,39 @@ export function formatClock(hourVal) {
 }
 
 export function recordAARFrame(world) {
-  if (world.aarFrames.length > 180) return;
+  // Mantener también el desenlace en Supervivencia. Tres enteros por
+  // infectado permiten registrar la horda entera a un cuarto de metro.
+  if (world.aarFrames.length >= 180) world.aarFrames.shift();
+  const o=world.op;
+  const infected=new Int16Array(world.zombies.length*3);
+  let write=0;
+  for(const z of world.zombies){
+    if(!z.alive||z.hidden||z.under)continue;
+    infected[write++]=Math.round(z.x*4);
+    infected[write++]=Math.round(z.z*4);
+    infected[write++]=z.boss?2:z.raider?1:0;
+  }
+  const coords=a=>[a.x,a.z];
   world.aarFrames.push({
     t: world.time,
-    wave: world.waveIndex + 1,
+    wave: o?.round || world.waveIndex + 1,
+    bridge: Math.ceil(world.bridgeHp), saved: world.civsSaved, kills: world.kills,
     power: world.power.online,
-    soldiers: world.soldiers.filter((s) => s.alive).map((s) => [Math.round(s.x), Math.round(s.z), s.downed ? 1 : 0]),
-    zombies: world.zombies.filter((z) => z.alive).slice(0, 140).map((z) => [Math.round(z.x), Math.round(z.z), z.type[0]]),
-    barricades: world.barricades.map((b) => [Math.round(b.x), Math.round(b.z)]),
-    flares: world.flares.map((f) => [Math.round(f.x), Math.round(f.z)]),
+    soldiers: world.soldiers.filter(s=>s.alive).map(s=>[s.x,s.z,s.downed?-1:s.team??defaultTeam(s)]),
+    civilians: world.civilians.filter(c=>c.alive&&!c.saved).map(coords),
+    zombies: infected.subarray(0,write),
+    barricades: world.barricades.filter(b=>b.hp>0).map(b=>[b.x,b.z,b.angle,b.length]),
+    vehicles: world.vehicles.map(v=>{
+      const {x,z,hw,hd,angle}=vehicleFootprint(v);
+      return [x,z,angle,2*hw,2*hd];
+    }),
+    flares: world.flares.map(coords),
+    armor: [...(o?.assets||[]),world.tank,world.truck].filter(v=>v&&v.active!==false&&v.hp!==0).map(coords),
+    turrets: world.turrets.filter(t=>t.alive!==false).map(coords),
+    grates: world.grates.filter(g=>g.open).map(coords),
+    goals: o?.nodes.map(n=>[n.x,n.z,n.done])||[],
+    aid: o?.aid?coords(o.aid):null,
+    lanes: o?.fronts.map(f=>[f.x,f.z,f.name,world.phase!=='prep'&&f.at<=o.elapsed])||[],
   });
 }
 

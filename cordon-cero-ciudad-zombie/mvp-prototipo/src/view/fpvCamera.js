@@ -11,7 +11,7 @@ export function updateFpvCamera(view, s, shake) {
   const down = action === 'down';
   const stunned = action === 'stun';
   const manual = !action && world.fpvAim?.id === s.id;
-  const scoped = !action && s.role === 'SNP';
+  const scoped = !action && (s.kit==='marksman'||s.role==='SNP'&&!['shotgun','launcher','heavy'].includes(s.kit));
   const now = world.time;
   const struggle = s.pinnedBy ? Math.sin(now * 11.5 + phase * 0.35) : 0;
   const dropping = down || stunned;

@@ -28,8 +28,15 @@ import { ZoomAudioEngine } from './audio/zoomAudio.js';
 import { CityScene } from './view/cityScene.js';
 import { TacticalHUD } from './view/hud.js';
 
-import { bindSettings, initialDifficulty } from './view/settings.js';
+import { bindSettings, initialDifficulty, rememberDifficulty } from './view/settings.js';
 import { planRaids, leadingRaider } from './sim/difficulty.js';
+import { MAPS } from './maps.js';
+import { campaignMenu } from './view/campaign.js';
+import { operationWave } from './sim/operation.js';
+import { orderPanel } from './view/orders.js';
+import { MISSIONS } from './operations.js';
+import { COMMANDS, command, clearDirective } from './sim/commands.js';
+import { SUPPORT, supportLock, dispatch } from './sim/support.js';
 
 let world = createInitialWorld('encrucijada', null, initialDifficulty());
 const viewport = document.getElementById('viewport');
@@ -121,11 +128,7 @@ const hud = new TacticalHUD({
     setTool(tool);
   },
   onSetStance: (stance) => {
-    const targets = getSelectedOrAll();
-    for (const s of targets) {
-      s.stance = stance;
-      if (stance === 'hold') giveOrder(s,null);
-    }
+    command(world,stance==='hold'?'hold':'clear');
   },
   onSelectSoldier: (id, additive) => {
     for (const s of world.soldiers) {
@@ -152,6 +155,34 @@ const hud = new TacticalHUD({
   },
 });
 
+const campaign=campaignMenu(audio,{
+  world:()=>world,
+  pause:pausePanel,
+  banner:(msg,ms)=>hud.showLevelBanner(msg,ms),
+  launch(id,difficulty,options){
+    rememberDifficulty(difficulty);
+    switchMapTo(id,null,difficulty,options);
+    if(!world.started)startGame();
+  }
+});
+const ending=document.getElementById('sector-ending');
+function skipScene(){
+  const film=world.op?.intro||world.op?.outro;
+  if(!film||world.ended)return;
+  film.skip=true;
+  world.speed=1;
+}
+ending.querySelector('button').onclick=skipScene;
+const orders=orderPanel({
+  world:()=>world,tool:setTool,banner:(message,ms)=>hud.showLevelBanner(message,ms),
+  locate(p){
+    if(!p)return;
+    setCameraMode('tactical');
+    scene.camTarget.set(p.x,0,p.z);
+    scene.camDist=Math.max(32,scene.camDist);
+    clampCamTarget();
+  }
+});
 bindSettings(() => world, {
   pause: pausePanel,
   map: (map,mode) => switchMapTo(map,null,mode),
@@ -201,11 +232,12 @@ function startGame() {
   hud.showGameUI();
   hud.setActiveTool('select');
   setCameraMode('tactical');
-  hud.showLevelBanner(`${world.mapDef?.shortName || 'Sector 04'} · NIVEL 1: ${WAVES[0].name}`);
+  hud.showLevelBanner(world.op ? world.mapDef.shortName+' · '+operationWave(world).name :
+    `${world.mapDef?.shortName || 'Sector 04'} · NIVEL 1: ${WAVES[0].name}`);
 }
 
-function switchMapTo(mapId, seed = null, difficulty = world.difficulty) {
-  const safeId = mapId === 'corredor' ? 'corredor' : 'encrucijada';
+function switchMapTo(mapId, seed = null, difficulty = world.difficulty, options = null) {
+  const safeId = Object.hasOwn(MAPS,mapId) ? mapId : 'encrucijada';
   const wasStarted = Boolean(world.started);
   if (document.pointerLockElement === dom) {
     document.exitPointerLock?.();
@@ -221,7 +253,7 @@ function switchMapTo(mapId, seed = null, difficulty = world.difficulty) {
   keys.clear();
 
   scene.dispose?.();
-  world = createInitialWorld(safeId, seed, difficulty);
+  world = createInitialWorld(safeId, seed, difficulty,options);
   scene = new CityScene(viewport, world);
   dom = scene.renderer.domElement;
   bindCanvasEvents(dom);
@@ -230,6 +262,8 @@ function switchMapTo(mapId, seed = null, difficulty = world.difficulty) {
   hudTime = -Infinity;
   aarShown = false;
   menuReady = false;
+  ending.hidden=true;
+  document.body.classList.remove('cc-ending');
   audio.setFpvMode?.(false);
   hud.setActiveMap?.(safeId);
   setTool('select');
@@ -241,7 +275,8 @@ function switchMapTo(mapId, seed = null, difficulty = world.difficulty) {
     setCameraMode('tactical');
     hud.setPauseState(false, false);
     const seedTag = world.layoutSeed ? ` · #${world.layoutSeed}` : '';
-    hud.showLevelBanner(`${world.mapDef?.name || safeId}${seedTag} · NIVEL 1: ${WAVES[0].name}`);
+    hud.showLevelBanner(world.op?world.mapDef.shortName+' · '+operationWave(world).name:
+      `${world.mapDef?.name || safeId}${seedTag} · NIVEL 1: ${WAVES[0].name}`);
   } else {
     hud.prepare(world, scene);
   }
@@ -249,6 +284,11 @@ function switchMapTo(mapId, seed = null, difficulty = world.difficulty) {
 }
 
 function isToolAllowed(tool, announce = false) {
+  if(SUPPORT[tool]){
+    const reason=supportLock(world,tool);
+    if(reason&&announce)hud.showLevelBanner(reason,1200);
+    return !reason;
+  }
   const blocked = toolLock(world,tool);
   if (announce && blocked) {
     pushRadio(world,blocked.reason,'amber');
@@ -282,6 +322,10 @@ function setTool(tool) {
   activeTool = tool;
   dragStart = null;
   hud.setActiveTool(tool);
+  if(COMMANDS[tool]||SUPPORT[tool]){
+    hud.el.toolBanner.textContent=COMMANDS[tool]?.[1]||SUPPORT[tool][2];
+    hud.el.toolBanner.classList.remove('hidden');
+  }
   scene.updatePreview(null);
 }
 
@@ -291,6 +335,8 @@ function getSelectedOrAll() {
 }
 
 function giveOrder(s,order) {
+  if(s.passenger)return;
+  if(s.directive)clearDirective(world,s);
   cancelDelivery(world,s);
   s.order=order;
   s.intentGoalX=order?.x ?? null;
@@ -433,7 +479,7 @@ function retryLevelNow() {
   hud.showGameUI();
   hud.buildSquadCards(world.soldiers);
   hud.setPauseState(false, false);
-  const waveDef = WAVES[Math.min(world.waveIndex, WAVES.length - 1)];
+  const waveDef = operationWave(world);
   hud.showLevelBanner(`REINTENTO · NIVEL ${waveDef.num}: ${waveDef.name}`);
 }
 
@@ -487,10 +533,15 @@ window.__CORDON_CERO__ = {
 
 // Teclado sin conflictos entre modos
 window.addEventListener('keydown', (e) => {
+  if(document.querySelector('dialog[open]')) return;
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
   if (hud.el.wikiModal.open || document.getElementById('settings').open || world.ended) return;
   if (!world.started && e.target.closest('button') && (e.key==='Enter'||e.key===' ')) return;
   const k = e.key.toLowerCase();
+  if(world.op?.intro||world.op?.outro){
+    if(['escape','enter',' '].includes(k)){e.preventDefault();skipScene()}
+    return;
+  }
   keys.add(k);
   if (world.started && (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'PageUp' || e.key === 'PageDown')) {
     e.preventDefault();
@@ -545,7 +596,10 @@ window.addEventListener('keydown', (e) => {
   }
 
   // Atajos en cámara Táctica / Libre
-  if (k === 'escape') setTool('select');
+  if (k === 'escape') {orders.close();setTool('select')}
+  else if (/^(Digit|Numpad)[567]$/.test(e.code)&&!e.repeat)orders.team(Number(e.code.at(-1))-5,e.shiftKey);
+  else if (k==='8'&&!e.repeat)orders.nextAlert();
+  else if (k==='l'&&!e.repeat)setTool('line');
   else if (k === 'i' && !e.repeat) cyclePriority();
   else if (k === 'x' && isToolAllowed('flare', true)) setTool('flare');
   else if (k === 'b' && isToolAllowed('barricade', true)) setTool('barricade');
@@ -564,9 +618,9 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'c') {
     for (const s of world.soldiers) s.selected = s.alive;
   } else if (k === 'z') {
-    for (const s of getSelectedOrAll()) s.stance = 'auto';
+    command(world,'clear');
   } else if (k === 'h') {
-    for (const s of getSelectedOrAll()) { s.stance = 'hold'; giveOrder(s,null); }
+    command(world,'hold');
   }
 });
 
@@ -632,7 +686,15 @@ function bindCanvasEvents(el) {
 
     if (e.button === 0) {
       if (!isToolAllowed(activeTool,true)) { setTool('select'); return; }
-      if (activeTool === 'barricade' || activeTool === 'concreteWall') {
+      if(SUPPORT[activeTool]){
+        const error=dispatch(world,activeTool,pt);
+        if(error)hud.showLevelBanner(error,1200);
+        else setTool('select');
+      }else if(COMMANDS[activeTool]&&activeTool!=='line'){
+        const error=command(world,activeTool,pt);
+        if(error)hud.showLevelBanner(error,1400);
+        else setTool('select');
+      }else if (activeTool === 'barricade' || activeTool === 'concreteWall'||activeTool==='line') {
         dragStart = { x: pt.x, z: pt.z };
         dragHover = dragStart;
       } else if (activeTool === 'turret') {
@@ -672,6 +734,7 @@ function bindCanvasEvents(el) {
           const d = dist(s.x, s.z, pt.x, pt.z);
           if (d < best) { best = d; picked = s; }
         }
+        if(!picked&&campaign.discover(pt,e,scene))return;
         if (picked) {
           for (const s of world.soldiers) {
             s.selected = s.id === picked.id ? (e.shiftKey ? !s.selected : true) : (e.shiftKey ? s.selected : false);
@@ -764,7 +827,11 @@ window.addEventListener('mousemove', (e) => {
     scene.updatePreview(null);
     return;
   }
-  if (activeTool === 'barricade' && dragStart) {
+  if(activeTool==='line'&&dragStart){
+    scene.updatePreview({type:'barricade',x1:dragStart.x,z1:dragStart.z,x2:pt.x,z2:pt.z,color:0x5de4ff,height:.35});
+  }else if(COMMANDS[activeTool]||SUPPORT[activeTool]){
+    scene.updatePreview({type:'ring',x:pt.x,z:pt.z,radius:2.5,color:0x4af5d5});
+  }else if (activeTool === 'barricade' && dragStart) {
     scene.updatePreview({ type: 'barricade', x1: dragStart.x, z1: dragStart.z, x2: pt.x, z2: pt.z, color: 0xf2b441, height: 1 });
   } else if (activeTool === 'concreteWall' && dragStart) {
     scene.updatePreview({ type: 'barricade', x1: dragStart.x, z1: dragStart.z, x2: pt.x, z2: pt.z, color: 0x59c8e8, height: 1.25 });
@@ -821,7 +888,11 @@ window.addEventListener('mouseup', (e) => {
   panDragging = false;
 
   if (dragStart && !isToolAllowed(activeTool,true)) { setTool('select'); return; }
-  if (activeTool === 'barricade' && dragStart && dragHover) {
+  if(activeTool==='line'&&dragStart){
+    const error=command(world,'line',dragStart,dragHover||dragStart);
+    hud.showLevelBanner(error||'Línea asignada',1000);
+    setTool('select');
+  }else if (activeTool === 'barricade' && dragStart && dragHover) {
     const added = addBarricadeSegment(world, dragStart.x, dragStart.z, dragHover.x, dragHover.z, 0.25, true);
     if (added > 0) {
       const eng = world.soldiers.find((s) => s.alive && !s.downed && s.role === 'ING');
@@ -849,13 +920,15 @@ window.addEventListener('mouseup', (e) => {
 });
 
 function assignWeldOrderAt(x, z) {
+  const ready=s=>s.alive&&!s.downed&&!s.pinnedBy&&!s.passenger&&!s.isElevated&&!s.draggingId;
   const unit =
-    world.soldiers.find((s) => s.alive && !s.downed && s.selected && s.role === 'ING') ||
-    world.soldiers.find((s) => s.alive && !s.downed && s.role === 'ING') ||
-    getSelectedOrAll().find((s) => !s.downed && !s.isElevated);
-  if (!unit) return;
+    world.soldiers.find((s) => s.selected && s.role === 'ING' && ready(s)) ||
+    world.soldiers.find((s) => s.role === 'ING' && ready(s)) ||
+    getSelectedOrAll().find(ready) || world.soldiers.find(ready);
+  if (!unit) {hud.showLevelBanner('Sin personal disponible para reparar',1200);return}
 
-  const grate = world.grates.find((g) => dist(g.x, g.z, x, z) < 5.2);
+  const grate = world.op?.hazards.find(h=>h.type==='tunnel'&&dist(h.x,h.z,x,z)<3.3) ||
+    world.grates.find((g) => dist(g.x, g.z, x, z) < 5.2);
   if (grate) {
     giveOrder(unit,{ type: 'weld', targetId: grate.id, source: 'player' });
     return;
@@ -872,6 +945,8 @@ function assignWeldOrderAt(x, z) {
 }
 
 function issueSmartRightClickOrder(x, z) {
+  const task=world.op&&[world.op.aid,...world.op.nodes].find(n=>n&&!n.done&&dist(x,z,n.x,n.z)<2.7);
+  if(task){orders.send(task);return}
   const barrel = world.barrels.find((b) => b.alive && dist(b.x, b.z, x, z) < 2.2);
   if (barrel) {
     barrel.alive = false;
@@ -978,7 +1053,7 @@ let menuReady = false;
 document.addEventListener('visibilitychange', () => {
   keys.clear();
   lastTs = performance.now();
-  if (document.hidden && world.started && !world.ended && world.speed>0) setPaused(true);
+  if (document.hidden && world.started && !world.ended && world.speed>0 && !world.op?.intro && !world.op?.outro) setPaused(true);
 });
 
 function frame(ts) {
@@ -995,7 +1070,7 @@ function frame(ts) {
     }
     return;
   }
-  updateCameraControls(rawDt);
+  if(!world.op?.intro&&!world.op?.outro)updateCameraControls(rawDt);
 
   if (world.started && !world.ended) {
     const fpv = scene.cameraMode === 'fpv';
@@ -1009,6 +1084,11 @@ function frame(ts) {
       scene.motion.capture(world.zombies);
       scene.motion.capture(world.soldiers);
       scene.motion.capture(world.civilians);
+      if(world.op){
+        scene.motion.capture(world.op.assets);
+        scene.motion.capture(world.op.nodes);
+        if(world.op.aid)scene.motion.capture([world.op.aid]);
+      }
       stepSimulation(world, SIM_DT);
       accumulator -= SIM_DT;
       steps++;
@@ -1105,6 +1185,20 @@ function frame(ts) {
       setTool('select');
     }
   }
+  const showing=(world.op?.intro||world.op?.outro)&&!world.ended;
+  if(Boolean(showing)===ending.hidden){
+    ending.hidden=!showing;
+    document.body.classList.toggle('cc-ending',!!showing);
+    if(showing){
+      keys.clear();
+      if(scene.cameraMode==='fpv')setCameraMode('tactical');
+      const m=MISSIONS[world.op.index];
+      ending.querySelector('strong').textContent=world.op.intro?m.place+' · '+m.hour:m.end;
+    }else if(!world.ended){
+      ending.querySelector('button').blur();
+      hud.showLevelBanner(operationWave(world).name);
+    }
+  }
   audio.tick(world.time, world);
   const alpha = world.speed===0 ? 1 : Math.min(1, accumulator / SIM_DT);
   scene.syncAndRender(rawDt * Math.min(2, world.speed), alpha);
@@ -1112,6 +1206,7 @@ function frame(ts) {
     hudTime = ts;
     hud.previousMode = scene.cameraMode;
     hud.update(world, scene, scene.getZoomT(), fpvSoldierId);
+    orders.update(world,scene);
   } else {
     if (scene.cameraMode === 'fpv') {
       const current = world.soldiers.find(s => s.id === fpvSoldierId);
@@ -1122,7 +1217,7 @@ function frame(ts) {
   if (world.ended && !aarShown) {
     aarShown = true;
     if (scene.cameraMode === 'fpv') setCameraMode('tactical');
-    hud.showAAR(world);
+    campaign.finish(world,()=>hud.showAAR(world));
   }
 }
 

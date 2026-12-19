@@ -65,7 +65,7 @@ function getPlan(world, tank) {
 function ramTarget(world,tank,nav,tx,tz) {
   let best=null, score=Infinity;
   for (const z of world.zombies) {
-    if (!z.alive || z.fused || z.climbing || z.y > 1 || z.z > tank.z-1) continue;
+    if (!z.alive || z.fused || z.hidden || z.climbing || z.y > 1 || z.z > tank.z-1) continue;
     const dx=z.x-tank.x, dz=z.z-tank.z;
     if (dz < -12 || Math.abs(dx) > -dz*.72 || Math.abs(dx)>5) continue;
     const d2=dx*dx+dz*dz;
@@ -124,20 +124,23 @@ export function advanceTank(world,tank,dt) {
   if (tank.z < nav.bounds.minZ+1.5 && world.time >= plan.scan) {
     let best=null, d=Infinity;
     for (const z of world.zombies) {
-      if (!z.alive || z.fused || z.z > tank.z+3) continue;
+      if (!z.alive || z.fused || z.hidden || z.z > tank.z+3) continue;
       const d2=dist2(z.x,z.z,tank.x,tank.z);
       if (d2 < d && clearPath(nav,tank.x,tank.z,z.x,plan.goalZ)) { best=z; d=d2; }
     }
     if (best) plan.goalX=best.x;
   }
-  const p=nextBend(nav,tank,plan.goalX,plan.goalZ);
-  let tx=p?.x ?? plan.goalX, tz=p?.z ?? plan.goalZ;
+  const patrol=tank.command==='patrol';
+  const gx=patrol ? clamp(tank.patrolX+Math.cos(world.time*.31)*7,nav.bounds.minX,nav.bounds.maxX):plan.goalX;
+  const gz=patrol ? clamp(tank.patrolZ+Math.sin(world.time*.31)*4,nav.bounds.minZ,nav.bounds.maxZ):plan.goalZ;
+  const p=nextBend(nav,tank,gx,gz);
+  let tx=p?.x ?? gx, tz=p?.z ?? gz;
   if (world.time >= plan.scan) {
     plan.scan=world.time+.24;
     plan.ram=ramTarget(world,tank,nav,tx,tz);
   }
   const ram=plan.ram;
-  if (ram && ram.alive && ram.z < tank.z-1 && clearPath(nav,tank.x,tank.z,ram.x,ram.z)
+  if (!patrol && ram && ram.alive && ram.z < tank.z-1 && clearPath(nav,tank.x,tank.z,ram.x,ram.z)
       && clearPath(nav,ram.x,ram.z,tx,tz)) {
     tx=ram.x;
     tz=ram.z;
@@ -180,7 +183,7 @@ export function advanceTank(world,tank,dt) {
   // mutant is knocked aside and cannot take the same hit every simulation tick.
   for (let i=world.zombies.length-1;i>=0;i--) {
     const z=world.zombies[i];
-    if (!z.alive || z.fused || z.climbing || z.y>1.3 || z.nextImpact>world.time) continue;
+    if (!z.alive || z.fused || z.under || z.climbing || z.y>1.3 || z.nextImpact>world.time) continue;
     const dx=z.x-tank.x, dz=z.z-tank.z;
     const along=dx*c+dz*s, side=dz*c-dx*s;
     if (along<-.72 || along>2.47 || Math.abs(side)>1.48) continue;

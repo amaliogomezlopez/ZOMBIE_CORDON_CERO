@@ -2,7 +2,15 @@
 
 La edición **Cartoon táctico** carga 14 modelos de la biblioteca original. Incluye Civilian, cinco objetos urbanos (AC, FirstAidKit, PropaneTank, Sign_Stop y TrafficLight) y ocho vehículos de Kenney. El archivo comprimido incluye estos 14 modelos. Los demás permanecen como referencias históricas en el proyecto fuente.
 
-La escuadra, las once variantes de infectados, la torreta, las armas, el helicóptero, las fortificaciones, las cajas, el puerto y los detalles de la calle se construyen en los módulos de `src/view/`. Los vehículos se han personalizado con cristales, rótulos, accesorios y señales luminosas. El listado histórico de atribuciones se conserva a continuación.
+La escuadra, las 23 variantes de infectados, la torreta, las armas, el helicóptero, las fortificaciones, las cajas, el puerto y los detalles de la calle se construyen en los módulos de `src/view/`. Los vehículos se han personalizado con cristales, rótulos, accesorios y señales luminosas. El listado histórico de atribuciones se conserva a continuación.
+
+## Campaña y escenarios
+
+La carta de operaciones, diez páginas de cómic, la escena extra del álbum y dos postales se generaron con OpenAI ImageGen para esta campaña. Las voces se sintetizaron localmente en castellano y se procesaron con FFmpeg. Consulta los [créditos de la historia](assets/historia/CREDITOS.txt).
+
+La fuente, el palacio, el monumento a Colón y el puerto son modelos originales construidos con geometría en `src/view/landmarks.js`. Las referencias urbanas son la [guía de Madrid](https://www.esmadrid.com/sites/default/files/guia_madrid.pdf#page=11) y la [guía del Port Vell de Barcelona](https://bid.barcelonaturisme.com/wv3/es/page/379/port-vell.html). Las calles, las distancias y la continuidad entre barrios pertenecen a la ficción. El juego incluye su propia interpretación visual de estos lugares.
+
+El [Ayuntamiento de Madrid](https://www.madrid.es/portales/munimadrid/es/Inicio/Cultura-ocio-y-deporte/Cultura-y-ocio/Direcciones-y-telefonos/Palacio-de-Cibeles/?vgnextchannel=76f3efff228fe410VgnVCM2000000c205a0aRCRD&vgnextfmt=default&vgnextoid=535e5a0f8161c010VgnVCM1000000b205a0aRCRD) describe las torres pentagonales y el cimborrio octogonal. Las torres y cabinas del fondo del puerto toman como referencia la [historia del teleférico](https://www.telefericodebarcelona.com/es/historia-y-datos-tecnicos/) y el [trayecto sobre la dársena](https://www.telefericodebarcelona.com/es/trayecto-teleferico-de-barcelona/).
 
 ## Ilustración y rotulación
 

@@ -3,6 +3,7 @@ import puppeteer from 'puppeteer-core';
 import assert from 'node:assert/strict';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {mkdir, writeFile} from 'node:fs/promises';
+import { checkStoryRelease } from './check-story-release.mjs';
 
 const out = new URL('../verify/',import.meta.url);
 await mkdir(out,{recursive:true});
@@ -109,8 +110,10 @@ try {
       return [w.priority,w.flares.length];
     }),['bridge',1]);
     assert.deepEqual(faults,[]);
+    await page.screenshot({path:fileURLToPath(new URL('portable.jpg',out)),quality:92});
+    result.story=await checkStoryRelease(page,true);
+    assert.deepEqual(faults,[]);
     console.log(result);
     await writeFile(new URL('portable.json',out), JSON.stringify(result,null,2));
-    await page.screenshot({path:fileURLToPath(new URL('portable.jpg',out)),quality:92});
   } catch(e) {console.error(faults);throw e;}
 } finally { await browser?.close(); }

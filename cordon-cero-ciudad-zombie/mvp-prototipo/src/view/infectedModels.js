@@ -13,6 +13,18 @@ export const strains = {
   hurler:   {skin:0x8c9e5c, coat:0x4b5732, leg:0x2f3629, eye:0xd9ff66, lean:.44, reach:.25, width:1.18, gait:.42},
   amalgam:  {skin:0x8c5674, coat:0x4d1d3c, leg:0x2c1b29, eye:0xff2f6d, lean:.28, reach:.42, width:1.72, gait:.30},
   rat:      {skin:0x4a3529, coat:0x36241b, leg:0x7e544f, eye:0xff3b2f, lean:1.38, reach:.35, width:.48, gait:.95},
+  armored:  {skin:0x9ca6a8, coat:0x304776, leg:0x202c44, eye:0x83f6ff, lean:.2, reach:.31, width:1.26, gait:.36},
+  climber:  {skin:0xafb281, coat:0xe37b30, leg:0x5c4235, eye:0xffed63, lean:.63, reach:.77, width:.87, gait:.82},
+  bloated:  {skin:0xc2bf69, coat:0x8b9b42, leg:0x574732, eye:0xceff55, lean:.25, reach:.25, width:1.52, gait:.37},
+  digger:   {skin:0xab9577, coat:0x925432, leg:0x413b32, eye:0xffcc34, lean:.61, reach:.47, width:1.12, gait:.64},
+  hound:    {skin:0x925138, coat:0x4f3125, leg:0x815042, eye:0xff4764, lean:1.45, reach:.34, width:.77, gait:.96},
+  stalker:  {skin:0x9086be, coat:0x3e4263, leg:0x211d37, eye:0xdd85ff, lean:.54, reach:.7, width:.85, gait:.7},
+  plague:   {skin:0x598968, coat:0x208b80, leg:0x2d595b, eye:0x6fff73, lean:.46, reach:.39, width:1.05, gait:.43},
+  demolisher:{skin:0x829397, coat:0xdc6022, leg:0x483a3a, eye:0xffb837, lean:.32, reach:.48, width:1.41, gait:.42},
+  carrier:  {skin:0xc79ab0, coat:0x944c78, leg:0x542744, eye:0xff6fa9, lean:.56, reach:.45, width:1.25, gait:.54},
+  warden:   {skin:0x8bb7b4, coat:0xd9e6d1, leg:0x287a7b, eye:0x21fbff, lean:.17, reach:.49, width:1.62, gait:.38},
+  docker:   {skin:0xc29067, coat:0xf39624, leg:0x243b57, eye:0xffdc4f, lean:.43, reach:.52, width:1.74, gait:.36},
+  colonel:  {skin:0xb7837b, coat:0x465736, leg:0x222b2c, eye:0xff2f3c, lean:.3, reach:.47, width:1.8, gait:.43},
 };
 
 const black=0x171821, blood=0x72151b, scab=0x40161a, bone=0xe6dbad, rubber=0x292831;
@@ -118,6 +130,7 @@ function ratGeometry(close) {
 
 export function infectedGeometry(type,close) {
   if (type === 'rat') return ratGeometry(close);
+  if (type === 'hound') return houndGeometry(close);
   const {skin,coat,leg,eye,width:w}=strains[type];
   const brute=type==='brute', runner=type==='runner', suit=type==='hazmat', acid=type==='spitter';
   const howl=type==='screamer', crawl=type==='crawler';
@@ -129,7 +142,7 @@ export function infectedGeometry(type,close) {
     if(j===0) p.y-=.036*(i%3);
     return .67+rand()*.45;
   };
-  const bicep=amalgam?1.62:charger?1.52:brute?1.57:suit?1.24:1;
+  const bicep=amalgam?1.62:charger?1.52:brute?1.57:suit?1.24:w>1.3?1.42:1;
   const luminous=(color,x,y,z,rx,ry,rz,gain=2)=>{
     k.glow=gain; k.oval(color,x,y,z,rx,ry,rz,null,close?6:4); k.glow=0;
   };
@@ -434,6 +447,7 @@ export function infectedGeometry(type,close) {
       }
     }
   }
+  mutantFeatures(k,type,w,eye,close);
   // Enlarge the face and extremities for readable silhouettes in tactical view.
   const geo=k.geometry(true), pos=geo.attributes.position;
   for(let i=0;i<pos.count;i++) {
@@ -445,4 +459,112 @@ export function infectedGeometry(type,close) {
     pos.setXYZ(i,pos.getX(i)*width,pos.getY(i)*height+(head?.045:hand?.062:0),pos.getZ(i)*width);
   }
   return geo;
+}
+
+// El sabueso usa cuatro cadenas de dos articulaciones y una columna articulada.
+function houndGeometry(close){
+  const k=new MeshKit(),n=close?8:5;
+  const {skin,coat,eye}=strains.hound;
+  k.oval(coat,-.065,.01,0,.39,.2,.17,null,n);
+  k.rod(skin,[-.396,.01,0],[-.62,.31,.06],.067,n,.2);
+  k.bone=1;
+  k.oval(skin,.064,.023,0,.36,.225,.21,null,n);
+  k.oval(coat,.114,.111,0,.27,.15,.197,null,n);
+  k.rod(black,[.232,.105,0],[.365,.143,0],.195,n,.81);
+  k.bone=2;
+  k.oval(skin,0,0,0,.203,.18,.172,null,n);
+  k.box(coat,.151,-.061,0,.25,.13,.184);
+  k.box(black,.271,-.018,0,.08,.08,.155);
+  k.box(scab,.15,-.15,0,.235,.055,.162,[0,0,-.17]);
+  for(const s of [-1,1]){
+    k.bone=2;
+    k.rod(coat,[-.035,.112,.1*s],[-.12,.315,.135*s],.076,n,.05);
+    k.glow=2;k.oval(eye,.143,.05,s*.101,.039,.037,.025,null,n);k.glow=0;
+    for(let i=0;i<3;i++)k.rod(bone,[.215-i*.043,-.114,s*.079],[.217-i*.043,-.16,s*.079],.014,4,.07);
+    for(const j of [3,7]){
+      k.bone=j+(s===1?0:2);
+      k.rod(skin,[0,.02,0],[0,-.23,0],.096,n,.66);
+      k.bone++;
+      k.rod(coat,[0,.02,0],[0,-.236,0],.058,n,.81);
+      k.oval(black,.03,-.236,0,.094,.054,.077,null,n);
+    }
+  }
+  return k.geometry(true);
+}
+function mutantFeatures(k,type,w,eye,close){
+  k.bone=1;
+  const n=close?8:5;
+  const glow=(x,y,z,r)=>{
+    k.glow=.83;k.oval(eye,x,y,z,r,r,r,null,n);k.glow=0;
+  };
+  if(type==='armored'||type==='warden'){
+    const armor=type==='warden'?0xe1e7e0:0x394857;
+    k.box(armor,.45,.25,.12,.08,.8,.56,[.09,0,.04]);
+    for(const y of [.05,.43])k.box(black,.5,y,.12,.044,.048,.55);
+    if(type==='warden'){
+      k.box(blood,.52,.25,.12,.019,.24,.084);
+      k.box(blood,.52,.25,.12,.019,.084,.24);
+    }
+    for(const s of [-1,1])k.oval(armor,0,.55,s*w*.194,.187,.134,.15,null,n);
+    k.bone=2;
+    k.oval(armor,-.017,.11,0,.188,.115,.187,null,n);
+    k.box(black,.143,.061,0,.07,.092,.331);
+    for(const s of [-1,1])glow(.176,.052,s*.054,.024);
+  }else if(type==='climber'||type==='stalker'){
+    k.rod(black,[.122,.505,-.187],[.122,.146,.175],.045,n);
+    k.bone=2;
+    if(type==='stalker'){
+      k.oval(0x282640,-.054,.031,0,.174,.198,.174,null,n);
+      k.box(0x3e4263,.125,-.064,0,.072,.118,.251);
+    }else{
+      k.rod(0xe8731e,[.144,.088,-.16],[.144,.088,.16],.037,n);
+      k.rod(black,[.023,.18,0],[-.132,.18,0],.051,n);
+    }
+    for(const s of [-1,1]){
+      k.bone=s>0?8:10;
+      for(let j=-1;j<2;j++)k.rod(type==='stalker'?0xa897e9:bone,[0,-.376,j*.035],[.135,-.54,j*.068],.022,n,.07);
+    }
+  }else if(['bloated','carrier','plague'].includes(type)){
+    const c=type==='carrier'?0x8e3156:type==='plague'?0x237151:0xa8aa36;
+    k.oval(c,.016,.28,0,type==='bloated'?.39:.257,.365,.261*w,null,n);
+    for(let j=0;j<9;j++){
+      const a=j*2.39,y=.22+.049*j;
+      const x=Math.cos(a)*.247,z=Math.sin(a)*.245*w;
+      k.oval(c,x,y,z,.135,.12,.129,null,n);
+      glow(x*1.3,y+.041,z*1.28,.058);
+    }
+    if(type==='plague')for(const s of [-1,1])k.rod(0x81d95b,[-.08,.49,s*.2],[-.22,.96,s*.39],.103,n,.24);
+    k.bone=2;
+    if(type==='carrier')k.oval(scab,0,.149,-.089,.134,.11,.105,null,n);
+    if(type==='plague')k.box(black,.09,-.057,0,.19,.133,.28);
+  }else if(type==='demolisher'||type==='digger'||type==='docker'){
+    const color=type==='docker'?0x174985:0xffad31;
+    for(const y of [.22,.412])k.box(0xf7de75,.131,y,0,.073,.06,.346*w);
+    k.bone=2;
+    k.oval(color,-.021,.096,0,.184,.146,.181,null,n);
+    k.box(color,.107,.079,0,.257,.029,.357);
+    if(type==='digger')glow(.176,.117,0,.053);
+    k.bone=8;
+    k.rod(black,[-.2,-.33,0],[.27,-.33,0],.044,n);
+    if(type==='docker'){
+      k.rod(0x696b74,[.27,-.33,0],[.28,-.73,0],.054,n);
+      k.rod(0xe4cc85,[.28,-.73,0],[.42,-.57,0],.055,n,.2);
+    }else k.box(0x514d43,.22,-.31,0,.224,.38,.16);
+    k.bone=10;k.box(0x835336,.012,-.24,0,.188,.38,.196);
+  }else if(type==='colonel'){
+    for(const s of [-1,1]){
+      k.box(0xdfac3d,0,.576,s*.28,.23,.093,.25);
+      k.oval(0x80212a,-.138,.513,s*.19,.173,.155,.224,null,n);
+    }
+    for(let j=0;j<4;j++)k.box(j%2?0xa33035:0xffc442,.158,.381,.043*j,.036,.105,.038);
+    k.rod(black,[.13,.575,-.275],[.14,.088,.224],.047,n);
+    k.bone=2;
+    k.cylinder(0x334632,-.018,.146,0,.179,.127,null,9,1.18);
+    k.box(black,.132,.089,0,.242,.043,.31);
+    glow(.176,.151,0,.034);
+    for(const arm of [8,10]){
+      k.bone=arm;k.oval(0x673c39,.02,-.252,0,.155,.246,.151,null,n);
+      for(let i=-1;i<=1;i++)k.rod(bone,[.04,-.29,i*.083],[.16,-.52,i*.111],.05,n,.08);
+    }
+  }
 }

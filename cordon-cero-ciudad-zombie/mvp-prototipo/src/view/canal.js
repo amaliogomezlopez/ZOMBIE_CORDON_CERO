@@ -6,6 +6,7 @@ import { ink, dark, steel, rim, yellow, assembly, alongX } from './arsenalStyle.
 // Each bank uses the same strip, mirrored around the deck. Painted reflections
 // stay underneath the beacons while the little crests move through them.
 function tide(view) {
+  const port=view.world.mapId==='puerto';
   const map = createCanvasTexture(1024, 384, (c,w,h) => {
     const rand = seeded(730);
     const gradient = c.createLinearGradient(0,0,0,h);
@@ -36,6 +37,7 @@ function tide(view) {
       ripple(x*w/36+(rand()-.5)*(21+t*56),h-t*184,rand()*15+2,rand()*3+2,i%4?'#5ad6cf':'#f6fff8');
     }
   },{anisotropy:2});
+  if(port)map.wrapS=map.wrapT=THREE.MirroredRepeatWrapping;
   const material = new THREE.MeshBasicMaterial({map,toneMapped:false});
   const tick = {value:0};
   material.onBeforeCompile = shader => {
@@ -51,11 +53,20 @@ function tide(view) {
   k.add(plane,0xffffff,29,.145,34,1,1,1,[-Math.PI/2,0,0]);
   const uv=plane.attributes.uv;
   for(let i=0;i<uv.count;i++) uv.setX(i,1-uv.getX(i));
-  k.add(plane,0xffffff,-29,.145,34,1,1,1,[-Math.PI/2,0,0]);
+  // El ferri necesita salida al mar por el lado oeste del Port Vell.
+  if(port){
+    // Mar hasta el horizonte. Las coordenadas repetidas mantienen la escala de la espuma.
+    const sea=new THREE.PlaneGeometry(330,330,92,88);
+    const attr=sea.attributes.uv;
+    for(let i=0;i<attr.count;i++)attr.setXY(i,7*(1-attr.getX(i)),10*attr.getY(i));
+    k.add(sea,0xffffff,-176,.145,192.5,1,1,1,[-Math.PI/2,0,0]);
+    k.add(sea,0xffffff,154,.086,206.2,1,1,1,[-Math.PI/2,0,0]);
+    sea.dispose();
+  }else k.add(plane,0xffffff,-29,.145,34,1,1,1,[-Math.PI/2,0,0]);
   plane.dispose();
   const water = k.mesh(material,false);
   water.receiveShadow=false;
-  water.onBeforeRender = () => { tick.value=view.world.time; };
+  water.onBeforeRender = () => { tick.value=view.world.op?.intro?.time??view.world.time; };
   water.name='Canal · reflejos del puente';
   return water;
 }
@@ -252,12 +263,13 @@ export function detailBridge(view) {
     return;
   }
   const solid=new MeshKit(),lit=new MeshKit();
-  for(const s of [-1,1]) quay(solid,lit,s);
+  const port=view.world.mapId==='puerto';
+  for(const s of [-1,1])if(!port||s>0)quay(solid,lit,s);
   const dock=assembly(solid,false);
   const signals=lit.mesh(new THREE.MeshBasicMaterial({vertexColors:true,toneMapped:false}),false);
   const boat=launch();
   boat.name='Canal · lancha de rescate';
-  boat.position.set(-18,.156,38.127);
+  boat.position.set(port?18:-18,.156,38.127);
   boat.rotation.y=.076;
   let lastBoatTime=NaN;
   boat.onBeforeRender=()=>{

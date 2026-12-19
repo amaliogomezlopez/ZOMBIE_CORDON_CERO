@@ -165,9 +165,9 @@ function torso(role) {
   return k.geometry();
 }
 
-function gunAndArms(role) {
+function gunAndArms(role,kit) {
   const [coat,vest,,mark,lens]=colors[role], k=new MeshKit(), end=roleReach(role);
-  const sniper=role==='SNP', mg=role==='MG', heavy=role==='HVY', pyro=role==='PYRO', exo=role==='EXO';
+  const sniper=kit==='marksman'||role==='SNP'&&kit==='standard', mg=kit==='heavy'||role==='MG', heavy=role==='HVY'||kit==='launcher', pyro=role==='PYRO', exo=role==='EXO';
   const compact=end<.9;
   const y=MUZZLE.height,z=MUZZLE.lateral;
   // Both hands and forearms recoil together. Elbows sit directly below the pauldrons.
@@ -234,7 +234,13 @@ function gunAndArms(role) {
       plate(k,vest,.708,y,z,.257,.107,.109,.016);
       for(let i=0;i<5;i++) k.box(ink,.612+.042*i,y,z,.016,.122,.121);
     }
-    if(sniper || role==='TAC') {
+    if(kit==='silent')k.cylinder(ink,end-.08,y,z,.067,.21,alongX,10);
+    if(kit==='shotgun'){
+      k.cylinder(steel,end-.127,y-.063,z,.036,.25,alongX,9);
+      k.box(0xa5663b,end-.232,y-.059,z,.19,.085,.131);
+    }
+    if(kit==='fire'||kit==='armor')k.box(kit==='fire'?0xff591e:0x79cbff,.467,y-.148,z,.118,.074,.101);
+    if(sniper || role==='TAC'&&kit==='standard') {
       k.box(ink,.448,y+.121,z,.143,.062,.053);
       k.cylinder(navy,.478,y+.173,z,.052,.372,alongX,9);
       k.cylinder(ink,.647,y+.173,z,.076,.106,alongX,9);
@@ -263,11 +269,12 @@ function legSections() {
 }
 
 let legs;
-export function makeSpecialist(role) {
+export function makeSpecialist(role,kit='standard') {
   if(!colors[role]) role='FUS';
-  if(!models.has(role)) models.set(role,[torso(role),gunAndArms(role)]);
+  const key=role+'-'+kit;
+  if(!models.has(key)) models.set(key,[torso(role),gunAndArms(role,kit)]);
   legs??=legSections();
-  const [suit,rifle]=models.get(role);
+  const [suit,rifle]=models.get(key);
   const root=new THREE.Group(), pivot=new THREE.Group();
   root.add(pivot);
   let currentMat=normalMat;

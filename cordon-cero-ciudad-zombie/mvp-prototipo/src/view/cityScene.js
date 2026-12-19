@@ -19,6 +19,8 @@ import { InkPass } from './inkPass.js';
 import { Burst } from './burst.js';
 import { flashMaterial } from './arsenalStyle.js';
 import { buildDistrict } from './district.js';
+import { Field } from './field.js';
+import { paintDistrict } from './landmarks.js';
 import { buildOutpost } from './outpost.js';
 import { detailBridge } from './canal.js';
 import { MeshKit } from './meshKit.js';
@@ -301,8 +303,9 @@ export class CityScene {
     this.buildSniperPlatforms();
     this.buildStaticProps();
     buildDistrict(this);
+    if(this.world.op)this.field=new Field(this);
     buildOutpost(this);
-    detailBridge(this);
+    if(!['metro','aeropuerto'].includes(world.mapId))detailBridge(this);
     this.buildRain();
     this.buildSupplyTruckMesh();
     buildHelicopter(this);
@@ -332,7 +335,7 @@ export class CityScene {
     this.modelsLoaded = false;
     this.models.loadAll()
       .then(() => {
-        this.onModelsLoaded();
+        if(!this.disposed)this.onModelsLoaded();
       })
       .catch((err) => {
         console.warn('[CityScene] GLB background load warning:', err);
@@ -466,7 +469,7 @@ export class CityScene {
       this.fpvYaw = Number.isFinite(target.angle) ? target.angle : -Math.PI / 2;
       this.camera.near = 0.08;
       this.camera.far = 280;
-      this._syncFpvWeaponVariant(target.role);
+      this._syncFpvWeaponVariant(target.role,target.kit);
       updateFpvCamera(this, target, 0);
       return target.id;
     }
@@ -628,8 +631,8 @@ export class CityScene {
     }
   }
 
-  _syncFpvWeaponVariant(role) {
-    syncWeaponVariant(this,role);
+  _syncFpvWeaponVariant(role,kit) {
+    syncWeaponVariant(this,role,kit);
   }
 
   // ==================== LIGHTING ====================
@@ -691,8 +694,9 @@ export class CityScene {
     const mapW = this.mapWidth;
     const mapD = this.mapDepth;
     const gTex = this.isCorridor
-      ? createCorridorGroundTextures(mapW, mapD, this.mapDef?.defenseLines || [])
-      : createGroundTextures(mapW, this.mapHalfX, this.world.vehicles);
+      ? createCorridorGroundTextures(mapW, mapD, this.mapDef?.defenseLines || [], !this.world.op)
+      : createGroundTextures(mapW, this.mapHalfX, this.world.vehicles, !this.world.op);
+    paintDistrict(this,gTex);
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(mapW, mapD),
       new THREE.MeshStandardMaterial({
@@ -768,6 +772,7 @@ export class CityScene {
     const acFallbackMat = new THREE.MeshStandardMaterial({ color: 0x525e68, roughness: 0.68, metalness: 0.25 });
 
     for (const b of this.world.buildings) {
+      if(b.model)continue;
       const styleKey = b.id === 'b-se' ? 'commercial' : (facades[b.style] ? b.style : 'brick');
       const ft = facades[styleKey];
       const fMat = new THREE.MeshStandardMaterial({
@@ -1109,7 +1114,7 @@ export class CityScene {
     }
 
     // STOP sign slots (Sign_Stop.glb) — crossroads only
-    if (!this.isCorridor) {
+    if (!this.isCorridor && !this.mapDef.theme) {
       for (const sp of STOP_SIGN_SPOTS) {
         const slot = new THREE.Group();
         slot.position.set(sp.x, 0, sp.z);
@@ -1131,7 +1136,7 @@ export class CityScene {
     // Propane tanks (PropaneTank.glb) — crossroads only
     const propFallbackGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.9, 8);
     const propFallbackMat = new THREE.MeshStandardMaterial({ color: 0xbec8d0, roughness: 0.4, metalness: 0.45 });
-    if (!this.isCorridor) {
+    if (!this.isCorridor && !this.mapDef.theme) {
       for (const pr of PROPANE_SPOTS) {
         const slot = new THREE.Group();
         slot.position.set(pr.x, 0, pr.z);
@@ -2227,7 +2232,7 @@ export class CityScene {
 
   createSoldierMesh(s) {
     const grp = new THREE.Group();
-    const visual = makeSpecialist(s.role);
+    const visual = makeSpecialist(s.role,s.kit);
     const contact = new THREE.Mesh(this.horde.shadow.geometry, this.horde.shadow.material);
     contact.scale.set(1.3,1,.95);
     contact.position.y=.025;
@@ -2333,22 +2338,37 @@ export class CityScene {
     this.motion.alpha = alpha;
     const w = this.world;
     this.updateCameraTransform(dt > 0 ? w.cameraShake : 0);
+    this.field?.update(w);
 
     // 1. Dynamic Twilight -> Night -> Dawn lighting (bright, crisp & legible)
     const hr = w.clockHour;
     const nightness = hr >= 20 && hr <= 23.9
       ? Math.min(1, (hr - 19.5) / 2.2)
       : (hr < 4.4 ? 1.0 : Math.max(0.22, 1 - (hr - 4.4) * 0.9));
-    const powerFactor = w.power.online ? 1.0 : 0.22;
+    const powerFactor = w.power.online && w.op?.power?.lights!==false ? 1.0 : 0.22;
 
     this.hemi.intensity = 0.85 + (1 - nightness) * 0.55;
     this.moonLight.intensity = 1.02 + (1 - nightness) * 0.62;
+    if(w.op) {
+      const sunny=hr>5&&hr<20,wet=w.op.weather==='rain';
+      this.moonLight.color.setHex(sunny?0xffe6bc:0xb6d6ff);
+      this.hemi.color.setHex(sunny?0xceebff:0x9abbee);
+      this.hemi.intensity=sunny?1.95:1.26;
+      this.moonLight.intensity=sunny?2.45:1.3;
+      this.scene.fog.density=wet?.008:sunny?.0038:.0057;
+      this.rainLines.visible=wet;
+      this.rainLines.material.opacity=.29;
+    }
     this.scene.background.setRGB(
       0.068 + (1 - nightness) * 0.11,
       0.102 + (1 - nightness) * 0.10,
       0.158 + (1 - nightness) * 0.08
     );
     this.scene.fog.color.copy(this.scene.background);
+    if(w.op&&hr>5&&hr<20){
+      this.scene.fog.color.setHex(hr<8||hr>=17?0xffba93:0xb8ceea);
+      this.scene.fog.density=w.op.weather==='rain'?.008:.0058;
+    }
 
     // Sodium streetlamps (articulated fall physics + blackout/power reaction)
     const powerChanged = this._prevPowerOnline !== w.power.online;
@@ -2514,7 +2534,7 @@ export class CityScene {
         this.soldierMeshes.set(s.id, m);
       }
       const isFpvSelf = this.cameraMode === 'fpv' && s.id === this.fpvSoldierId;
-      m.grp.visible = s.alive && !isFpvSelf;
+      m.grp.visible = s.alive && !isFpvSelf && !s.passenger;
       if (isFpvSelf) this.hiddenFpvSoldierId = s.id;
       if (!s.alive) {
         if (m.laserDot) m.laserDot.visible = false;
@@ -2549,7 +2569,7 @@ export class CityScene {
 
       // Sniper designation laser (reads s.aimTarget* written by AI — zero per-frame horde scan!)
       if (m.sniperLaser) {
-        const showLaser = s.alive && !s.downed && !isFpvSelf;
+        const showLaser = s.alive && !s.downed && !isFpvSelf && !s.passenger && !w.op?.intro && !w.op?.outro;
         m.sniperLaser.visible = showLaser;
         if (showLaser) {
           const tx = s.aimTargetX;
@@ -2898,6 +2918,9 @@ export class CityScene {
       const entry = this.vehicleEntries[i];
       const vState = w.vehicles[i];
       if (!vState) continue;
+      entry.grp.position.x=vState.x;
+      entry.grp.position.z=vState.z;
+      entry.grp.visible=!vState.removed;
       const flip = vState.flipAngle || 0;
       entry.grp.rotation.z = flip;
       entry.grp.position.y = Math.abs(Math.sin(flip)) * 0.48;
@@ -3265,7 +3288,8 @@ export class CityScene {
       }
     }
 
-    this.ink.render(this.scene, this.camera, Boolean(w.started && !w.ended && w.speed > 0));
+    if(w.op?.outro)this.field.presentOutro(w,()=>this.ink.render(this.scene,this.camera,false));
+    else this.ink.render(this.scene, this.camera, Boolean(w.started && !w.ended && w.speed > 0));
     // Map switches and a quick start can bypass the menu's prewarm.
     if (w.started && this.modelsLoaded && !this.effectsReady) {
       this.prewarmEffects().catch(error => console.warn('Precarga de efectos', error));
@@ -3679,6 +3703,7 @@ export class CityScene {
   }
 
   dispose() {
+    this.disposed=true;
     window.removeEventListener('resize', this._onResizeBound);
     for (const [, m] of this.soldierMeshes) m.dispose?.();
     for (const [, m] of this.barricadeMeshes) m.dispose?.();
@@ -3721,6 +3746,7 @@ export class CityScene {
     this._lampGeo?.dispose?.();
     this._lampMat?.dispose?.();
     this.burst.dispose();
+    this.field?.dispose();
     this.ink.dispose();
     this.horde.dispose();
     this.blood.dispose();

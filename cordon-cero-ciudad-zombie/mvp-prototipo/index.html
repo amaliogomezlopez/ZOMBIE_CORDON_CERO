@@ -14,6 +14,15 @@
 
   <!-- Proyecciones diegéticas en pantalla (bocadillos, etiquetas de torreta, civiles, objetivos) -->
   <div id="world-overlay" aria-hidden="true"></div>
+  <dialog id="postcard" aria-labelledby="postcard-place">
+    <figure><img alt=""><figcaption>
+      <strong id="postcard-place"></strong>
+      <p></p><button>Guardar en el cuartel</button>
+    </figcaption></figure>
+  </dialog>
+  <div id="sector-ending" hidden>
+    <strong></strong><button>Omitir · Esc</button>
+  </div>
 
   <!-- Overlay táctico de Primera Persona (FPV) / Mira Telescópica MIL-DOT -->
   <div id="fpv-overlay" class="hidden" aria-label="Vista en primera persona">
@@ -208,7 +217,13 @@
     <div class="briefing-frame">
       <div class="district-mark"><i></i><span id="briefing-sector">OPERACIÓN · SECTOR 04</span></div>
       <h1 class="briefing-title">Cordón <span>Cero</span></h1>
-      <p class="briefing-lead">Defiende el puente y evacúa a los civiles durante <strong>cinco oleadas.</strong></p>
+      <p class="briefing-lead">Una ciudad aislada. <strong>Diez misiones.</strong></p>
+      <nav class="briefing-actions home-actions" aria-label="Modos de juego">
+        <button id="open-story" class="btn-primary" data-icon="map">Historia <small id="story-count"></small></button>
+        <button id="open-survival" class="btn-secondary" data-icon="horde">Supervivencia</button>
+        <button id="open-barracks" class="btn-secondary" data-icon="people">Cuartel</button>
+      </nav>
+      <div class="quick-header">Partida libre <button id="open-free">Todos los mapas ↗</button></div>
       <div class="map-selector" role="group" aria-label="Seleccionar sector de operaciones">
         <button type="button" class="map-pill active" data-map="encrucijada" aria-pressed="true">
           <strong>Encrucijada</strong>
@@ -236,6 +251,8 @@
     </div>
   </section>
 
+  <dialog id="operations" aria-label="Centro de operaciones"></dialog>
+  <dialog id="cinema" aria-label="Viñetas de campaña"></dialog>
   <dialog id="settings" aria-labelledby="settings-title">
     <div class="settings-head">
       <h2 id="settings-title">Ajustes</h2>
@@ -258,6 +275,7 @@
     </div>
     <p id="settings-warning" role="status"></p>
     <button id="apply-settings" class="btn-primary">Guardar ajustes</button>
+    <button id="back-home" class="btn-secondary">Abandonar partida</button>
   </dialog>
 
   <header id="hud-top" class="hud-bar hidden">
@@ -482,8 +500,28 @@
       <button id="btn-close-wiki" class="hud-btn">Cerrar</button>
     </div>
     <div class="wiki-content">
+      <section class="wiki-block">
+        <h3>Tu primera misión</h3>
+        <p>En Historia, elige <strong>Alfa</strong> y pulsa <strong>Refugio</strong> para liberar a los vecinos. Cubre su retirada durante cinco oleadas. El objetivo amarillo envía a la selección o, si está vacía, a los más cercanos.</p>
+        <p>Pulsa una calle para ir a ese frente. Su cifra en rojo cuenta contactos visibles. Usa <code>8</code> para recorrer alertas sin cambiar de herramienta. Las llamadas rosas son opcionales y tienen cuenta atrás.</p>
+      </section>
+      <section class="wiki-block">
+        <h3>Órdenes y apoyos</h3>
+        <p><code>5</code>, <code>6</code> y <code>7</code> eligen Alfa, Bravo y Charlie. Con <code>Mayús</code> reasignas la selección. Pulsa <code>L</code> y arrastra una línea para repartir soldados. Haz doble clic en una escuadra para localizarla.</p>
+        <p>En <strong>Apoyo</strong> elige un vehículo y marca su destino. Repite la orden para moverlo. Si la red pasa de cinco unidades, prioriza los circuitos con el botón del rayo.</p>
+      </section>
+      <section class="wiki-block">
+        <h3>Disponibilidad</h3>
+        <p>Fondo claro para las acciones disponibles, gris para las bloqueadas y amarillo para la selección. El verde indica actividad. Las rayas verdes cuentan torretas, drones y hospitales desplegados. Una esquina verde marca una orden que solo sigue parte de la selección.</p>
+        <p>Las acciones cambian al comenzar el asalto. Pasa el ratón por un icono para ver los requisitos y el atajo.</p>
+      </section>
+      <section class="wiki-block">
+        <h3>Cuartel y ascensos</h3>
+        <p>Cada victoria en Historia abre la siguiente misión. La plata requiere cumplir también el objetivo secundario y el oro exige los tres. Las estrellas desbloquean armas. A partir de 50 EXP elige una especialidad por soldado.</p>
+        <p>Los heridos descansan una victoria. La campaña extrema guarda sus bajas permanentes en otro expediente. La partida libre y Supervivencia permiten visitar cualquier destino.</p>
+      </section>
       <section class="wiki-wide">
-        <h3>Identifica los 11 tipos de infectados</h3>
+        <h3>Identifica los 23 tipos de infectados</h3>
         <ul class="bestiary">
           <li data-type="walker"><i class="portrait" aria-hidden="true"></i><strong>Caminante</strong>Sigue el ruido y ataca en grupo.</li>
           <li data-type="runner"><i class="portrait" aria-hidden="true"></i><strong>Corredor</strong>Salta los sacos y derriba soldados.</li>
@@ -496,6 +534,18 @@
           <li data-type="hurler"><i class="portrait" aria-hidden="true"></i><strong>Lanzador</strong>Arroja escombros contra las torres.</li>
           <li data-type="amalgam"><i class="portrait" aria-hidden="true"></i><strong>Coloso</strong>Concentra el fuego contra él.</li>
           <li data-type="rat"><i class="portrait" aria-hidden="true"></i><strong>Ratita</strong>Corre en zigzag y salta el hormigón.</li>
+          <li data-type="armored"><i class="portrait" aria-hidden="true"></i><strong>Blindado</strong>Cubre el frente. Flanquéalo o equipa balas perforantes.</li>
+          <li data-type="climber"><i class="portrait" aria-hidden="true"></i><strong>Trepador</strong>Salta los muros y escala los nidos. Protege su base.</li>
+          <li data-type="bloated"><i class="portrait" aria-hidden="true"></i><strong>Hinchado</strong>Deja gas tóxico. El fuego lo hace estallar.</li>
+          <li data-type="digger"><i class="portrait" aria-hidden="true"></i><strong>Excavador</strong>Abre un túnel en retaguardia. Séllalo con R.</li>
+          <li data-type="hound"><i class="portrait" aria-hidden="true"></i><strong>Sabueso</strong>Caza rezagados a la carrera. Usa alambre.</li>
+          <li data-type="stalker"><i class="portrait" aria-hidden="true"></i><strong>Acechador</strong>Ataca desde las sombras. Ilumina con focos o bengalas.</li>
+          <li data-type="plague"><i class="portrait" aria-hidden="true"></i><strong>Pestilente</strong>Acelera y regenera a los infectados cercanos.</li>
+          <li data-type="demolisher"><i class="portrait" aria-hidden="true"></i><strong>Demoledor</strong>Busca defensas y las hace pedazos. Dale prioridad.</li>
+          <li data-type="carrier"><i class="portrait" aria-hidden="true"></i><strong>Portador</strong>Al caer libera un rastrero y dos ratitas.</li>
+          <li data-type="warden"><i class="portrait" aria-hidden="true"></i><strong>El Celador</strong>Alterna escudo y ondas de choque. Rodéalo.</li>
+          <li data-type="docker"><i class="portrait" aria-hidden="true"></i><strong>El Estibador</strong>Su gancho arrastra a quien se queda en el círculo.</li>
+          <li data-type="colonel"><i class="portrait" aria-hidden="true"></i><strong>El Coronel</strong>Arroja coches. Separa las escuadras y esquiva las marcas.</li>
         </ul>
       </section>
       <section class="wiki-block">
@@ -541,17 +591,27 @@
           <button id="btn-retry-level" class="btn-primary hidden">Reintentar Nivel 1</button>
           <button id="btn-restart" class="btn-secondary">Reiniciar desde Nivel 1</button>
           <button id="btn-aar-switch-map" type="button" class="btn-secondary" title="Cambiar al otro mapa">Mapa 2 · Avenida</button>
+          <button id="after-mission" type="button" class="btn-primary" hidden>Continuar</button>
         </div>
       </div>
       <div class="aar-body">
         <div class="aar-map-wrap">
-          <canvas id="aar-canvas" width="420" height="420"></canvas>
+          <canvas id="aar-canvas" width="840" height="740" aria-label="Repetición del sector"></canvas>
+          <div class="aar-legend">
+            <span>Alfa</span><span>Bravo</span><span>Charlie</span><span>Horda</span><span>Civiles</span>
+          </div>
           <div class="aar-replay-bar">
-            <button id="btn-aar-replay" class="hud-btn">Repetir timelapse</button>
+            <button id="aar-play" class="hud-btn" aria-label="Pausar repetición"></button>
+            <button id="btn-aar-replay" class="hud-btn" aria-label="Volver al inicio" title="Volver al inicio">↺</button>
+            <input id="aar-seek" type="range" min="0" max="0" value="0" aria-label="Instante de la repetición">
             <span id="aar-time-label" class="mono">00:00</span>
           </div>
+          <div id="aar-chapters" aria-label="Saltar a una oleada"></div>
+          <div id="aar-snapshot"></div>
         </div>
         <div class="aar-side">
+          <div id="mission-award"></div>
+          <div id="career-report"></div>
           <div class="aar-metrics" id="aar-metrics"></div>
           <div class="aar-medals">
             <h3>Condecoraciones de la unidad</h3>

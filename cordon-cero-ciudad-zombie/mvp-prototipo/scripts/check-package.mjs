@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { mkdir } from 'node:fs/promises';
+import { checkStoryRelease } from './check-story-release.mjs';
 
 const out=new URL('../verify/',import.meta.url);
 await mkdir(out,{recursive:true});
@@ -37,7 +38,7 @@ try {
     if (window.qa) throw Error('Se ha servido una página de pruebas');
     const sim=await import('./src/sim/world.js');
     const types=Object.keys((await import('./src/config.js')).ZOMBIE_TYPES);
-    if (types.length!==11 || types.some(type=>!s.horde.byType[type])) throw Error('Falta un arquetipo de infectado');
+    if (types.length!==23 || types.some(type=>!s.horde.byType[type])) throw Error('Falta un arquetipo de infectado');
     const frames=async n=>{while(n-->0) await new Promise(ok=>requestAnimationFrame(ok));};
     const memory=[];
     for (let n=0;n<10;n++) {
@@ -76,6 +77,7 @@ try {
   console.log(result,media.size,faults);
   assert.deepEqual(faults,[]);
   assert.equal(result.models,14);
+  assert.equal(result.types,23);
   assert.equal(media.size,58);
   assert.equal(result.glError,0);
   assert(result.playing && !result.contextLost);
@@ -85,6 +87,8 @@ try {
     if (scale<1) assert.equal(samples,0);
   }
   assert(result.end.geometries<=result.start.geometries+2 && result.end.textures<=result.start.textures+1);
+  console.log('Campaña del ZIP',await checkStoryRelease(page,false));
+  assert.deepEqual(faults,[]);
 } finally {
   await browser?.close();
   server.close();

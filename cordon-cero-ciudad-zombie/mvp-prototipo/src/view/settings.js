@@ -18,6 +18,10 @@ export function initialDifficulty() {
   return difficultyId(read('difficulty'));
 }
 
+export function rememberDifficulty(id){
+  save('difficulty',difficultyId(id));
+}
+
 function modes(container, onSelect) {
   for (const [id, mode] of Object.entries(DIFFICULTIES)) {
     const button = document.createElement('button');
@@ -41,7 +45,7 @@ export function bindSettings(current, actions) {
   const showDraft = modes(byId('settings-modes'), id => { draft = id; refresh(); });
 
   function select(id) {
-    save('difficulty', id);
+    rememberDifficulty(id);
     actions.difficulty(id);
     showHome(id);
     byId('mode-hint').textContent = DIFFICULTIES[id].hint;
@@ -60,7 +64,14 @@ export function bindSettings(current, actions) {
   function open() {
     draft = current().difficulty;
     newMap = null;
-    byId('settings-map').hidden = !current().started;
+    byId('settings-map').hidden = !current().started || !!current().op;
+    const leave=byId('back-home');
+    leave.hidden=!current().started;
+    leave.textContent='Abandonar partida';
+    leave.onclick=()=>{
+      if(leave.textContent==='Volver al menú y perder esta partida')window.location.reload();
+      else leave.textContent='Volver al menú y perder esta partida';
+    };
     for (const key of Object.keys(preferences)) byId(key).checked = preferences[key];
     refresh();
     actions.pause(panel);
@@ -93,7 +104,7 @@ export function bindSettings(current, actions) {
     display();
     panel.close();
     if (newMap) {
-      save('difficulty',draft);
+      rememberDifficulty(draft);
       actions.map(newMap,draft);
     } else select(draft);
   };

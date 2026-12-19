@@ -9,11 +9,16 @@ import {
   BARKS,
 } from '../config.js';
 import { pressure, planRaids, raidCountdown } from './difficulty.js';
+import { operationWave, planFronts, frontZone, tickMission, missionFailure } from './operation.js';
 import * as worldApi from './world.js';
 import { updateDialogue, clearDistress } from './dialogue.js';
 import { advanceTank, driveConvoy } from './armor.js';
 import { navigatorFor, nextBend, placeOnStreet, clearPath, vehicleFootprint, pointInFootprint, segmentInFootprint, sandbagCrossing } from './navigation.js';
 import { advanceCivilian } from './civilians.js';
+import { tickOrders, markedTarget } from './commands.js';
+import { tickSupport } from './support.js';
+import { tickIncidents } from './incidents.js';
+import { tickMutants, specialTarget } from './mutants.js';
 import { tryVehicleClimb, advanceVehicleClimb, vehicleDetour } from './vehicleClimb.js';
 import {
   randRange,
@@ -392,7 +397,7 @@ function findSafeDragDestination(world, s) {
 }
 
 function applyDamageToSoldier(world, s, rawDmg, opts = {}) {
-  if (!s || !s.alive || s.downed || s.pinnedBy || !Number.isFinite(rawDmg) || rawDmg <= 0) return;
+  if (!s || !s.alive || s.downed || s.pinnedBy || s.passenger || !Number.isFinite(rawDmg) || rawDmg <= 0) return;
   const { ranged = false, stun = 0, suppression = 0, radioMsg = null, blood = true, dx = 0, dz = 0 } = opts;
   const meta = getAiMeta(world);
   const posture = s.posture || 'stand';
@@ -522,7 +527,7 @@ function populateSepBuckets(world) {
   const invZ = 1 / sepGrid.cellZ;
   for (let i = 0; i < zombies.length; i++) {
     const z = zombies[i];
-    if (!z.alive) continue;
+    if (!z.alive || z.under) continue;
     const gx = clamp(Math.floor((z.x - minX) * invX), 0, SEP_RES - 1);
     const gz = clamp(Math.floor((z.z - minZ) * invZ), 0, SEP_RES - 1);
     sepBuckets[gz * SEP_RES + gx].push(z);
@@ -575,7 +580,22 @@ function isTargetInCone(x, z, tx, tz, coneCenter, halfArc) {
 
 export function stepSimulation(world, dt = SIM_DT) {
   if (!world.started || world.ended) return;
+  const intro=world.op?.intro;
+  if(intro){
+    intro.time+=dt;
+    if(intro.skip||intro.time>=intro.duration)world.op.intro=null;
+    return;
+  }
   world.time += dt;
+  const outro=world.op?.outro;
+  if(outro){
+    outro.time+=dt;
+    if(outro.time>=outro.duration||outro.skip){
+      world.ended=true;
+      pushEvent(world,'end',{victory:true});
+    }
+    return;
+  }
 
   // Viento global dinámico
   world.wind.shiftTimer -= dt;
@@ -589,8 +609,7 @@ export function stepSimulation(world, dt = SIM_DT) {
   world.wind.z += (world.wind.targetZ - world.wind.z) * dt * 0.15;
 
   // Reloj dinámico (atardecer -> noche profunda -> amanecer extracción)
-  const wDef = WAVES[world.waveIndex];
-  const targetClock = wDef.clockHour;
+  const targetClock = world.op ? (world.op.hour+.15*world.waveIndex)%24 : WAVES[world.waveIndex].clockHour;
   let diffClock = targetClock - world.clockHour;
   if (diffClock < -12) diffClock += 24;
   if (diffClock > 12) diffClock -= 24;
@@ -745,7 +764,9 @@ export function stepSimulation(world, dt = SIM_DT) {
 
   // Gestión de niveles / oleadas masivas y spawns
   updateWaveDirector(world, dt);
-  if (world.ended) return;
+  if (world.ended||world.op?.outro) return;
+
+  tickMutants(world,dt,applyDamageToSoldier);
 
   // Poblar rejilla espacial dinámica y pizarra táctica ANTES de convoy, tanque y soldados
   populateSepBuckets(world);
@@ -760,6 +781,8 @@ export function stepSimulation(world, dt = SIM_DT) {
 
   // Repliegue escalonado por zonas en Mapa 2 (A -> B -> C)
   updateZoneRetreat(world, dt, bb);
+  tickSupport(world,dt);
+  tickOrders(world,dt);
 
   // Interpolación de vuelcos y daño por fuego de vehículos
   updateVehicles(world, dt);
@@ -776,7 +799,7 @@ export function stepSimulation(world, dt = SIM_DT) {
   // IA Autónoma de soldados (incluyendo HVY, PYRO, EXO, granadas y francotiradores elevados)
   for (let i = 0; i < world.soldiers.length; i++) {
     const s = world.soldiers[i];
-    if (!s.alive) {
+    if (!s.alive || s.passenger) {
       clearAimTarget(s);
       continue;
     }
@@ -796,7 +819,7 @@ export function stepSimulation(world, dt = SIM_DT) {
   // Civiles evacuables (huida inteligente + orientación frontal)
   updateCivilians(world, dt, bb);
 
-  // Horda zombi (10 arquetipos + asedio de torres + escalada + vehículos + NoiseGrid)
+  // Horda zombi, asedio de torres, escalada, vehículos y NoiseGrid.
   updateZombies(world, dt, bb);
 
   // Fusión dinámica de hordas en colosos Amalgama
@@ -897,7 +920,7 @@ function updateAcidProjectiles(world, dt) {
       // Daño ácido a soldados en suelo (con reducción por postura y supresión)
       for (let j = 0; j < world.soldiers.length; j++) {
         const s = world.soldiers[j];
-        if (!s.alive || s.isElevated) continue;
+        if (!s.alive || s.isElevated || s.passenger) continue;
         const sd2 = dist2(s.x, s.z, p.targetX, p.targetZ);
         if (sd2 < (p.radius ?? 1.95) ** 2) {
           applyDamageToSoldier(world, s, p.damage, {
@@ -1583,6 +1606,7 @@ function updateDrones(world, dt, bb) {
 }
 
 function updateMedbays(world, dt, bb) {
+  if(world.op?.power&&!world.op.power.hospital)return;
   const arr = world.medbays;
   if (!arr || arr.length === 0) return;
   const meta = getAiMeta(world);
@@ -1609,7 +1633,7 @@ function updateMedbays(world, dt, bb) {
 
     for (let j = 0; j < soldiers.length; j++) {
       const s = soldiers[j];
-      if (!s.alive || s.isElevated) continue;
+      if (!s.alive || s.isElevated || s.passenger) continue;
       if (dist2(s.x, s.z, m.x, m.z) > r2) continue;
 
       if (s.downed) {
@@ -1681,7 +1705,7 @@ function updateZoneRetreat(world, dt, bb) {
   const zs = world.zombies;
   for (let i = 0; i < zs.length; i++) {
     const z = zs[i];
-    if (z.alive && !z.fused && z.z > lineZ + 2.0) zombiesPast++;
+    if (z.alive && !z.fused && !z.under && z.z > lineZ + 2.0) zombiesPast++;
   }
 
   let intactBars = 0;
@@ -1806,6 +1830,12 @@ function updateWaveDirector(world, dt) {
     return;
   }
 
+  if(world.op){
+    world.op.elapsed+=dt;
+    tickIncidents(world,dt);
+    tickMission(world,dt,worldApi);
+    if(world.ended)return;
+  }
   updateRaids(world);
 
   // Spawnear oleadas masivas en grupos intensos
@@ -1816,7 +1846,7 @@ function updateWaveDirector(world, dt) {
       const batch = world.waveIndex >= 4 ? (Math.random() < 0.6 ? 6 : 4)
         : world.waveIndex >= 2 ? (Math.random() < 0.55 ? 4 : 3)
         : (Math.random() < 0.5 ? 3 : 2);
-      const rate = clamp(((wave.duration * 0.56) / total) * batch, 0.28, 1.05);
+      const rate = clamp(((wave.duration * 0.56) / total) * batch, world.op ? .135 : .28, 1.05);
       world.spawnTimer = rate;
       for (let i = 0; i < batch && world.spawnQueue.length > 0 && world.zombies.length < MAX_ZOMBIES; i++) {
         const type = world.spawnQueue.shift();
@@ -1888,9 +1918,30 @@ function updateWaveDirector(world, dt) {
   // Avance de nivel o victoria de extracción
   if (world.phase === 'active') {
     const aliveLeft = world.zombies.length + world.spawnQueue.length;
-    if (world.phaseTimer <= 0 || (!world.raids.length && world.spawnQueue.length === 0 && aliveLeft <= 4)) {
-      if (world.waveIndex < WAVES.length - 1) {
-        world.supplies += wave.reward;
+    const last=world.waveIndex===WAVES.length-1, endless=world.op?.mode==='survival';
+    const canEndEarly=!world.op || (!last && world.op.elapsed>32 && !world.op.aid);
+    if (world.phaseTimer <= 0 || (canEndEarly && !world.raids.length && world.spawnQueue.length === 0 && aliveLeft <= 4)) {
+      if (last&&world.op&&!endless) {
+        const o=world.op;
+        o.failure=missionFailure(world);
+        world.victory=!o.failure;
+        recordAARFrame(world);
+        if(world.victory){
+          o.outro={time:0,duration:5.5};
+          world.speed=1;
+          world.phaseTimer=0;
+          world.tracers.length=0;
+          world.cameraShake=0;
+          pushEvent(world,'deploy',{x:0,z:16});
+        }else{
+          world.ended=true;
+          pushEvent(world,'end',{victory:false});
+        }
+        return;
+      }
+      if (!last || endless) {
+        const reward=last&&endless?215:wave.reward;
+        world.supplies += reward;
         // Estabilizar heridos al superar nivel para transición limpia
         for (let i = 0; i < world.soldiers.length; i++) {
           const s = world.soldiers[i];
@@ -1915,15 +1966,19 @@ function updateWaveDirector(world, dt) {
           }
         }
         const clearedIdx = world.waveIndex;
-        const clearedNum = wave.num;
-        applyLevelReinforcements(world, clearedIdx);
-        world.waveIndex++;
-        const nextWave = WAVES[world.waveIndex];
+        const clearedNum = world.op?.round||wave.num;
+        if(!last)applyLevelReinforcements(world, clearedIdx);
+        if(!last)world.waveIndex++;
+        if(world.op){
+          world.op.round++;
+          planFronts(world);
+        }
+        const nextWave = operationWave(world);
         world.level = nextWave.num;
         world.phase = 'prep';
         world.phaseTimer = nextWave.prep;
         world.waveBanner = `NIVEL ${nextWave.num}: ${nextWave.name}`;
-        pushRadio(world, `Nivel ${clearedNum} superado (+${wave.reward} suministro). Checkpoint NIVEL ${nextWave.num} guardado.`, 'cyan');
+        pushRadio(world, `Oleada ${clearedNum} superada · +${reward} suministros. Punto de control guardado.`, 'cyan');
         planRaids(world);
         saveLevelCheckpoint(world);
         pushEvent(world, 'levelup', { level: nextWave.num, name: nextWave.name });
@@ -1941,6 +1996,8 @@ function updateWaveDirector(world, dt) {
 }
 
 function pickZombieSpawn(world, type) {
+  const lane=frontZone(world);
+  if(lane)return {x:randRange(lane.minX,lane.maxX),z:randRange(lane.minZ,lane.maxZ)};
   if (type === 'runner' || type === 'crawler' || type === 'rat') {
     let openCount = 0;
     for (let i = 0; i < world.grates.length; i++) {
@@ -2094,7 +2151,7 @@ function findTankCannonTarget(world, tk, bb) {
   const zombies = world.zombies;
   for (let i = 0; i < zombies.length; i++) {
     const zm = zombies[i];
-    if (!zm.alive || zm.fused) continue;
+    if (!zm.alive || zm.fused || zm.hidden) continue;
     const d2 = dist2(tk.x, tk.z, zm.x, zm.z);
     if (d2 < minR2 || d2 > maxR2) continue;
     let score = 0;
@@ -2126,7 +2183,8 @@ function updateTank(world, dt, bb) {
   tk.mgMuzzleTimer = Math.max(0, (tk.mgMuzzleTimer || 0) - dt);
   tk.damageFlash = Math.max(0, (tk.damageFlash || 0) - dt);
 
-  advanceTank(world, tk, dt);
+  if(tk.command==='hold'){tk.driveSpeed=0;tk.state='Fijado'}
+  else advanceTank(world, tk, dt);
   if (tk.arriving && tk.z <= getCurrentDefenseZ(world) - 2) {
     tk.arriving = false;
     pushEvent(world, 'tankDeploy', { x: tk.x, z: tk.z });
@@ -2461,7 +2519,7 @@ function updateSoldier(world, s, dt, bb) {
     const f = world.flares[i];
     if (dist2(f.x, f.z, s.x, s.z) < f.radius * f.radius) { litByFlare = true; break; }
   }
-  const inDark = !world.power.online && !litByFlare;
+  const inDark = (!world.power.online||world.op?.power?.lights===false) && !litByFlare;
 
   let stressDelta = -0.058;
   if (inDark) stressDelta += s.role === 'SNP' ? 0.015 : 0.045;
@@ -2597,7 +2655,7 @@ function updateSoldier(world, s, dt, bb) {
 
       const inDest = dist2(s.x, s.z, dest.x, dest.z) <= dest.rad * dest.rad;
       const inSafeRear = s.z >= defZ + 4.5 && countNearZombiesGrid(s.x, s.z, 6.0 * 6.0) === 0;
-      const dragDone = elapsed >= 3.0 && countNearZombiesGrid(s.x, s.z, 4.0 * 4.0) === 0;
+      const dragDone = elapsed >= (s.role==='MED'&&s.branch===0?1.4:3) && countNearZombiesGrid(s.x, s.z, 4.0 * 4.0) === 0;
       if (inDest || inSafeRear || dragDone) {
         downed.downed = false;
         clearDistress(world,downed,true);
@@ -2822,7 +2880,7 @@ function updateSoldier(world, s, dt, bb) {
         }
       }
     } else if (o.type === 'weld') {
-      const g = findById(world.grates, o.targetId);
+      const g = findById(world.grates, o.targetId) || world.op?.hazards.find(h=>h.id===o.targetId&&h.type==='tunnel');
       if (!g || g.seal >= 100) {
         if (g) g.open = false;
         s.order = null;
@@ -3251,10 +3309,11 @@ function updateSoldier(world, s, dt, bb) {
 
   const isSniper = s.role === 'SNP';
   const isPyro = s.role === 'PYRO';
-  const isHvy = s.role === 'HVY';
+  const isHvy = s.role === 'HVY'||s.kit==='launcher';
   const isExo = s.role === 'EXO';
-  const baseRange = (s.lowHpRetreat && hpRatio < 0.30 && moving) ? Math.min(s.range, 11.0) : s.range;
-  const effRange = inDark ? baseRange * (isSniper || isExo ? 0.86 : (isPyro ? 0.92 : 0.68)) : baseRange;
+  const baseRange = (s.lowHpRetreat && hpRatio < 0.30 && moving) ? Math.min(s.range, 11.0) : s.range+(s.onTower?7:0);
+  const effRange = (inDark ? baseRange * (isSniper || isExo ? 0.86 : (isPyro ? 0.92 : 0.68)) : baseRange) *
+    (s.firePolicy==='save'?.69:1) * (world.op?.weather==='rain'?.90:1);
   const effRange2 = effRange * effRange;
 
   // Caché de targetId cuando fireCooldown > dt (drop inmediato si muerto/fuera de rango/sin LoS o hay aliado placado)
@@ -3263,13 +3322,16 @@ function updateSoldier(world, s, dt, bb) {
     (bb.focusTargetObj.pinningSoldierId || bb.focusTargetObj.pouncing) &&
     dist2(s.x, s.z, bb.focusTargetObj.x, bb.focusTargetObj.z) <= effRange2 &&
     hasLineOfSight(world, s.x, s.z, bb.focusTargetObj.x, bb.focusTargetObj.z);
+  const marked=markedTarget(world,s,bb,effRange2);
   if (urgentRescueFocus) {
     target = bb.focusTargetObj;
+  } else if (marked) {
+    target=marked;
   } else if (s.fireCooldown > dt && s.targetId) {
     const cached = bb.zombieById.get(s.targetId);
     if (
       cached &&
-      cached.alive &&
+      cached.alive && !cached.hidden &&
       dist2(s.x, s.z, cached.x, cached.z) <= effRange2 &&
       hasLineOfSight(world, s.x, s.z, cached.x, cached.z)
     ) {
@@ -3303,7 +3365,7 @@ function updateSoldier(world, s, dt, bb) {
       }
     }
     if (s.fireCooldown <= 0) {
-      s.fireCooldown = 1 / Math.max(0.2, s.fireRate || 2.0);
+      s.fireCooldown = (s.firePolicy==='suppress'?.66:s.firePolicy==='save'?1.42:1) / Math.max(0.2, s.fireRate || 2.0);
       s.ammo = Math.max(0, s.ammo - 1);
       s.recoil = (isSniper || isExo) ? 1.35 : (isHvy ? 1.25 : 1.0);
       s.muzzleTimer = isPyro ? 0.14 : (isSniper || isExo ? 0.095 : 0.068);
@@ -3344,7 +3406,7 @@ function updateSoldier(world, s, dt, bb) {
         const zs = world.zombies;
         for (let i = 0; i < zs.length; i++) {
           const zm = zs[i];
-          if (!zm.alive) continue;
+          if (!zm.alive || zm.under) continue;
           if (dist2(s.x, s.z, zm.x, zm.z) > pRange * pRange) continue;
           if (!isTargetInCone(s.x, s.z, zm.x, zm.z, aimAngle, coneHalf)) continue;
           zm.hp -= s.damage;
@@ -3373,6 +3435,8 @@ function updateSoldier(world, s, dt, bb) {
         if (target.lowProfile && !isSniper && !isExo && !isHvy && s.role !== 'TAC' && targetDist > 9) {
           hitChance *= 0.80;
         }
+        if(s.firePolicy==='save')hitChance+=.1;
+        if(s.firePolicy==='suppress')hitChance*=.85;
         const didHit = Math.random() < hitChance;
 
         // Hit-zone ballistics: head / torso / legs derived from soldier accuracy tier
@@ -3429,7 +3493,7 @@ function updateSoldier(world, s, dt, bb) {
           life: (isSniper || isExo) ? 0.095 : 0.068,
           power: isExo ? 3.2 : (isSniper ? 2.6 : (s.role === 'MG' || isHvy ? 2.3 : 1.55)),
         });
-        addNoise(world, s.x, s.z, s.noise * 0.24);
+        addNoise(world, s.x, s.z, (s.noise||.5) * 0.24*(s.kit==='silent'?.2:1));
         pushEvent(world, (isSniper || isExo) ? 'sniper' : 'shot', {
           x: s.x, y: s.y || 0, z: s.z, role: s.role, shooterId: s.id, hit: didHit,
         });
@@ -3458,7 +3522,7 @@ function updateSoldier(world, s, dt, bb) {
             target.slowMult = Math.min(target.slowMult ?? 1.0, 0.50);
           }
           target.lastHitZone = hitZone;
-          const primaryDmg = s.damage * exoBonus * zoneMult;
+          const primaryDmg = s.damage * exoBonus * zoneMult * worldApi.shotModifier(s,target);
           target.hp -= primaryDmg;
           target.hitFlash = 0.16;
 
@@ -3471,7 +3535,7 @@ function updateSoldier(world, s, dt, bb) {
             const zs = world.zombies;
             for (let i = 0; i < zs.length; i++) {
               const zm = zs[i];
-              if (!zm.alive || zm.id === target.id) continue;
+              if (!zm.alive || zm.under || zm.id === target.id) continue;
               const d2 = dist2(target.x, target.z, zm.x, zm.z);
               if (d2 <= splashR2) {
                 const dd = Math.sqrt(d2) || 0.01;
@@ -3533,13 +3597,13 @@ function updateSoldier(world, s, dt, bb) {
           }
 
           // Perforación de francotirador (1 extra) o railgun EXO (pierceCount - 1)
-          if (isSniper || isExo) {
+          if (isSniper || isExo || s.kit==='armor') {
             let extraLeft = isExo ? Math.max(1, (s.pierceCount || 3) - 1) : 1;
             const maxProj = isExo ? 24 : 12;
             const perpPad = isExo ? 0.72 : 0.65;
             for (let i = 0; i < world.zombies.length && extraLeft > 0; i++) {
               const zm = world.zombies[i];
-              if (!zm.alive || zm.id === target.id) continue;
+              if (!zm.alive || zm.under || zm.id === target.id) continue;
               const vx = zm.x - target.x;
               const vz = zm.z - target.z;
               const proj = vx * rdx + vz * rdz;
@@ -3607,6 +3671,7 @@ function updateSoldier(world, s, dt, bb) {
 
 function updateTurret(world, t, dt, bb) {
   t.muzzleTimer = Math.max(0, t.muzzleTimer - dt);
+  if(world.op?.power&&!world.op.power.turrets)return;
   t.fireCooldown = Math.max(0, t.fireCooldown - dt);
   t.heat = Math.max(0, t.heat - dt * 0.35);
   if (t.overheated && t.heat < 0.25) t.overheated = false;
@@ -3636,7 +3701,7 @@ function updateTurret(world, t, dt, bb) {
     const cached = bb.zombieById.get(t.targetId);
     if (
       cached &&
-      cached.alive &&
+      cached.alive && !cached.hidden &&
       dist2(t.x, t.z, cached.x, cached.z) <= r2 &&
       isTargetInCone(t.x, t.z, cached.x, cached.z, t.baseAngle, t.arc) &&
       hasLineOfSight(world, t.x, t.z, cached.x, cached.z)
@@ -3845,7 +3910,7 @@ function updateZombieFusion(world, dt, bb) {
       const zs = world.zombies;
       for (let j = 0; j < zs.length && victims.length < 4; j++) {
         const zm = zs[j];
-        if (!zm.alive || zm.fused || zm.climbing || zm.type === 'amalgam') continue;
+        if (!zm.alive || zm.fused || zm.boss || zm.hidden || zm.climbing || zm.type === 'amalgam') continue;
         if (!zm.pinningSoldierId && !zm.pouncing && dist2(zm.x, zm.z, ev.x, ev.z) <= r2) victims.push(j);
       }
       if (victims.length<4) {
@@ -3911,7 +3976,7 @@ function updateZombieFusion(world, dt, bb) {
     let sumZ = 0;
     for (let k = 0; k < cell.length; k++) {
       const zm = cell[k];
-      if (!zm.alive || zm.fused || zm.climbing || zm.type === 'amalgam') continue;
+      if (!zm.alive || zm.fused || zm.boss || zm.hidden || zm.climbing || zm.type === 'amalgam') continue;
       if (dist2(zm.x, zm.z, cx, cz) <= 3.6 * 3.6) {
         eligible++;
         sumX += zm.x;
@@ -3976,7 +4041,7 @@ function updateZombies(world, dt, bb) {
 
   for (let zi = 0; zi < zombies.length; zi++) {
     const z = zombies[zi];
-    if (!z.alive || z.fused) continue;
+    if (!z.alive || z.fused || z.under) continue;
     z.hitFlash = Math.max(0, z.hitFlash - dt);
     if ((z.headshotFlash || 0) > 0) z.headshotFlash = Math.max(0, z.headshotFlash - dt);
     if ((z.slowTimer || 0) > 0) {
@@ -3986,7 +4051,8 @@ function updateZombies(world, dt, bb) {
         z.slowMult = 1.0;
       }
     }
-    const slowMult = (z.slowTimer || 0) > 0 ? clamp(z.slowMult ?? 0.5, 0.48, 1.0) : 1.0;
+    const slowMult = ((z.slowTimer || 0) > 0 ? clamp(z.slowMult ?? 0.5, 0.35, 1.0) : 1.0) *
+      (z.haste>world.time?1.32:1);
     z.attackTimer = Math.max(0, z.attackTimer - dt);
     z.pounceCooldown = Math.max(0, (z.pounceCooldown || 0) - dt);
     z.walkPhase += dt * z.speed * slowMult * 3.1;
@@ -4044,7 +4110,7 @@ function updateZombies(world, dt, bb) {
       z.angle = Math.atan2(post.z - z.z, post.x - z.x);
 
       if ((z.climbProgress || 0) < 1) {
-        z.climbProgress = Math.min(1, (z.climbProgress || 0) + dt * 0.36);
+        z.climbProgress = Math.min(1, (z.climbProgress || 0) + dt * (z.type==='climber'?.91:.36));
         z.y = z.climbProgress * (post.y || 4.5);
       } else {
         z.y = post.y || 4.5;
@@ -4187,7 +4253,7 @@ function updateZombies(world, dt, bb) {
     }
 
     // Atracción visual suave hacia vórtice de fusión activo cercano
-    if (fusions.length > 0 && z.type !== 'amalgam') {
+    if (fusions.length > 0 && !z.boss && z.type !== 'amalgam') {
       for (let f = 0; f < fusions.length; f++) {
         const ev = fusions[f];
         const dx = ev.x - z.x;
@@ -4291,7 +4357,7 @@ function updateZombies(world, dt, bb) {
         // Arrollar soldados de suelo (aturdimiento 1.1s + prone + supresión 0.9)
         for (let sIdx = 0; sIdx < soldiers.length; sIdx++) {
           const s = soldiers[sIdx];
-          if (!s.alive || s.isElevated) continue;
+          if (!s.alive || s.isElevated || s.passenger) continue;
           if (dist2(z.x, z.z, s.x, s.z) < 2.0 * 2.0) {
             s.x += dx * 1.65 + (Math.random() - 0.5) * 0.5;
             s.z += dz * 1.65 + (Math.random() - 0.5) * 0.5;
@@ -4349,7 +4415,7 @@ function updateZombies(world, dt, bb) {
           }
           if (!chTarget) for (let sIdx = 0; sIdx < soldiers.length; sIdx++) {
             const s = soldiers[sIdx];
-            if (!s.alive || s.isElevated) continue;
+            if (!s.alive || s.isElevated || s.passenger) continue;
             const d2 = dist2(z.x, z.z, s.x, s.z);
             if (d2 >= 3.0 * 3.0 && d2 < bestD2) { bestD2 = d2; chTarget = s; }
           }
@@ -4433,7 +4499,7 @@ function updateZombies(world, dt, bb) {
 
     for (let i = 0; i < soldiers.length; i++) {
       const s = soldiers[i];
-      if (!s.alive || s.isElevated) continue;
+      if (!s.alive || s.isElevated || s.passenger) continue;
       const d2 = dist2(z.x, z.z, s.x, s.z);
       if (d2 < 23 * 23) {
         const sc = Math.sqrt(d2) * (s.downed ? 0.95 : 0.85);
@@ -4481,6 +4547,17 @@ function updateZombies(world, dt, bb) {
           targetCiv = null;
           targetDist2 = d2;
         }
+      }
+    }
+
+    if(!z.raider&&targetDist2>2.2**2&&(z.type==='climber'||z.type==='stalker'||z.type==='hound'||z.type==='demolisher')){
+      const special=specialTarget(world,z);
+      if(special){
+        tx=special.x;tz=special.z;
+        targetDist2=dist2(z.x,z.z,tx,tz);
+        bestScore=Math.sqrt(targetDist2)*.38;
+        targetSoldier=special.role?special:null;
+        targetCiv=null;
       }
     }
 
@@ -4540,7 +4617,7 @@ function updateZombies(world, dt, bb) {
         if (!spitTarget) {
           for (let i = 0; i < soldiers.length; i++) {
             const s = soldiers[i];
-            if (!s.alive || s.isElevated) continue;
+            if (!s.alive || s.isElevated || s.passenger) continue;
             const d2 = dist2(z.x, z.z, s.x, s.z);
             if (d2 >= 5.5 * 5.5 && d2 < bestSpitD2) {
               bestSpitD2 = d2;
@@ -4612,7 +4689,7 @@ function updateZombies(world, dt, bb) {
         if (!rt) {
           for (let i = 0; i < soldiers.length; i++) {
             const s = soldiers[i];
-            if (!s.alive || s.isElevated) continue;
+            if (!s.alive || s.isElevated || s.passenger) continue;
             const d2 = dist2(z.x, z.z, s.x, s.z);
             if (d2 >= 6.5 * 6.5 && d2 < bestHD2) {
               bestHD2 = d2;
@@ -4692,7 +4769,7 @@ function updateZombies(world, dt, bb) {
       if (post.collapsed) continue;
       const pd2 = dist2(z.x, z.z, post.x, post.z);
       const maxClimb = z.type === 'rat' ? 4 : 3;
-      if ((z.type === 'runner' || z.type === 'crawler' || z.type === 'rat') && pd2 < 3.0 * 3.0 && (climbersByPost[post.id] || 0) < maxClimb) {
+      if ((z.type === 'runner' || z.type === 'crawler' || z.type === 'rat'||z.type==='climber') && pd2 < 3.0 * 3.0 && (climbersByPost[post.id] || 0) < maxClimb) {
         z.climbing = true;
         z.climbPostId = post.id;
         z.climbProgress = 0;
@@ -4807,7 +4884,7 @@ function updateZombies(world, dt, bb) {
       const pt = closestBarricadePoint2(b, z.x, z.z);
       if (pt.d2 < 1.55 * 1.55) {
         const isConc = isHeavyBarricade(b);
-        const agile = (z.type === 'rat') || (!isConc && (z.type === 'runner' || z.type === 'crawler'));
+        const agile = z.type==='climber'||z.type === 'rat' || (!isConc && (z.type === 'runner' || z.type === 'crawler'||z.type==='hound'));
         if (agile) {
           canVaultBar = b;
           break;
@@ -4982,7 +5059,7 @@ function updateZombies(world, dt, bb) {
     if (z.z > brMinZ + 0.8 && Math.abs(z.x - bridgeGoalX) < brHalfW) {
       if (z.attackTimer <= 0) {
         z.attackTimer = 1.0;
-        const bHit = z.type === 'amalgam' ? 16 : (z.type === 'brute' || z.type === 'charger' ? 9 : 3);
+        const bHit = z.boss?24:z.type === 'amalgam' ? 16 : (z.type === 'brute' || z.type === 'charger' ? 9 : 3);
         world.bridgeHp = Math.max(0, world.bridgeHp - bHit);
         world.cameraShake = Math.min(0.6, world.cameraShake + 0.15);
       }

@@ -1,4 +1,5 @@
 import { WAVES } from '../config.js';
+import { allowMetro } from './operation.js';
 
 // M2 concentra todo el fuego en una avenida. M1 ya recibe ataques por tres calles.
 export const DIFFICULTIES = {
@@ -26,18 +27,44 @@ const profiles = {
 };
 
 export function pressure(world) {
-  return profiles[world.mapId][world.difficulty];
+  return (profiles[world.mapId] || profiles.encrucijada)[world.difficulty];
 }
 
 export function waveCounts(world) {
   const p = pressure(world);
-  const mult = (world.mapDef.zombieSpawnMult || 1) * p.count;
+  const o=world.op;
+  const scale=!o?1:o.mode==='survival'?Math.min(1.65,1+.04*Math.max(0,o.round-5)):
+    [.95,.95,.93,.97,.99,1,1.02,1.03,1.03,1.06][o.index];
+  // El triaje y los andenes canalizan el fuego de los veteranos. Dar tiempo
+  // para ocupar los puestos y aumentar la afluencia al abrirse los flancos.
+  const ramp=o&&o.mode!=='survival'&&p.raid?(o.index===2?.065:o.index===3?.03:0)*world.waveIndex:0;
+  const mult = (world.mapDef.zombieSpawnMult || 1) * p.count*(scale+ramp);
   const counts = {};
   for (const [type,n] of Object.entries(WAVES[world.waveIndex].counts)) {
     const ranged = type === 'spitter' || type === 'hurler';
     counts[type] = Math.round(n * mult * (ranged ? p.ranged : 1));
   }
   if (p.raid && !world.waveIndex) counts.hurler = Math.ceil(p.raid / 4);
+  if(o){
+    // Los mutantes sustituyen parte de la horda. La presión sube sin vaciar
+    // una cola de enemigos inalcanzable en el tiempo restante de la oleada.
+    const level=o.mode==='survival'?Math.min(10,o.round+1):o.index+1;
+    const n=world.waveIndex;
+    const types=[
+      ['armored',1,1,1.3],['hound',2,0,2.1],['carrier',2,2,.75],
+      ['climber',3,0,1.3],['digger',4,0,.4],['bloated',5,0,1.1],
+      ['demolisher',5,1,.85],['plague',6,1,.67],['stalker',7,0,1.5]
+    ];
+    for(const [type,chapter,wave,factor] of types){
+      if(level<chapter||n<wave)continue;
+      const frequent=(type==='hound'&&o.pattern==='Estampida')||
+        (type==='demolisher'&&o.pattern==='Ruptura')||(type==='stalker'&&o.pattern==='Distracción');
+      const count=Math.ceil(factor*(n+2)*mult*(frequent?2:1));
+      counts[type]=count;
+      const replace=type==='hound'||type==='climber'||type==='stalker'?'runner':'walker';
+      counts[replace]=Math.max(1,counts[replace]-count);
+    }
+  }
   return counts;
 }
 
@@ -47,11 +74,14 @@ export function planRaids(world) {
   const base = pressure(world).raid;
   const i = world.waveIndex;
   world.raids = [];
-  if (!base || !world.grates.length) return;
+  if (!base || !world.grates.length || !allowMetro(world)) return;
   const times = i === 0 ? [7] : i < 3 ? [7, 19] : [7, 19, 32];
+  // En el hospital y el metro las bocas flanquean los puntos de trabajo.
+  // Su aviso deja margen para cubrirlas, minarlas o sellarlas.
+  const extra=world.mapId==='hospital'?5+i:world.mapId==='metro'?3+i:0;
   for (const [index,at] of times.entries()) {
     const grate = world.grates[i === 0 ? 0 : (index + 1) % world.grates.length];
-    world.raids.push({ grateId:grate.id, at, size:base + i * 2 });
+    world.raids.push({ grateId:grate.id, at, size:base + i * 2 + extra });
   }
 }
 

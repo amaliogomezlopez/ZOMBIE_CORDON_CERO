@@ -6,7 +6,7 @@ Documento histórico con **todo el feedback recibido del usuario de principio a 
 
 ---
 
-[Guía de trabajo](../AGENTS.md) · [Versión actual y verificaciones](docs/Pruebas-Ronda7.md)
+[Guía de trabajo](../AGENTS.md) · [Versión actual y verificaciones](docs/Pruebas-Ronda8.md)
 
 ## Resumen de hitos y commits en `main`
 
@@ -20,6 +20,20 @@ Documento histórico con **todo el feedback recibido del usuario de principio a 
 | 5 | `5ed1965` | Disponibilidad dinámica de habilidades por fase/créditos/tope/espera, munición real con abastecedores y habilidad `Munición (Y·45)`, placaje/salto zombi con animaciones de forcejeo y devoración, caídos sin disparar con muerte permanente, generación procedural por semilla para el Mapa 2 (`bus` atravesado y muros `bunker` con tronera) y gran aumento de dificultad desde Nivel 1 |
 
 ---
+
+## Ronda 8 · Los cuatro golpes
+
+La campaña parte de la versión de mando táctico guardada en `9635b57`. Los cambios de esta ronda se prepararon en la rama local `codex/campana-cordon-cero`.
+
+- **Historia y destinos.** Diez capítulos en tres actos, nueve mapas nuevos y una misión de escolta en Avenida Larga. La historia empieza en Cibeles a las 06:42 y termina al día siguiente en el viaducto. Cada capítulo abre con cuatro viñetas y cierra con su propia escena 3D y un epílogo. La voz en castellano, la música, los subtítulos y los controles de reproducción funcionan sin conexión.
+- **Mando simultáneo.** Alfa, Bravo y Charlie aceptan órdenes de formación, escolta, reserva, repliegue y fuego. El plano deja saltar de una calle a otra. La primera misión presenta un acceso y acaba con tres. El último capítulo combina cinco, incluida la retaguardia. El pelotón conserva la autonomía, la observación desde el casco y la puntería opcional.
+- **Decisiones con consecuencias.** El jugador reparte cinco unidades de potencia y puede desplazar siete apoyos móviles, colocar seis defensas y dirigir al Centauro. Las llamadas opcionales compiten con la defensa del paso sur. Hay derrumbes, cortes de corriente, tormentas, explosiones y cambios de frente.
+- **Armería y veteranos.** Ocho configuraciones de arma, dos especialidades por rol inicial, ascensos, heridas y reservistas. La campaña extrema guarda sus bajas definitivas por separado. El cuartel permite descargar, restaurar y reiniciar cada expediente por separado. La partida libre ofrece los diez destinos y Supervivencia registra las oleadas completas.
+- **La horda.** Nueve mutantes y tres jefes elevan el catálogo a 23 enemigos. Hay señales de ataque, escudos, gas, túneles, manadas y zonas de impacto. La guía incluye sus retratos. El fondo de las herramientas distingue disponibilidad, selección, actividad y bloqueo.
+- **Parte de misión.** Las órdenes de trabajo requieren una patrulla asignada. La ficha desplegable sigue los objetivos de plata y oro. El informe deja volver a cada oleada sobre el plano del sector y ofrece una pista tras perder. Las bajas siguen contando aunque su tarjeta pase a un refuerzo.
+- **Dos recuerdos.** Una grulla de papel une la fuente y el palacio de Madrid con el monumento a Colón del Port Vell de Barcelona. Las postales se conservan en el cuartel. Al volver del viaducto con las dos se revela *La última postal*, un epílogo adicional con cuatro viñetas, golpes en el cristal y las voces de Inés y su madre. El trazado y las distancias se adaptan al combate.
+
+El [informe de pruebas](docs/Pruebas-Ronda8.md) separa las simulaciones de equilibrio, la verificación de interfaz, las mediciones de combate y las pruebas de las dos entregas.
 
 ## Ronda 7 · Dificultad, decisiones de mando e interfaz
 

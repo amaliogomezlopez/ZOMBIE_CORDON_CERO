@@ -2,21 +2,25 @@ import * as THREE from '../../vendor/three.module.js';
 import { createCanvasTexture } from './textures.js';
 import { MeshKit, seeded } from './meshKit.js';
 import { stencil } from './arsenalStyle.js';
+import { landmarks } from './landmarks.js';
 
 const ink = 0x141d2e, steel = 0x344962, edge = 0x738596, warm = 0xffb557;
 const tau = Math.PI * 2;
 
-function nightSky(scene) {
+function districtSky(scene,light) {
   const rand = seeded(8204);
   const map = createCanvasTexture(2048,1024,(ctx,w,h) => {
     const grad = ctx.createLinearGradient(0,0,0,h*.53);
-    for(const [at,color] of [[0,'#121329'],[.47,'#172444'],[.77,'#245276'],[.91,'#527697'],[1,'#c89487']]) grad.addColorStop(at,color);
+    const palette=light==='sunrise'?['#23497a','#476fa3','#c78db4','#ffb491','#ffdf9a']:
+      light==='day'?['#285e96','#5299cc','#98c6de','#efd5b8','#fbd5a5']:
+      ['#121329','#172444','#245276','#527697','#c89487'];
+    for(const [i,at] of [0,.47,.77,.91,1].entries())grad.addColorStop(at,palette[i]);
     ctx.fillStyle=grad; ctx.fillRect(0,0,w,h);
-    const moonX=1550, moonY=380;
+    const moonX=light==='sunrise'?1336:1550, moonY=light==='sunrise'?435:380;
     const halo=ctx.createRadialGradient(moonX,moonY,12,moonX,moonY,126);
-    halo.addColorStop(0,'#b4ffffcc'); halo.addColorStop(.38,'#80e5ff55'); halo.addColorStop(1,'#82eaff00');
+    halo.addColorStop(0,light?'#fff5bfdd':'#b4ffffcc'); halo.addColorStop(.38,light?'#ffcd716b':'#80e5ff55'); halo.addColorStop(1,'#82eaff00');
     ctx.fillStyle=halo; ctx.fillRect(moonX-126,moonY-126,252,252);
-    for(let i=0;i<800;i++) {
+    for(let i=0;!light&&i<800;i++) {
       const x=rand()*w,y=rand()*460;
       ctx.fillStyle=i%3?'#d8fbff9c':'#d4f1ff42';
       ctx.fillRect(x,y,1.3,1.3);
@@ -33,8 +37,8 @@ function nightSky(scene) {
       for(const shift of [0,x<180?w:-w]) {
         ctx.beginPath();
         for(const [u,v] of shape) ctx.lineTo(u+shift,v);
-        ctx.fillStyle=i%3?'#1f35566b':'#1632584c'; ctx.fill();
-        ctx.fillStyle='#8ccae341'; ctx.fillRect(x-span*.52+shift,y+4,span*.66,1);
+        ctx.fillStyle=light?(i%3?'#ffefe256':'#834e7736'):(i%3?'#1f35566b':'#1632584c'); ctx.fill();
+        ctx.fillStyle=light?'#fff8e596':'#8ccae341'; ctx.fillRect(x-span*.52+shift,y+4,span*.66,1);
       }
     }
   },{ anisotropy:1 });
@@ -59,17 +63,18 @@ function nightSky(scene) {
   shell.frustumCulled=false; shell.renderOrder=12; scene.add(shell);
 }
 
-function skyline(scene) {
+function skyline(scene,light,mapId) {
   const rand=seeded(1819);
   // All distant towers share a window atlas and a single draw. Random UV offsets
   // break up repetitions while keeping floor heights comparable in perspective.
   const wall = createCanvasTexture(512,512,(g,w,h)=>{
-    g.fillStyle='#18273e'; g.fillRect(0,0,w,h);
+    g.fillStyle=light?'#80747c':'#18273e'; g.fillRect(0,0,w,h);
+    const walls=light?['#afa0a3','#99878e','#b89c86','#91939d','#c5b2a1']:['#243953','#162238','#243952','#21304c','#18273e'];
     for(let i=0;i<32;i++) for(let j=0;j<32;j++) {
-      g.fillStyle=['#243953','#162238','#243952','#21304c','#18273e'][Math.floor(rand()*5)];
+      g.fillStyle=walls[Math.floor(rand()*5)];
       g.fillRect(i*16,j*16,15,14);
       const lit=rand();
-      g.fillStyle=lit<.042?'#ffcd79':lit<.131?'#86cce3':lit<.238?'#577393':'#0f1d33';
+      g.fillStyle=lit<.042?'#ffcd79':lit<.131?'#86cce3':lit<.238?'#577393':light?'#4c586c':'#0f1d33';
       g.fillRect(i*16+3,j*16+3,10,7);
       if(rand()<.43) {
         g.fillStyle='#142238bf'; g.fillRect(i*16+6,j*16+3,1,8);
@@ -83,7 +88,9 @@ function skyline(scene) {
       const angle=(j+row*.43)*tau/count;
       const radius=(row?108:72)+rand()*12;
       const x=Math.sin(angle)*radius,z=-Math.cos(angle)*radius;
-      const h=7+rand()*(row?37:22);
+      if(mapId==='puerto'&&z>17&&x<40)continue;
+      if(mapId==='aeropuerto'&&z<0&&Math.abs(x)<32)continue;
+      const h=light?6+rand()*(row?23:9):7+rand()*(row?37:22);
       const width=13+rand()*9,depth=8+rand()*9;
       const color=row?0xa9aac9:0xf0f0ff;
       const start=towers.uv.length, dx=rand(),dy=rand();
@@ -92,8 +99,8 @@ function skyline(scene) {
         towers.uv[i]=dx+towers.uv[i]*width/62;
         towers.uv[i+1]=dy+towers.uv[i+1]*h/82;
       }
-      roofs.box(ink,x,h-.14,z,width+.2,.36,depth+.2);
-      roofs.box(0x243451,x-width*.12,h+1,z,width*.45,2.1,depth*.72);
+      roofs.box(light?0x775762:ink,x,h-.14,z,width+.2,.36,depth+.2);
+      roofs.box(light?0x925c56:0x243451,x-width*.12,h+1,z,width*.45,2.1,depth*.72);
       if(j%3===0) {
         roofs.box(ink,x,h+3,z,.19,7,.19);
         roofs.box(0xff674e,x,h+6.6,z,.4,.4,.4);
@@ -320,6 +327,7 @@ function scatteredCurbPlanks(k, quad, x, z, spread, count, rand) {
 function architecture(view,k,lit) {
   const {scene, world}=view;
   for(const b of world.buildings) {
+    if(b.model)continue;
     const {cx:x,cz:z,w,h,d}=b;
     const dx=-Math.sign(x), dz=-Math.sign(z);
     const fx=x+dx*w/2, fz=z+dz*d/2;
@@ -1039,14 +1047,22 @@ function corridorStreet(view, k, lit) {
 }
 
 export function buildDistrict(view) {
-  nightSky(view.scene);
-  skyline(view.scene);
+  if(view.world.mapId!=='metro'){
+    const hour=view.world.op?.hour;
+    const light=hour>5&&hour<20?(hour<8||hour>=17?'sunrise':'day'):null;
+    districtSky(view.scene,light);
+    skyline(view.scene,light,view.world.mapId);
+  }
   const solid = new MeshKit(), lit = new MeshKit();
   const isCorridor = view.world.mapId === 'corredor';
   if (isCorridor) {
     corridorArchitecture(view, solid, lit);
     corridorStreet(view, solid, lit);
     metro(view, solid);
+  } else if(view.world.mapDef.theme) {
+    architecture(view,solid,lit);
+    landmarks(view,solid,lit);
+    metro(view,solid);
   } else {
     architecture(view, solid, lit);
     street(view, solid, lit);

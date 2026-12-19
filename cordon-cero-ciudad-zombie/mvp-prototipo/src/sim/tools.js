@@ -9,6 +9,10 @@ const PREP = {lock:'PREP', reason:'Solo durante la preparación'};
 const ASSAULT = {lock:'ASALTO', reason:'Solo durante el asalto o la extracción'};
 const MAX = {lock:'MÁX', reason:'Se ha alcanzado el límite de unidades'};
 const EN_ROUTE = {lock:'EN RUTA', reason:'El convoy ya está en camino'};
+const ARMED = {lock:'LISTO',reason:'El Centauro está intacto y con los dos depósitos de munición llenos'};
+export function tankFull(t) {
+  return t?.active&&t.hp>=t.maxHp&&t.ammo>=t.maxAmmo&&t.mgAmmo>=t.maxMgAmmo;
+}
 function reachedLimit(list,max) {
   let count=0;
   for (const unit of list) {
@@ -30,5 +34,6 @@ export function toolLock(w, tool) {
   if (tool==='supply' && w.truck.active) return EN_ROUTE;
   const cost=price[tool]||0;
   if (w.supplies<cost) return {lock:'$',reason:'Faltan suministros ('+Math.floor(w.supplies)+'/'+cost+')'};
+  if (tool==='tank'&&tankFull(w.tank))return ARMED;
   return null;
 }

@@ -4,6 +4,7 @@ import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { posix } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
+import { MISSIONS, EXTRA } from '../src/operations.js';
 
 const local = f => new URL('../' + f, import.meta.url);
 const read = f => readFile(local(f),'utf8');
@@ -17,6 +18,22 @@ for (const file of await readdir(local('assets/audio/'))) {
   if (file.endsWith('.mp3')) binary[file] = await b64('assets/audio/' + file);
 }
 assert.equal(Object.keys(binary).length,14+58);
+const storyFiles = await readdir(local('assets/historia/'));
+const storyData = {};
+for (const file of storyFiles) {
+  if (!/^((\d\d|madrid|barcelona)\.webp|\d\d-[0-4]\.mp3)$/.test(file)) continue;
+  const mime = file.endsWith('.mp3') ? 'audio/mpeg' : 'image/webp';
+  storyData[file] = 'data:'+mime+';base64,'+await b64('assets/historia/'+file);
+}
+const pages=[...MISSIONS,EXTRA];
+assert.equal(Object.keys(storyData).length,3+pages.length+pages.reduce((n,m)=>n+m.story.length,0));
+assert(storyData['00.webp']);
+for(const [i,page] of pages.entries()) {
+  const key=String(i+1).padStart(2,'0');
+  assert(storyData[key+'.webp']);
+  for(let j=0;j<page.story.length;j++)assert(storyData[key+'-'+j+'.mp3']);
+}
+assert(storyData['madrid.webp'] && storyData['barcelona.webp']);
 modules.push('const data = ' + JSON.stringify(binary) + ';\n' +
   'export function bytes(name) { const raw = data[name]; if(!raw) throw Error(name); ' +
   'return (Uint8Array.fromBase64 ? Uint8Array.fromBase64(raw) : Uint8Array.from(atob(raw),c=>c.charCodeAt(0))).buffer; }');
@@ -26,7 +43,11 @@ async function collect(file) {
   if (visiting.has(file)) throw Error('Dependencia circular en ' + file);
   visiting.add(file);
   let code = await read(file);
-  if (file === 'src/view/modelLibrary.js') {
+  if (file === 'src/operations.js') {
+    code = 'const storyData = '+JSON.stringify(storyData)+';\n'+code.replace(
+      /'\.\/assets\/historia\/' \+ (.*);/g,'storyData[$1];');
+    assert(!code.includes('./assets/historia/'));
+  } else if (file === 'src/view/modelLibrary.js') {
     assert(code.includes('this.loader.loadAsync(url)'));
     code = "import {bytes} from 'cc:0';\n" +
       code.replace('this.loader.loadAsync(url)', "this.loader.parseAsync(bytes(spec.file), '')");
@@ -88,7 +109,7 @@ for (const [file,mime] of assets) {
 }
 assert(!css.includes('./assets/'));
 const credits = await Promise.all(['CREDITS-MODELOS-3D.md', 'assets/art/Bangers-OFL.txt',
-  'assets/audio/LICENCIAS-AUDIO.txt','vendor/THREE-LICENSE.txt'].map(read));
+  'assets/audio/LICENCIAS-AUDIO.txt','assets/historia/CREDITOS.txt','vendor/THREE-LICENSE.txt'].map(read));
 const html = (await read('index.html'))
   .replace(/^[ \t]*<link rel="preload".*$/gm,'')
   .replace('<link rel="stylesheet" href="./styles.css" />', () => '<style>' + vars + css + '</style>')

@@ -1,0 +1,23 @@
+CORDÓN CERO · HISTORIA Y POSTALES
+
+Guion, diseño de las misiones y dirección de las viñetas para Cordón Cero.
+Ilustraciones originales generadas con OpenAI ImageGen para esta edición.
+
+00.webp contiene la carta ficticia de operaciones.
+01.webp a 10.webp contienen cuatro viñetas cada una, ordenadas por capítulo.
+11.webp contiene las cuatro viñetas de La última postal.
+madrid.webp y barcelona.webp son las postales de Inés y su madre.
+La fuente y el Palacio de Cibeles de Madrid, y el monumento a Colón del Port
+Vell de Barcelona, inspiran los escenarios. El trazado urbano es ficticio.
+
+01-0.mp3 a 10-4.mp3 contienen las intervenciones de radio en castellano.
+11-0.mp3 a 11-3.mp3 contienen el epílogo del álbum. Los golpes en el
+cristal se sintetizan en scripts/narracion.ps1.
+Voces sintéticas de Windows en español de España, Laura, Helena y Pablo.
+Síntesis local con Windows.Media.SpeechSynthesis y procesado de radio con
+FFmpeg. Cada capítulo incluye cuatro diálogos y un epílogo. La música se
+sintetiza durante la reproducción mediante Web Audio. El sonido de los
+dos recorridos de entrada y los diez desenlaces se genera en scenes.js.
+
+El juego reproduce los recursos incluidos. No se conecta a servicios de voz
+o de generación de imágenes y no necesita paquetes de voces instalados.

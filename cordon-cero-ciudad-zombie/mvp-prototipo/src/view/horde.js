@@ -30,6 +30,20 @@ function poseAtlas() {
         const pos=((index*stride+i)*bones+id)*12;
         for(let r=0;r<3;r++) for(let col=0;col<4;col++) values[pos+r*4+col]=mat.elements[col*4+r];
       }
+      if(type==='hound'){
+        const bound=Math.max(0,sw);
+        joint(0,null,-.12,.54+.14*bound,.032*c,0,.08*c,.15*c);
+        joint(1,0,.23,0,0,.04*sw,-.09*sw,.16*c);
+        joint(2,1,.43,.13,0,0,.1*c,-.13-.19*bound);
+        for(const s of [-1,1]){
+          const a=s===1?3:5;
+          joint(a,0,-.23,-.04,.135*s,0,0,-.25+.88*Math.sin(phase+.19*s));
+          joint(a+1,a,0,-.225,0,0,0,-.56-.55*sw);
+          joint(a+4,1,.205,-.05,.136*s,0,0,.24-.91*Math.sin(phase+.76+.21*s));
+          joint(a+5,a+4,0,-.23,0,0,0,.2+.43*bound);
+        }
+        continue;
+      }
       if (rat) {
         // Fast quadrupedal bounding gallop with tail whip, arched spine, and lunging head.
         const bound = Math.max(0, Math.sin(phase));
@@ -102,7 +116,7 @@ function poseAtlas() {
       }
     }
   }
-  const tex=new THREE.DataTexture(values,bones*3,types.length*stride,THREE.RGBAFormat,THREE.FloatType);
+  const tex=new THREE.DataTexture(values,bones*3,2*types.length*stride,THREE.RGBAFormat,THREE.FloatType);
   tex.needsUpdate=true;
   return tex;
 }
@@ -219,7 +233,7 @@ export class Horde {
     const threshSq=threshold*threshold;
     let visCount=0, topCount=0, maxIdx=0, maxDist=-1;
     for(const z of list) {
-      if(!z.alive) continue;
+      if(!z.alive||z.hidden) continue;
       if(visCount>=MAX_ZOMBIES) break;
       const pose=motion ? motion.sample(z) : z;
       const y=pose.y!==undefined ? pose.y : (z.y||0);
@@ -278,7 +292,7 @@ export class Horde {
       const crossing=z.crossingVehicle;
       const climbing=!!crossing && crossing.travelled<crossing.ascent;
       const onRoof=crossing && !climbing && crossing.travelled<=crossing.ascent+crossing.leave-crossing.enter;
-      const climbPose=!isRat && (climbing || z.climbing);
+      const climbPose=!isRat && z.type!=='hound' && (climbing || z.climbing);
       const row=climbPose ? base+types.length*stride : base;
       anim.setXYZW(index,row+posePhase*frames,flash,v,climbPose?0:lunge);
       let drawY=y, pitchZ=0, rollX=0, sx=sc, sy=sc, sz=sc;

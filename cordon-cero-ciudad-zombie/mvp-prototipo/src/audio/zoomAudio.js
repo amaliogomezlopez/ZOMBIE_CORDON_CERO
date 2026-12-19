@@ -6,6 +6,7 @@
 
 import { StreetAmbience, seamlessLoop } from './ambience.js';
 import { buildSpecialistBanks } from './specialists.js';
+import { sceneSound } from './scenes.js';
 
 const VOLUME_STORAGE_KEY = 'cordon_cero_volume';
 
@@ -120,6 +121,8 @@ export class ZoomAudioEngine {
     this._cooldowns = new Map();
     this._activeVoices = 0;
     this._maxVoices = 26;
+    this._sceneTrack = null;
+    this._lastCue = null;
     this.failures = [];
   }
 
@@ -549,7 +552,29 @@ export class ZoomAudioEngine {
     }
     this._oneshots.clear();
     this._activeVoices = 0;
+    this._sceneTrack = null;
     this._playing = false;
+  }
+
+  _playScene(w,film) {
+    this._silenceScene();
+    const arrival=!!w.op.intro;
+    const key=w.mapId+(arrival?'-in':'-out');
+    if(this._lastCue?.key!==key){
+      this._lastCue={key,buffer:sceneSound(this.ctx,w.mapId,arrival,film.duration)};
+    }
+    this._sceneTrack=film;
+    const src=this.ctx.createBufferSource();
+    src.buffer=this._lastCue.buffer;
+    src.connect(this.compressor);
+    this._oneshots.add(src);
+    this._activeVoices=this._oneshots.size;
+    src.onended=()=>{
+      this._oneshots.delete(src);
+      this._activeVoices=this._oneshots.size;
+      src.disconnect();
+    };
+    src.start(this.ctx.currentTime,Math.min(film.time,film.duration));
   }
 
   tick(time, world) {
@@ -559,6 +584,13 @@ export class ZoomAudioEngine {
     if (this._lastHeli && this._lastHeli !== world?.heli) this._silenceScene();
     this._lastHeli = world?.heli;
     const running = Boolean(world?.started && world.speed && !world.ended && !document.hidden);
+    const film=world?.op?.intro||world?.op?.outro;
+    if(this._sceneTrack&&(!running||this._sceneTrack!==film))this._silenceScene();
+    if(film&&running){
+      if(this._sceneTrack!==film)this._playScene(world,film);
+      this._playing=true;
+      return;
+    }
     if (this._playing && !running && !world?.ended) this._silenceScene();
     this._playing = running;
     this._fastForward = world?.speed >= 2;
