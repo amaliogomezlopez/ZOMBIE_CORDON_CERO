@@ -1,0 +1,191 @@
+import puppeteer from 'puppeteer-core';
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { serve } from './serve.mjs';
+
+const out = fileURLToPath(new URL('../verify/mando/',import.meta.url));
+await mkdir(out,{recursive:true});
+const {server,url} = await serve(0,true);
+const errors = [];
+let browser;
+try {
+  browser = await puppeteer.launch({
+    executablePath:process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    headless:true, args:['--mute-audio','--enable-unsafe-swiftshader'],
+    defaultViewport:{width:1366,height:768}
+  });
+  const page = await browser.newPage();
+  const shot = name => page.screenshot({path:out+name+'.jpg',quality:94});
+  const ready = () => page.waitForFunction(()=>window.qa?.scene.modelsLoaded);
+  const frames = () => page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const click = selector => page.click(selector);
+  const state = () => page.evaluate(()=>[qa.w.difficulty,qa.w.speed,qa.w.phase,qa.w.priority,qa.w.raids.length]);
+  page.on('pageerror',err=>{errors.push(String(err));console.error(err);});
+  page.on('requestfailed',r=>errors.push(r.url()));
+  page.on('console',m=>{ if(m.type()==='error') errors.push(m.text()); });
+  await page.goto(url);
+  await ready();
+  await shot('inicio');
+  assert.deepEqual(await state(),['tactico',1,'prep','auto',1]);
+  await click('#home-modes [data-mode=clasico]');
+  await click('#btn-settings-home');
+  await click('#settings [data-mode=asedio]');
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await state(),['clasico',1,'prep','auto',0]);
+  await page.reload();
+  await ready();
+  assert.equal((await state())[0],'clasico');
+  await click('#btn-start');
+  await page.keyboard.press('3');
+  await click('#btn-settings');
+  assert.equal((await state())[1],0);
+  const t = await page.evaluate(()=>qa.w.time);
+  await click('#settings [data-mode=tactico]');
+  await page.keyboard.press('4');
+  await page.keyboard.press('i');
+  assert.equal(await page.evaluate(()=>qa.w.time),t);
+  await shot('ajustes');
+  await click('#apply-settings');
+  await page.waitForFunction(()=>qa.w.speed===2);
+  assert.deepEqual(await state(),['tactico',2,'prep','auto',1]);
+  await click('.unit-card .unit-name');
+  await page.keyboard.press('Space');
+  assert.equal((await state())[1],0,'Espacio debe pausar después de seleccionar a un soldado');
+  await click('#btn-wiki');
+  await click('#btn-close-wiki');
+  await frames();
+  assert.equal((await state())[1],0);
+  await click('#btn-priority');
+  assert.equal((await state())[3],'bridge');
+  await page.keyboard.press('i');
+  assert.equal((await state())[3],'ranged');
+  await click('#raid-alert');
+  assert(await page.evaluate(()=>Math.abs(qa.scene.camTarget.x-qa.w.grates[0].x)<.1));
+  await page.hover('[data-tool=mine]');
+  assert.match(await page.$eval('#detail-tip',el=>el.textContent),/Minas.*M · 25.*tres minas/);
+  await shot('plan');
+  await click('#btn-send-now');
+  await page.waitForFunction(()=>qa.w.phase==='active');
+  await page.keyboard.press('x');
+  assert.equal(await page.evaluate(()=>qa.tool),'flare');
+  const budget=await page.evaluate(()=>qa.w.supplies);
+  await page.mouse.click(683,384);
+  assert.deepEqual(await page.evaluate(()=>[qa.w.flares.length,qa.w.supplies,qa.tool]),[1,budget-10,'select']);
+  await page.keyboard.press('x');
+  assert.equal(await page.evaluate(()=>qa.tool),'select');
+  await page.evaluate(()=>{
+    for(let i=0;i<148;i++) qa.stepSimulation(qa.w,.05);
+  });
+  await frames();
+  await shot('incursion');
+  await click('#btn-settings');
+  await click('#settings [data-mode=asedio]');
+  assert.match(await page.$eval('#apply-settings',el=>el.textContent),/Reiniciar/);
+  await click('#show-labels');
+  await click('#show-radio');
+  await click('#show-tags');
+  await click('#apply-settings');
+  await page.waitForFunction(()=>qa.w.phase==='prep' && qa.w.difficulty==='asedio');
+  assert.equal((await state())[1],0,'Se perdió la pausa previa al cambiar de dificultad');
+  await frames();
+  assert.equal(await page.evaluate(()=>qa.w.flares.length),0);
+  await page.waitForFunction(()=>document.querySelector('#hud-horde').textContent==='222');
+  await shot('opciones');
+  await page.evaluate(async()=>{
+    const w=qa.w, sim=await import('/src/sim/world.js');
+    const counter=document.querySelector('#hud-horde');
+    const before=counter.textContent;
+    sim.spawnZombie(w,'runner',0,-6);
+    qa.hud.update(w,qa.scene,0);
+    if (counter.textContent!=='1+'+before) throw Error('Se ocultaron enemigos activos en preparación');
+    w.supplies=1500;
+    for(let i=0;i<10;i++) sim.recruitSoldier(w,'FUS',i-5,13);
+    // Cifras largas y apagón en la barra superior con el pelotón al completo.
+    w.power.online=false;
+    w.civsSaved=19;
+    w.civsTotal=32;
+    w.supplies=1234;
+    w.spawnQueue=Array(1090).fill('walker');
+    w.phase='extraction';
+    qa.hud.update(w,qa.scene,0);
+  });
+  for (const [width,height] of [[1920,1080],[1366,768],[1231,720],[1160,660],[1024,640],[931,600],[900,600],[768,540],[390,844]]) {
+    await page.setViewport({width,height});
+    await frames();
+    const row=await page.evaluate(()=>{
+      const cut=[];
+      for(const node of document.querySelectorAll('.unit-name,.tool-name,#hud-top,#hud-bottom,#tool-dock,#squad-strip')){
+        if(node.id==='squad-strip' && innerWidth<=840) continue;
+        if(node.scrollWidth>node.clientWidth+1 || node.scrollHeight>node.clientHeight+1) cut.push(node.id||node.textContent);
+      }
+      return {width:innerWidth,cut,cards:document.querySelectorAll('.unit-card').length};
+    });
+    console.log(row);
+    await shot('peloton-'+width);
+    assert.equal(row.cards,22);
+    if(row.cut.length) errors.push(row);
+  }
+  await page.setViewport({width:1366,height:768});
+  await page.evaluate(()=>{
+    const api=__CORDON_CERO__;
+    api.retryLevel();
+    api.setPaused(true);
+    api.setCam(2,7,30,0,45,0);
+    const w=qa.w;
+    w.acidProjectiles.push({x:1,y:2,z:5,targetX:1,targetZ:8,age:.5,maxAge:1,radius:1.95});
+    w.thrownRocks.push({x:4,y:2,z:5,targetX:8,targetZ:7,age:1.5,maxAge:2,radius:3.3});
+  });
+  await frames();
+  assert.deepEqual(await page.evaluate(()=>[qa.w.difficulty,qa.w.soldiers.length,qa.scene.airstrikeMarkerMesh.count]),['asedio',12,3]);
+  await shot('impactos');
+  const tags=await page.evaluate(async()=>{
+    const w=qa.w, sim=await import('/src/sim/world.js');
+    w.acidProjectiles=[];
+    w.thrownRocks=[];
+    sim.spawnZombie(w,'hurler',0,4);
+    sim.spawnZombie(w,'amalgam',-4,5);
+    sim.spawnZombie(w,'charger',5,4);
+    sim.spawnZombie(w,'charger',9,4);
+    w.zombies.at(-1).chargeState='windup';
+    w.focusTargetId=w.zombies[0].id;
+    const s=w.soldiers[0];
+    s.downed=true;
+    s.pinnedBy=w.zombies[2].id;
+    w.bubbles=[{x:s.x,y:1.15,z:s.z,entityId:s.id,tone:'red',text:'¡Ayuda!'}];
+    const visible=cls=>[...document.querySelectorAll('#world-overlay .'+cls+':not([hidden])')];
+    const labels=cls=>visible(cls).map(el=>el.textContent);
+    qa.hud.update(w,qa.scene,0);
+    const markers=labels('hazard-mark');
+    const speaker=visible('bubble')[0].getBoundingClientRect();
+    const pinned=visible('soldier-pinned')[0].getBoundingClientRect();
+    const focus=labels('focus-boss');
+    w.tacView=true;
+    qa.hud.update(w,qa.scene,0);
+    const details=labels('charger');
+    w.tacView=false;
+    qa.hud.update(w,qa.scene,0);
+    return {markers,focus,details,separate:speaker.bottom < pinned.top};
+  });
+  await frames();
+  await shot('avisos');
+  assert.deepEqual(tags,{markers:['◆','!'],focus:['FOCO · LANZADOR'],details:['Embestidor','Embestidor'],separate:true});
+  await page.evaluate(()=>__CORDON_CERO__.retryLevel());
+  await frames();
+  assert.deepEqual(await page.evaluate(()=>[qa.scene.airstrikeMarkerMesh.count,qa.scene.renderer.getContext().getError()]),[1,0]);
+  await page.keyboard.press('3');
+  await click('#btn-send-now');
+  await click('#btn-settings');
+  await click('#settings [data-mode=tactico]');
+  await click('#apply-settings');
+  await page.waitForFunction(()=>qa.w.speed===2 && qa.w.phase==='prep' && qa.w.difficulty==='tactico');
+  await page.reload();
+  await ready();
+  assert(await page.evaluate(()=>['show-labels','show-radio','show-tags'].every(c=>document.body.classList.contains(c))));
+  assert.equal((await state())[0],'tactico');
+  assert.deepEqual(errors,[]);
+  console.log('Menú, pausa, dificultad, prioridad, bengala, pelotón, amenazas y reintento correctos');
+} finally {
+  await browser?.close();
+  server.close();
+}

@@ -1,35 +1,10 @@
-import * as CONFIG from '../config.js';
-import { WORLD_SIZE, WORLD_HALF, KEY_LOCATIONS, WAVES, COSTS } from '../config.js';
-import { outfitDock } from './toolIcons.js';
+import { toolLock } from '../sim/tools.js';
+import { WORLD_SIZE, WORLD_HALF, KEY_LOCATIONS, WAVES, COSTS, ZOMBIE_TYPES } from '../config.js';
+import { DIFFICULTIES, leadingRaider, raidCountdown, waveCounts } from '../sim/difficulty.js';
+import { outfitDock, icon } from './toolIcons.js';
 import { formatClock, computeMedals } from '../sim/world.js';
+import { eyeHeight, fpvHitHeight } from '../sim/fpv.js';
 
-const DEFAULT_TOOL_PHASE = {
-  select: 'any',
-  barricade: 'any',
-  concreteWall: 'prep',
-  turret: 'prep',
-  weld: 'any',
-  mine: 'prep',
-  drone: 'active',
-  medbay: 'prep',
-  supply: 'any',
-  ammoDrop: 'any',
-  recruitSniper: 'any',
-  recruitRifle: 'any',
-  airstrike: 'active',
-  tank: 'any',
-};
-
-function getToolPhaseRule(tool) {
-  const src = CONFIG.TOOL_PHASE;
-  if (src && typeof src === 'object') {
-    if (typeof src[tool] === 'string') return src[tool];
-    if (Array.isArray(src.prep) && src.prep.includes(tool)) return 'prep';
-    if (Array.isArray(src.active) && src.active.includes(tool)) return 'active';
-    if (Array.isArray(src.any) && src.any.includes(tool)) return 'any';
-  }
-  return DEFAULT_TOOL_PHASE[tool] || 'any';
-}
 
 function setText(node, value) {
   const text = String(value);
@@ -50,6 +25,32 @@ const WEAPON_LABELS = {
   PYRO: 'LANZALLAMAS TÁCTICO',
   EXO: 'RAILGUN ANTIMATERIAL',
 };
+
+const ORDER_LABELS = {
+  move: 'Avanzar', cover: 'Buscar cobertura', retreat: 'Replegarse', retreatZone: 'Cambiar de línea',
+  rescueCiv: 'Rescatar civil', escortCiv: 'Escoltar civil', escortAlly: 'Cubrir aliado',
+  protectVip: 'Proteger oficial', revive: 'Rescatar herido', healMedbay: 'Ir al hospital',
+  reloadTurret: 'Abastecer torreta', resupplySelf: 'Buscar munición', resupplyAlly: 'Abastecer aliado',
+  weld: 'Sellar metro', power: 'Reparar red', repairTower: 'Reparar torre', repairTank: 'Reparar tanque',
+  barricade: 'Fortificar',
+};
+
+function fpvActionLabel(s, action, manual) {
+  if (s.pinnedBy) return '¡Placado! · ' + Math.round(100 * (s.devourProgress || 0)) + ' %';
+  if (s.draggedBy) return 'Rescate en curso';
+  if (s.downed) return 'Abatido · ' + Math.ceil(Math.max(0, s.bleedTimer)) + ' s';
+  if (action === 'stun') return 'Aturdido · ' + s.stunTimer.toFixed(1) + ' s';
+  if (action === 'radio') return 'Pidiendo apoyo aéreo';
+  if (action === 'grenade') return 'Lanzando granada';
+  if (action === 'reload') return 'Recargando · ' + s.reloadTimer.toFixed(1) + ' s';
+  if (action === 'rescue') return 'Arrastrando al herido';
+  if (action === 'work') return s.state;
+  if (s.ammo <= 0) return 'Sin munición';
+  if (s.vaulting) return 'Saltando la barricada';
+  if (s.carryingCrate) return 'Llevando munición';
+  if (manual) return 'Puntería manual';
+  return s.state;
+}
 
 const shortState = {
   'En cobertura':'Cubierto', 'Nido elevado':'Azotea', 'Francotirador · Fuego':'Disparo',
@@ -159,7 +160,11 @@ export class TacticalHUD {
       squadStrip: document.getElementById('squad-strip'),
       btnPause: document.getElementById('btn-pause'),
       btnTac: document.getElementById('btn-tacview'),
-      btnAudio: document.getElementById('btn-audio'),
+      raid: document.getElementById('raid-alert'),
+      plan: document.getElementById('raid-plan'),
+      mode: document.getElementById('hud-mode'),
+      priority: document.getElementById('btn-priority'),
+      tip: document.getElementById('detail-tip'),
       volumeControl: document.getElementById('volume-control'),
       btnVolume: document.getElementById('btn-volume'),
       volumeLabel: document.getElementById('volume-label'),
@@ -195,6 +200,13 @@ export class TacticalHUD {
       fpvElevBadge: document.getElementById('fpv-elev-badge'),
       fpvHeading: document.getElementById('fpv-heading'),
       fpvLockPill: document.getElementById('fpv-lock-pill'),
+      btnFpvAim: document.getElementById('btn-fpv-aim'),
+      fpvKeyHint: document.getElementById('fpv-key-hint'),
+      fpvAction: document.getElementById('fpv-action'),
+      fpvSpeech: document.getElementById('fpv-speech'),
+      fpvSpeaker: document.getElementById('fpv-speaker'),
+      fpvLine: document.getElementById('fpv-line'),
+      scopeDamage: document.getElementById('scope-damage'),
       btnFpvLock: document.getElementById('btn-fpv-lock'),
       fpvBpm: document.getElementById('fpv-bpm'),
       fpvEcg: document.getElementById('fpv-ecg'),
@@ -211,14 +223,14 @@ export class TacticalHUD {
     };
 
     this.cardRefs = new Map();
-    this.ecgHistories = new Map();
+
     this.fpvEcgCtx = this.el.fpvEcg ? this.el.fpvEcg.getContext('2d', { alpha: false }) : null;
     this.fpvEcgHistory = createEcgBuffer(48, 12);
     this.speedBtns = [...document.querySelectorAll('.speed-btn')].map((btn) => ({
       btn,
       speed: Number(btn.dataset.speed),
     }));
-    this.mapBtns = [...document.querySelectorAll('[data-map]')];
+    this.mapBtns = [...document.querySelectorAll('#title-screen [data-map]')];
     this.volumePresets = [...document.querySelectorAll('[data-vol-preset]')];
     this.volumeLevel = loadInitialVolume();
     this.audioEnabled = true;
@@ -237,7 +249,6 @@ export class TacticalHUD {
       lastTitle: null,
     }));
     this.tankToolEntry = this.toolBtns.find((t) => t.tool === 'tank') || null;
-    this.ammoToolEntry = this.toolBtns.find((t) => t.tool === 'ammoDrop') || null;
     this.tags = [];
     this.tagState = [];
     this.aarInterval = null;
@@ -276,6 +287,9 @@ export class TacticalHUD {
     this.activeMapId = id;
     if (this.lastAppliedMapId === id) return;
     this.lastAppliedMapId = id;
+    const label = id==='corredor' ? 'Sector 07' : 'Sector 04';
+    setText(document.getElementById('briefing-sector'), 'OPERACIÓN · '+label.toUpperCase());
+    setText(document.getElementById('guide-sector'), label);
     for (const btn of this.mapBtns) {
       const active = btn.dataset.map === id;
       btn.classList.toggle('active', active);
@@ -306,6 +320,7 @@ export class TacticalHUD {
     setTxt('key-barricade', `B · ${barCost}`);
     setTxt('key-concrete', `N · ${concCost}`);
     setTxt('key-turret', `T · ${turCost}`);
+    setTxt('key-flare', 'X · '+COSTS.flare);
     setTxt('key-mine', `M · ${mineCost}`);
     setTxt('key-drone', `O · ${droneCost}`);
     setTxt('key-medbay', `P · ${medCost}`);
@@ -314,12 +329,6 @@ export class TacticalHUD {
     setTxt('key-rifle', `J · ${rifCost}`);
     setTxt('key-ammo', `Y · ${ammoCost}`);
     setTxt('key-tank', `U · ${tankCost}`);
-    if (this.ammoToolEntry) {
-      this.ammoToolEntry.baseTitle = `Soltar caja de munición y granadas en el punto elegido (Y · ${ammoCost})`;
-    }
-    if (this.tankToolEntry && !this.lastTankActive) {
-      this.tankToolEntry.baseTitle = `Desplegar o dirigir tanque pesado CENTAURO (U · ${tankCost} sum)`;
-    }
   }
 
   bindControls() {
@@ -330,7 +339,32 @@ export class TacticalHUD {
     document.getElementById('btn-send-now').addEventListener('click', () => this.cb.onSendNow());
     document.getElementById('btn-pause').addEventListener('click', () => this.cb.onTogglePause());
     document.getElementById('btn-tacview').addEventListener('click', () => this.cb.onToggleTac());
-    document.getElementById('btn-audio').addEventListener('click', () => this.cb.onToggleAudio());
+    this.el.raid.addEventListener('click', this.cb.onLocate);
+    this.el.priority.addEventListener('click', this.cb.onPriority);
+    const dock = this.el.hudBottom;
+    for (const btn of [this.el.btnAuto,this.el.btnHold,this.el.priority]) {
+      btn.dataset.info = btn.title;
+      btn.setAttribute('aria-label',btn.title+' ('+btn.querySelector('.tool-key').textContent+')');
+      btn.removeAttribute('title');
+    }
+    const show = e => {
+      const node = e.target.closest('.tool-btn, .unit-card');
+      if (!node || node === this.tipNode) return;
+      this.tipNode = node;
+      this.updateTip();
+    };
+    const hide = () => {
+      this.tipNode = null;
+      this.el.tip.classList.add('hidden');
+    };
+    dock.addEventListener('pointerover',show);
+    dock.addEventListener('focusin',show);
+    dock.addEventListener('pointerout',e => {
+      if (!this.tipNode?.contains(e.relatedTarget)) hide();
+    });
+    dock.addEventListener('focusout',hide);
+    dock.addEventListener('click',hide);
+    window.addEventListener('resize',hide);
     this.el.btnVolume?.addEventListener('click', (ev) => {
       ev.stopPropagation();
       this.setVolumePopoverOpen(!this.volumeOpen);
@@ -397,6 +431,7 @@ export class TacticalHUD {
     document.getElementById('btn-fpv-next').addEventListener('click', () => this.cb.onCycleFpv(1));
     document.getElementById('btn-fpv-exit').addEventListener('click', () => this.cb.onSetCameraMode('tactical'));
     document.getElementById('btn-fpv-lock').addEventListener('click', () => this.cb.onTogglePointerLock());
+    this.el.btnFpvAim.addEventListener('click', () => this.cb.onToggleFpvAim());
 
     this.el.btnAuto.addEventListener('click', () => this.cb.onSetStance('auto'));
     this.el.btnHold.addEventListener('click', () => this.cb.onSetStance('hold'));
@@ -442,6 +477,7 @@ export class TacticalHUD {
 
   openWiki() {
     if (!this.el.wikiModal.open) {
+      this.cb.onOpenPanel(this.el.wikiModal);
       this.el.wikiModal.showModal();
       this.el.wikiModal.focus();
     }
@@ -450,9 +486,10 @@ export class TacticalHUD {
   buildSquadCards(soldiers) {
     this.el.squadStrip.innerHTML = '';
     this.el.squadStrip.classList.toggle('squad-expanded', soldiers.length > 12);
-    this.el.squadStrip.classList.toggle('squad-large', soldiers.length > 16);
+
     this.cardRefs.clear();
-    this.ecgHistories.clear();
+    this.el.tip.classList.add('hidden');
+    this.tipNode = null;
     this.lastSquadIds = soldiers.map((s) => s.id);
 
     for (const s of soldiers) {
@@ -462,7 +499,7 @@ export class TacticalHUD {
       card.setAttribute('role', 'button');
       card.setAttribute('tabindex', '0');
       const tooltipSig = getSoldierTooltipSig(s);
-      card.setAttribute('title', formatSoldierTooltip(s));
+      card.setAttribute('aria-label',formatSoldierTooltip(s));
       const callsign = s.name.replace(/^(Sold\. |Cabo |Art\. |Piro |Exo |Franco |Méd\. |Ing\. )/, '').split(' "')[0];
       card.innerHTML = `
         <i class="portrait ${roleCls}" aria-hidden="true"></i>
@@ -474,8 +511,6 @@ export class TacticalHUD {
           <button type="button" class="unit-fpv-btn" aria-label="Primera persona de ${s.name.replaceAll('"','')}" title="Ver en 1ª Persona (V / doble clic)">${EYE_SVG}</button>
         </div>
         <div class="unit-mid">
-          <canvas class="unit-ecg" width="46" height="14"></canvas>
-          <span class="unit-bpm">${Math.round(s.bpm)}</span>
           <span class="unit-state">${s.state}</span>
         </div>
         <div class="unit-bars">
@@ -495,19 +530,17 @@ export class TacticalHUD {
         this.cb.onEnterFpv(s.id);
       });
       card.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter' || ev.key === ' ') {
+        if (ev.target===card && ev.key === 'Enter') {
+          ev.stopPropagation();
           ev.preventDefault();
           this.cb.onSelectSoldier(s.id, ev.shiftKey);
         }
       });
 
       this.el.squadStrip.appendChild(card);
-      const ecg = card.querySelector('.unit-ecg');
+
       this.cardRefs.set(s.id, {
         card,
-        ecg,
-        ecgCtx: ecg ? ecg.getContext('2d', { alpha: false }) : null,
-        bpm: card.querySelector('.unit-bpm'),
         hpBar: card.querySelector('.bar-hp > div'),
         ammoBar: card.querySelector('.bar-ammo > div'),
         state: card.querySelector('.unit-state'),
@@ -525,47 +558,35 @@ export class TacticalHUD {
         lastBeingEaten: null,
         lastCallingStrike: null,
         lastTooltipSig: tooltipSig,
-        lastBpmInt: null,
-        lastBpmCls: null,
+
         lastHpPct: null,
         lastHpBg: null,
         lastAmmoPct: null,
         lastAmmoBg: null,
         lastStateText: null,
       });
-      this.ecgHistories.set(s.id, createEcgBuffer(28, 7));
+
     }
   }
 
   setActiveTool(tool) {
-    document.querySelectorAll('[data-tool]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.tool === tool);
-    });
-    const barCost = COSTS.barricadeSegment ?? 10;
-    const concCost = COSTS.concreteWall ?? 35;
-    const turCost = COSTS.turret ?? 60;
-    const mineCost = COSTS.mine ?? 25;
-    const droneCost = COSTS.drone ?? 70;
-    const medCost = COSTS.medbay ?? 80;
-    const airCost = COSTS.airstrike ?? 95;
-    const snpCost = COSTS.recruitSnp ?? 85;
-    const rifCost = COSTS.recruitFus ?? 55;
-    const ammoCost = COSTS.ammoDrop ?? 45;
-    const tankCost = COSTS.tank ?? 120;
+    for (const { btn, tool:key } of this.toolBtns) {
+      btn.classList.toggle('active',key===tool);
+      btn.setAttribute('aria-pressed',String(key===tool));
+    }
     const labels = {
-      select: '',
-      barricade: `MODO BARRICADA · Arrastra una línea en la calle (${barCost} sum/tramo) · ESC para salir`,
-      concreteWall: `MURO DE HORMIGÓN · Arrastra o clic para levantar cobertura pesada (${concCost} sum)`,
-      turret: `MODO TORRETA · Clic en la posición deseada (${turCost} sum, máx ${COSTS.maxTurrets ?? 3})`,
-      weld: 'MODO SOLDAR/REPARAR · Clic en boca de metro, generador o barricada',
-      mine: `CAMPO DE MINAS · Clic en la calle para plantar mina antipersonal (${mineCost} sum)`,
-      drone: `DRON AVISPA · Clic para desplegar apoyo aéreo autónomo (${droneCost} sum)`,
-      medbay: `HOSPITAL DE CAMPAÑA · Clic para desplegar estación médica (${medCost} sum)`,
-      ammoDrop: `CAJA DE MUNICIÓN · Clic para soltar balas y granadas (${ammoCost} sum)`,
-      airstrike: `APOYO AÉREO NAPALM · Clic en el punto de impacto (${airCost} sum)`,
-      recruitSniper: `RECLUTAR FRANCOTIRADOR (SNP) · Clic en punto o nido libre (${snpCost} sum)`,
-      recruitRifle: `RECLUTAR FUSILERO (FUS) · Clic donde quieras desplegar refuerzo (${rifCost} sum)`,
-      tank: `TANQUE CENTAURO · Clic para desplegar o fijar fuego (${tankCost} sum)`,
+      barricade: 'Sacos · Arrastra una línea',
+      concreteWall: 'Hormigón · Arrastra el muro',
+      turret: 'Torreta · Marca una posición',
+      weld: 'Soldar · Metro, generador o barricada',
+      flare: 'Bengala · Marca el señuelo (10 s)',
+      mine: 'Minas · Marca una entrada',
+      drone: 'Avispa · Marca su zona de patrulla',
+      medbay: 'Hospital · Marca una posición',
+      ammoDrop: 'Munición · Marca la entrega',
+      airstrike: 'Napalm · Evita a los aliados',
+      recruitSniper: 'Francotirador · Elige posición o nido',
+      recruitRifle: 'Fusilero · Marca una posición',
     };
     const msg = labels[tool] || '';
     setText(this.el.toolBanner, msg);
@@ -577,11 +598,21 @@ export class TacticalHUD {
     this.lastPaused = paused;
     this.lastShowPauseBanner = showBanner;
     this.el.btnPause.classList.toggle('paused', paused);
-    setText(this.el.btnPause, paused ? 'REANUDAR' : 'PAUSA');
+    this.el.btnPause.innerHTML = icon(paused ? 'play' : 'pause');
+    this.el.btnPause.setAttribute('aria-label',paused?'Reanudar':'Pausar');
     this.el.pauseBanner.classList.toggle('hidden', !(paused && showBanner));
   }
 
   setCameraModeUI(mode, fpvSoldierId = null) {
+    if (fpvSoldierId !== this.activeFpvId) {
+      this.fpvEcgHistory = createEcgBuffer(48, 12);
+      this.el.fpvSpeech.classList.add('hidden');
+      this.el.fpvMuzzleFlash.classList.remove('flash');
+      for (const mark of [this.el.fpvHitmarker, this.el.scopeHitmarker]) mark.classList.remove('show', 'kill');
+      for (const sight of [this.el.scopeTube, this.el.fpvReticle]) sight.classList.remove('recoiling-a', 'recoiling-b');
+    }
+    this.tipNode = null;
+    this.el.tip.classList.add('hidden');
     this.activeCamMode = mode;
     this.activeFpvId = fpvSoldierId;
     document.querySelectorAll('[data-cam]').forEach((btn) => {
@@ -594,20 +625,17 @@ export class TacticalHUD {
 
   setPointerLockUI(locked) {
     this.el.btnFpvLock.classList.toggle('active', locked);
-    setText(this.el.btnFpvLock, locked ? 'RATÓN BLOQ. (ESC)' : 'RATÓN LIBRE (L)');
-    setText(this.el.fpvLockPill, locked
-      ? 'MIRA CON RATÓN · CLIC DISPARAR · ESC LIBERAR'
-      : 'ARRASTRAR · WASD · CLIC DISPARAR');
+    setText(this.el.btnFpvLock, locked ? 'SOLTAR RATÓN (ESC)' : 'FIJAR RATÓN (L)');
   }
 
-  showLevelBanner(text) {
+  showLevelBanner(text, duration=2200) {
     if (!text) return;
     setText(this.el.levelBanner, text);
     this.el.levelBanner.classList.remove('hidden');
     if (this.levelBannerTimer) clearTimeout(this.levelBannerTimer);
     this.levelBannerTimer = setTimeout(() => {
       this.el.levelBanner.classList.add('hidden');
-    }, 3600);
+    }, duration);
   }
 
   triggerFpvRecoil(isSniper, hitInfo = null) {
@@ -653,7 +681,7 @@ export class TacticalHUD {
       this.el.volumeSlider.value = String(pct);
       this.el.volumeSlider.style.setProperty('--vol-fill', `${pct}%`);
     }
-    if (this.el.volumePct) setText(this.el.volumePct, effectiveMuted ? 'MUTE' : `${pct}%`);
+    if (this.el.volumePct) setText(this.el.volumePct, effectiveMuted ? 'Silencio' : `${pct}%`);
     if (this.el.volumeLabel) setText(this.el.volumeLabel, effectiveMuted ? '0%' : `${pct}%`);
     if (this.el.btnVolume) {
       this.el.btnVolume.classList.toggle('muted', isSilent);
@@ -666,7 +694,7 @@ export class TacticalHUD {
     if (this.el.btnVolumeMute) {
       this.el.btnVolumeMute.classList.toggle('active', effectiveMuted);
       this.el.btnVolumeMute.setAttribute('aria-pressed', effectiveMuted ? 'true' : 'false');
-      setText(this.el.btnVolumeMute, effectiveMuted ? 'ACTIVAR' : 'MUTE');
+      setText(this.el.btnVolumeMute, effectiveMuted ? 'Activar' : 'Silenciar');
     }
     for (const btn of this.volumePresets) {
       const target = Math.round(Number(btn.dataset.volPreset) * 100);
@@ -677,8 +705,7 @@ export class TacticalHUD {
   setAudioState(on) {
     const enabled = Boolean(on);
     this.audioEnabled = enabled;
-    this.el.btnAudio.classList.toggle('active', enabled);
-    setText(this.el.btnAudio, enabled ? 'SFX' : 'MUTE');
+
     this.setVolumeUI(this.volumeLevel, !enabled);
   }
 
@@ -692,7 +719,14 @@ export class TacticalHUD {
     else if (world.spawnPool && typeof world.spawnPool === 'object') {
       for (const v of Object.values(world.spawnPool)) queued += Number(v) || 0;
     }
-    return alive + Math.max(0, Math.round(queued));
+    if (world.phase === 'prep') {
+      if (this.forecastRaids !== world.raids) {
+        this.forecastRaids = world.raids;
+        this.forecast = Object.values(waveCounts(world)).reduce((a,b)=>a+b,0);
+      }
+      queued = this.forecast;
+    }
+    return alive + queued + world.raids.reduce((n,r)=>n+r.size-(r.sent||0),0);
   }
 
   update(world, scene, zoomT, fpvSoldierId = null) {
@@ -706,8 +740,19 @@ export class TacticalHUD {
     this.el.wave.parentElement.setAttribute('title', `Nivel ${waveDef.num}: ${waveDef.name}`);
     setText(this.el.phase, world.phase === 'prep' ? 'PREPARACIÓN' : (world.phase === 'extraction' ? 'EXTRACCIÓN' : 'ASALTO'));
 
+    this.updateOrders(world, scene.cameraMode === 'fpv');
     const hordeCount = this.getHordeCount(world);
-    setText(this.el.horde, hordeCount);
+    // La preparación no detiene a los rezagados de la oleada anterior.
+    const active = world.zombies.length;
+    const pending = hordeCount-active;
+    const split = world.phase==='prep' && active>0;
+    setText(this.el.horde, split ? active+'+'+pending : hordeCount);
+    const breakdown = active+' en la calle · '+pending+' por llegar';
+    const counter = this.el.horde.parentElement;
+    if (counter.title !== breakdown) {
+      counter.title = breakdown;
+      counter.setAttribute('aria-label','Infectados · '+breakdown);
+    }
     const hordeCls = `mono ${hordeCount > 80 ? 'danger-text' : (hordeCount > 0 ? 'amber' : 'ok')}`;
     if (this.el.horde.className !== hordeCls) this.el.horde.className = hordeCls;
 
@@ -724,7 +769,8 @@ export class TacticalHUD {
     const bridgeCls = `mono ${bp > 55 ? 'ok' : (bp > 25 ? 'amber' : 'danger-text')}`;
     if (this.el.bridge.className !== bridgeCls) this.el.bridge.className = bridgeCls;
 
-    setText(this.el.power, world.power.online ? 'RED OK' : 'APAGÓN');
+    setText(this.el.power, world.power.online ? 'Red' : 'Apagón');
+    this.el.power.parentElement.classList.toggle('blackout',!world.power.online);
     const powerCls = `mono ${world.power.online ? 'ok' : 'danger-text'}`;
     if (this.el.power.className !== powerCls) this.el.power.className = powerCls;
 
@@ -768,12 +814,12 @@ export class TacticalHUD {
       }
       const zoneTitle = this.activeMapId === 'corredor'
         ? (world.layoutSeed
-          ? `Avenida Larga · Línea defensiva activa (${zoneTxt}) · Semilla #${world.layoutSeed} · Pulsa M2 para otro mapa aleatorio`
+          ? `Avenida Larga · Línea defensiva activa (${zoneTxt}) · Semilla #${world.layoutSeed}`
           : `Avenida Larga · Línea defensiva activa (${zoneTxt})`)
         : 'Encrucijada · Defensa perimetral 360°';
       if (this.lastZoneTitle !== zoneTitle) {
         this.lastZoneTitle = zoneTitle;
-        this.el.zone.parentElement?.setAttribute('title', zoneTitle);
+        this.el.zone.setAttribute('title', zoneTitle);
       }
       if (this.lastZoneCls !== zoneCls) {
         this.lastZoneCls = zoneCls;
@@ -801,7 +847,7 @@ export class TacticalHUD {
           this.lastTankStatus = statusTxt;
           setText(this.el.tankStatus, statusTxt);
           if (this.tankToolEntry) {
-            this.tankToolEntry.baseTitle = `CENTAURO desplegado (${pct}% HP) · Clic para dirigir o apoyar (U)`;
+            this.tankToolEntry.baseTitle = 'Centauro al '+pct+' % · Reparar y rearmar';
           }
         }
         if (this.el.tankHpBar && this.lastTankHpPct !== pct) {
@@ -820,7 +866,7 @@ export class TacticalHUD {
           this.lastTankStateCls = '';
           this.el.btnTank.classList.remove('deployed', 'low', 'crit');
           if (this.tankToolEntry) {
-            this.tankToolEntry.baseTitle = `Desplegar o dirigir tanque pesado CENTAURO (U · ${COSTS.tank ?? 120} sum)`;
+            this.tankToolEntry.baseTitle = 'Despliega el tanque Centauro';
           }
         }
         if (this.lastTankStatus !== statusTxt) {
@@ -834,7 +880,7 @@ export class TacticalHUD {
       }
     }
     this.updateToolAvailability(world);
-    setText(this.el.radarStatus, `ECO: ${world.radarEchoes}`);
+    setText(this.el.radarStatus, world.layoutSeed && world.phase==='prep' ? '#'+world.layoutSeed : 'Eco '+world.radarEchoes);
     const noisePct = Math.round(Math.min(1, Math.max(0, world.noisePeak || 0)) * 100) / 100;
     if (noisePct !== this.lastNoisePct) {
       this.lastNoisePct = noisePct;
@@ -870,7 +916,7 @@ export class TacticalHUD {
         .join('');
     }
 
-    // Tarjetas de escuadra + ECG en vivo (omitidas en FPV donde #hud-bottom está oculto)
+    // Tarjetas de escuadra (omitidas en FPV donde #hud-bottom está oculto)
     if (!inFpv) {
       const soldiers = world.soldiers;
       let squadChanged = soldiers.length !== this.lastSquadIds.length;
@@ -886,7 +932,7 @@ export class TacticalHUD {
         this.buildSquadCards(soldiers);
       }
 
-      const drawMiniEcg = window.innerWidth > 1380 && soldiers.length <= 16;
+
       for (const s of soldiers) {
         const ref = this.cardRefs.get(s.id);
         if (!ref) continue;
@@ -922,7 +968,7 @@ export class TacticalHUD {
         const tooltipSig = getSoldierTooltipSig(s);
         if (ref.lastTooltipSig !== tooltipSig) {
           ref.lastTooltipSig = tooltipSig;
-          ref.card.setAttribute('title', formatSoldierTooltip(s));
+          ref.card.setAttribute('aria-label', formatSoldierTooltip(s));
         }
         const isAlive = Boolean(s.alive);
         if (ref.lastAlive !== isAlive) {
@@ -956,18 +1002,6 @@ export class TacticalHUD {
           );
         }
 
-        const bpmInt = isAlive ? Math.round(s.bpm) : -1;
-        if (ref.lastBpmInt !== bpmInt) {
-          ref.lastBpmInt = bpmInt;
-          setText(ref.bpm, isAlive ? `${bpmInt}` : '---');
-        }
-        const rawBpm = Math.round(s.bpm);
-        const bpmCls = `unit-bpm ${rawBpm >= 145 ? 'crit' : (rawBpm >= 112 ? 'high' : '')}`;
-        if (ref.lastBpmCls !== bpmCls) {
-          ref.lastBpmCls = bpmCls;
-          ref.bpm.className = bpmCls;
-        }
-
         const hpPct = Math.min(100, Math.max(0, Math.round((s.hp / s.maxHp) * 100)));
         if (ref.lastHpPct !== hpPct) {
           ref.lastHpPct = hpPct;
@@ -991,7 +1025,7 @@ export class TacticalHUD {
         }
 
         const stateText = !isAlive
-          ? 'KIA'
+          ? 'Baja'
           : (s.downed
             ? (s.pinnedBy ? '¡Placado!' : (beingEaten ? '¡Atacado!' : 'CAÍDO'))
             : (s.pinnedBy ? '¡Placado!' : (shortState[s.state] || s.state)));
@@ -1000,12 +1034,14 @@ export class TacticalHUD {
           setText(ref.state, stateText);
         }
 
-        if (drawMiniEcg) {
-          this.drawECG(ref.ecg, s, world.time, this.ecgHistories.get(s.id), ref.ecgCtx);
+        if (this.tipNode === ref.card) {
+          const info = s.alive ? stateText+' · Salud '+hpPct+'% · Munición '+s.ammo+'/'+s.maxAmmo+' · '+Math.round(s.bpm)+' lpm' : 'Baja';
+          if (ref.card.dataset.info !== info) ref.card.dataset.info = info;
         }
       }
     }
 
+    if (this.tipNode) this.updateTip();
     // Overlay FPV
     if (inFpv && fpvSoldierId) {
       const activeSoldier = world.soldiers.find((s) => s.id === fpvSoldierId);
@@ -1016,103 +1052,69 @@ export class TacticalHUD {
     this.renderWorldOverlay(world, scene);
   }
 
+  updateTip() {
+    const node = this.tipNode;
+    const tip = this.el.tip;
+    const name = node.querySelector('.tool-name')?.textContent || node.querySelector('.unit-name')?.textContent;
+    const info = node.dataset.info || node.title || node.getAttribute('aria-label');
+    const key = node.querySelector('.tool-key')?.textContent;
+    const text = name + (key ? '  ['+key+']' : '') + ' · ' + info;
+    if (tip.textContent === text && !tip.classList.contains('hidden')) return;
+    setText(tip,text);
+    tip.classList.remove('hidden');
+    const rect = node.getBoundingClientRect();
+    const x = Math.max(8,Math.min(innerWidth-tip.offsetWidth-8,rect.left+(rect.width-tip.offsetWidth)/2));
+    tip.style.left = x+'px';
+    tip.style.bottom = (innerHeight-this.el.hudBottom.getBoundingClientRect().top+8)+'px';
+  }
+
+  updateOrders(world, fpv) {
+    const {mode,priority,raid:alert,plan} = this.el;
+    if (this.lastPlan !== world.raids || this.lastPlanSize !== world.raids.length) {
+      this.lastPlan = world.raids;
+      this.lastPlanSize = world.raids.length;
+      const routes = world.raids.map(r=>{
+        const grate = world.grates.find(g=>g.id===r.grateId);
+        return (grate?.label || 'Metro').replace('METRO ','')+' · +'+r.at+' s · ×'+r.size;
+      });
+      setText(plan,routes.length ? 'Desde el inicio del asalto\n'+routes.join('\n') : '');
+    }
+    setText(mode,DIFFICULTIES[world.difficulty].name);
+    if (priority.dataset.priority !== world.priority) {
+      priority.dataset.priority = world.priority;
+      const label = {auto:'Libre',bridge:'Puente',ranged:'Distancia'}[world.priority];
+      setText(priority.querySelector('.tool-name'),label);
+      priority.classList.toggle('active',world.priority!=='auto');
+      const next = {auto:'Proteger el puente',bridge:'Atacar escupidores, lanzadores y aulladores',ranged:'Volver al fuego libre'};
+      priority.dataset.info = 'Prioridad del pelotón · Siguiente orden · '+next[world.priority];
+      priority.setAttribute('aria-label',label+' (I) · '+priority.dataset.info);
+    }
+    const raid = world.raids[0];
+    const front = leadingRaider(world);
+    const visible = world.started && !world.ended && !fpv && Boolean(front || raid);
+    alert.classList.toggle('hidden',!visible);
+    if (!visible) return;
+    const prep = world.phase === 'prep';
+    const grate = raid && world.grates.find(g=>g.id === raid.grateId);
+    const seconds = raidCountdown(world);
+    const hint = front ? 'Localizar al corredor · Prioriza el puente (I) o usa una bengala (X)'
+      : prep ? 'Ver salida · Coloca minas (M) antes del asalto' : 'Ver salida · Sella la rejilla (R) antes de que salgan';
+    if (alert.title !== hint) {
+      alert.title = hint;
+      alert.removeAttribute('aria-label');
+    }
+    alert.classList.toggle('urgent',Boolean(front) || (!prep && seconds<=4));
+    setText(alert.querySelector('span'),front ? 'Al puente · '+Math.max(0,Math.ceil(world.mapDef.bridgeZone.minZ-front.z))+' m'
+      : (grate?.label || 'Metro')+' · '+(prep ? '×'+raid.size : seconds+' s'));
+  }
+
   updateToolAvailability(world) {
-    if (!this.toolBtns || this.toolBtns.length === 0) return;
-    const isPrep = world.phase === 'prep';
-    const isActivePhase = world.phase === 'active' || world.phase === 'extraction';
-    const supplies = Number(world.supplies) || 0;
-    const supplyCd = typeof world.supplyCooldown === 'number' && world.supplyCooldown > 0
-      ? Math.ceil(world.supplyCooldown)
-      : 0;
-    const tankActive = Boolean(world.tank && world.tank.active);
-    const tankCd = !tankActive && world.tank && typeof world.tank.cooldown === 'number' && world.tank.cooldown > 0
-      ? Math.ceil(world.tank.cooldown)
-      : 0;
-    const turretCount = Array.isArray(world.turrets)
-      ? world.turrets.filter((t) => t && t.alive !== false).length
-      : 0;
-    const droneCount = Array.isArray(world.drones)
-      ? world.drones.filter((d) => d && d.alive !== false && (typeof d.hp !== 'number' || d.hp > 0)).length
-      : 0;
-    const medbayCount = Array.isArray(world.medbays)
-      ? world.medbays.filter((m) => m && m.alive !== false && (typeof m.hp !== 'number' || m.hp > 0)).length
-      : 0;
-    const aliveSoldiers = Array.isArray(world.soldiers)
-      ? world.soldiers.filter((s) => s && s.alive).length
-      : 0;
-
-    const maxTurrets = COSTS.maxTurrets ?? 4;
-    const maxDrones = COSTS.maxDrones ?? 3;
-    const maxMedbays = COSTS.maxMedbays ?? 2;
-    const maxSoldiers = COSTS.maxSoldiers ?? 22;
-
-    const costMap = {
-      barricade: COSTS.barricadeSegment ?? 10,
-      concreteWall: COSTS.concreteWall ?? 35,
-      turret: COSTS.turret ?? 60,
-      mine: COSTS.mine ?? 25,
-      drone: COSTS.drone ?? 70,
-      medbay: COSTS.medbay ?? 80,
-      ammoDrop: COSTS.ammoDrop ?? 45,
-      recruitSniper: COSTS.recruitSnp ?? 85,
-      recruitRifle: COSTS.recruitFus ?? 55,
-      airstrike: COSTS.airstrike ?? 95,
-      tank: COSTS.tank ?? 120,
-    };
-
     for (const entry of this.toolBtns) {
       const { btn, tool } = entry;
-      let avail = true;
-      let lock = '';
-      let reason = '';
-
-      if (tool !== 'select') {
-        const phaseRule = getToolPhaseRule(tool);
-        if (phaseRule === 'prep' && !isPrep) {
-          avail = false;
-          lock = 'PREP';
-          reason = 'Bloqueado · Solo en PREPARACIÓN';
-        } else if (phaseRule === 'active' && !isActivePhase) {
-          avail = false;
-          lock = 'ASALTO';
-          reason = 'Bloqueado · Solo en ASALTO';
-        } else if (tool === 'turret' && turretCount >= maxTurrets) {
-          avail = false;
-          lock = 'MÁX';
-          reason = `Límite alcanzado (${turretCount}/${maxTurrets})`;
-        } else if (tool === 'drone' && droneCount >= maxDrones) {
-          avail = false;
-          lock = 'MÁX';
-          reason = `Límite alcanzado (${droneCount}/${maxDrones})`;
-        } else if (tool === 'medbay' && medbayCount >= maxMedbays) {
-          avail = false;
-          lock = 'MÁX';
-          reason = `Límite alcanzado (${medbayCount}/${maxMedbays})`;
-        } else if ((tool === 'recruitSniper' || tool === 'recruitRifle') && aliveSoldiers >= maxSoldiers) {
-          avail = false;
-          lock = 'MÁX';
-          reason = `Escuadra llena (${aliveSoldiers}/${maxSoldiers})`;
-        } else if (tool === 'supply' && supplyCd > 0) {
-          avail = false;
-          lock = `${supplyCd}s`;
-          reason = `En espera (${supplyCd}s)`;
-        } else if (tool === 'tank' && !tankActive && tankCd > 0) {
-          avail = false;
-          lock = `${tankCd}s`;
-          reason = `En espera (${tankCd}s)`;
-        } else if (tool === 'tank' && tankActive) {
-          avail = true;
-          lock = '';
-          reason = '';
-        } else {
-          const cost = costMap[tool] || 0;
-          if (cost > 0 && supplies < cost) {
-            avail = false;
-            lock = '$';
-            reason = `Faltan suministros (${Math.floor(supplies)}/${cost})`;
-          }
-        }
-      }
+      const blocked = toolLock(world,tool);
+      const avail = !blocked;
+      const lock = blocked?.lock || '';
+      const reason = blocked?.reason || '';
 
       if (entry.lastAvail !== avail) {
         entry.lastAvail = avail;
@@ -1127,18 +1129,38 @@ export class TacticalHUD {
       const nextTitle = reason ? `${entry.baseTitle} · ${reason}` : entry.baseTitle;
       if (entry.lastTitle !== nextTitle) {
         entry.lastTitle = nextTitle;
-        btn.setAttribute('title', nextTitle);
+        btn.removeAttribute('title');
+        btn.dataset.info = nextTitle;
+        btn.setAttribute('aria-label',btn.querySelector('.tool-name').textContent+' · '+btn.querySelector('.tool-key').textContent+' · '+nextTitle);
       }
     }
   }
 
   updateFpvHud(world, scene, s) {
-    const isSniper = s.role === 'SNP';
+    const isSniper = scene.fpvScoped;
+    const manual = world.fpvAim?.id === s.id;
+    const action = scene.fpvAction;
+    const down = action === 'down';
+    const locked = Boolean(document.pointerLockElement);
+    this.el.fpvOverlay.classList.toggle('incapacitated', down || action === 'stun');
+    this.el.fpvOverlay.classList.toggle('wounded', s.hitFlash > 0);
+    this.el.fpvOverlay.classList.toggle('manual', manual);
+    this.el.fpvReticle.classList.toggle('hidden', Boolean(action));
+    if (this.el.btnFpvAim.disabled !== Boolean(action)) this.el.btnFpvAim.disabled = Boolean(action);
+    if (this.el.btnFpvAim.getAttribute('aria-pressed') !== String(manual)) {
+      this.el.btnFpvAim.setAttribute('aria-pressed', String(manual));
+    }
+    setText(this.el.btnFpvAim, manual ? 'OBSERVAR (F)' : 'APUNTAR (F)');
+    this.el.btnFpvLock.classList.toggle('hidden', !manual);
+    setText(this.el.fpvLockPill, !manual ? 'VISTA DEL SOLDADO' : locked ? 'RATÓN · CLIC DISPARAR' : 'ARRASTRAR O WASD · CLIC DISPARAR');
+    setText(this.el.fpvKeyHint, manual ? 'Clic disparar · F observar · Q/E cambiar' : 'Q/E cambiar · Espacio pausa · V salir');
+    setText(this.el.fpvAction, fpvActionLabel(s, action, manual));
+    this.updateFpvSpeech(world, s);
     this.el.fpvVisor.classList.toggle('hidden', isSniper);
     this.el.fpvScope.classList.toggle('hidden', !isSniper);
 
     const roleCls = `unit-role role-${String(s.role || 'fus').toLowerCase()}`;
-    this.el.fpvRoleBadge.className = roleCls;
+    if (this.el.fpvRoleBadge.className !== roleCls) this.el.fpvRoleBadge.className = roleCls;
     setText(this.el.fpvRoleBadge, s.role);
     setText(this.el.fpvUnitName, s.name);
     this.el.fpvElevBadge.classList.toggle('hidden', !s.isElevated);
@@ -1152,31 +1174,33 @@ export class TacticalHUD {
     const dirLbl = COMPASS_DIRS[Math.round(deg / 22.5) % 16];
     setText(this.el.fpvHeading, `${String(Math.round(deg)).padStart(3, '0')}° ${dirLbl}`);
 
-    // Distancia al blanco más cercano en la línea de mira (para mira MIL-DOT)
+    // The automatic sight reads the actual tracked point, even when sweeping a
+    // sector. A manual sight only ranges bodies intersecting its vertical aim.
     if (isSniper) {
-      let bestDist = null;
-      const sx = s.x;
-      const sz = s.z;
-      const len = Math.hypot(aim.dirX, aim.dirZ) || 1;
-      const nx = aim.dirX / len;
-      const nz = aim.dirZ / len;
-      for (const z of world.zombies) {
-        const dx = z.x - sx;
-        const dz = z.z - sz;
-        const forward = dx * nx + dz * nz;
-        if (forward <= 1.5 || forward > 85) continue;
-        const perp = Math.abs(dx * -nz + dz * nx);
-        if (perp < 1.9 && (bestDist === null || forward < bestDist)) {
-          bestDist = forward;
+      let bestDist = scene.fpvTargetDistance;
+      if (manual) {
+        const slope = Math.tan(aim.pitch);
+        const eyeY = (s.y || 0) + eyeHeight(s);
+        for (const z of world.zombies) {
+          if (!z.alive) continue;
+          const dx = z.x - s.x, dz = z.z - s.z;
+          const forward = dx * aim.dirX + dz * aim.dirZ;
+          if (forward <= 0.35 || forward > 85) continue;
+          const perp = Math.abs(dx * aim.dirZ - dz * aim.dirX);
+          if (perp > 0.72 * z.scale + (forward < 10 ? 0.16 : 0.08) ||
+              !fpvHitHeight(z, eyeY, slope, forward)) continue;
+          const range = forward / Math.cos(aim.pitch);
+          if (bestDist === null || range < bestDist) bestDist = range;
         }
       }
+      setText(this.el.scopeDamage, String(Math.round(s.damage)));
       setText(this.el.scopeDist, bestDist !== null ? `${bestDist.toFixed(1)} m` : '--- m');
-      const pitchMil = ((aim.pitch || 0) * 18).toFixed(1);
+      const pitchMil = ((aim.pitch || 0) * 1000).toFixed(1);
       setText(this.el.scopeElev, `${Number(pitchMil) >= 0 ? '+' : ''}${pitchMil} MIL`);
     }
 
     const bpmInt = Math.round(s.bpm);
-    setText(this.el.fpvBpm, s.alive ? `${bpmInt} BPM` : 'KIA');
+    setText(this.el.fpvBpm, s.alive ? `${bpmInt} BPM` : 'Baja');
     const fpvBpmCls = `unit-bpm ${bpmInt >= 145 ? 'crit' : (bpmInt >= 112 ? 'high' : '')}`;
     if (this.el.fpvBpm.className !== fpvBpmCls) this.el.fpvBpm.className = fpvBpmCls;
 
@@ -1191,10 +1215,13 @@ export class TacticalHUD {
       this.lastFpvHpBg = fpvHpBg;
       this.el.fpvHpBar.style.background = fpvHpBg;
     }
-    setText(this.el.fpvState, !s.alive ? 'CAÍDO (KIA)' : (s.downed ? 'HERIDO GRAVE · ESPERANDO MÉDICO' : `${s.state}${s.panic ? ' · PÁNICO' : ''}`));
+    const posture = s.posture === 'prone' ? 'A tierra' : s.posture === 'crouch' ? 'Agachado' : 'De pie';
+    const order = ORDER_LABELS[s.order?.type] || (s.stance === 'hold' ? 'Mantener posición' : 'Autónomo');
+    setText(this.el.fpvState, down ? (s.draggedBy ? 'Siendo arrastrado' : s.pinnedBy ? 'Forcejeando' : s.state) :
+      `${posture} · ${order}${s.panic ? ' · Pánico' : ''}`);
 
     setText(this.el.fpvWeaponLabel, WEAPON_LABELS[s.role] || 'CARABINA TÁCTICA');
-    setText(this.el.fpvKillsBadge, `${s.range ?? 20}M · ${s.damage ?? 20} DMG`);
+    setText(this.el.fpvKillsBadge, `NV.${s.weaponTier || 1} · ${s.kills || 0} BAJAS`);
     const ammoPct = Math.min(100, Math.max(0, Math.round((s.ammo / s.maxAmmo) * 100)));
     setText(this.el.fpvAmmoVal, String(Math.max(0, Math.round(s.ammo))).padStart(3, '0'));
     const fpvAmmoCls = `mono ${ammoPct > 25 ? 'amber' : 'danger-text'}`;
@@ -1211,6 +1238,17 @@ export class TacticalHUD {
     }
 
     this.drawECG(this.el.fpvEcg, s, world.time, this.fpvEcgHistory, this.fpvEcgCtx);
+  }
+
+  updateFpvSpeech(world, s) {
+    const line = world.bubbles.find(b => b.entityId === s.id && b.ttl > 0)
+      || (s.lastSpeech?.until > world.time ? s.lastSpeech : null);
+    this.el.fpvSpeech.classList.toggle('hidden', !line);
+    setText(this.el.fpvLine, line?.text || '');
+    if (!line) return;
+    setText(this.el.fpvSpeaker, s.name);
+    const tone = line.tone || 'white';
+    if (this.el.fpvSpeech.dataset.tone !== tone) this.el.fpvSpeech.dataset.tone = tone;
   }
 
   drawECG(canvas, s, time, hist, ctxArg = null) {
@@ -1262,7 +1300,28 @@ export class TacticalHUD {
     const tags = this.tags;
     const tagState = this.tagState;
     let used = 0;
-    const add = (pt, cls, text) => {
+    const width=innerWidth, heightLimit=innerHeight+40;
+    // Separar avisos próximos sin consultar el tamaño del DOM a cada fotograma.
+    const add = (pt, cls, text, stack=false) => {
+      if (pt.x < 0 || pt.x > width || pt.y < 0 || pt.y > heightLimit) return;
+      const bubble = cls.startsWith('bubble');
+      const height = bubble ? 30 : 21;
+      const half = Math.min(110, 8 + text.length * (bubble ? 3.45 : 3.15));
+      const x = Math.round(Math.max(half,Math.min(width-half,pt.x)));
+      let y = Math.round(pt.y);
+      if (stack) {
+        for (let row=0; row<3; row++) {
+          let next=y;
+          for (let i=0; i<used; i++) {
+            const other = tagState[i];
+            if (Math.abs(x-other.x)<half+other.half && y>other.y-other.height && y-height<other.y) {
+              next = Math.min(next, other.y-other.height);
+            }
+          }
+          if (next===y) break;
+          y=next;
+        }
+      }
       let node = tags[used];
       let st = tagState[used];
       if (!node) {
@@ -1282,8 +1341,8 @@ export class TacticalHUD {
         node.hidden = false;
         st.hidden = false;
       }
-      const x = Math.round(pt.x);
-      const y = Math.round(pt.y);
+      st.half = half;
+      st.height = height;
       if (st.x !== x || st.y !== y) {
         node.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -100%)`;
         st.x = x;
@@ -1292,12 +1351,28 @@ export class TacticalHUD {
     };
 
     for (const b of world.bubbles) {
+      if (b.entityId === this.activeFpvId) continue;
       const pt = scene.projectToScreen(b.x, (b.y || 1.8) + 0.35, b.z);
       if (!pt) continue;
-      add(pt,`bubble ${b.tone}`,`${b.text}`);
+      // Mantener el aviso de rescate junto al herido, por debajo de su diálogo.
+      const owner = world.soldiers.find(s=>s.id===b.entityId);
+      if (owner?.downed || owner?.airstrikeCallTimer>0 || owner?.draggedBy) pt.y -= 28;
+      add(pt,'bubble '+b.tone,b.text,true);
     }
 
+    const details = world.tacView || document.body.classList.contains('show-tags');
+    const raid = world.raids[0];
+    const front = leadingRaider(world);
+    if (front) {
+      const pt = scene.projectToScreen(front.x, 2.4, front.z);
+      if (pt) add(pt,'world-tag rush',details ? '↓ PUENTE' : '▼',true);
+    }
+    for (const f of world.flares) {
+      const pt = scene.projectToScreen(f.x, 1.3, f.z);
+      if (pt) add(pt,'world-tag low flare-time','Bengala · '+Math.ceil(f.life)+' s',true);
+    }
     for (const t of world.turrets) {
+      if (!details && t.ammo>120) continue;
       const pt = scene.projectToScreen(t.x, 2.0, t.z);
       if (!pt) continue;
       const cls = t.ammo <= 0 ? 'empty' : (t.ammo <= 120 ? 'low' : '');
@@ -1306,11 +1381,16 @@ export class TacticalHUD {
     }
 
     for (const g of world.grates) {
+      if (g.id === raid?.grateId) {
+        const pt = scene.projectToScreen(g.x,2.1,g.z);
+        if (pt) add(pt,'world-tag rush',world.phase==='prep' ? '⚠ ×'+raid.size : '⚠ '+raidCountdown(world)+' s · '+Math.round(g.seal)+'%',true);
+        continue;
+      }
       if (!g.open && g.seal >= 100) continue;
       const pt = scene.projectToScreen(g.x, 3.1, g.z - 0.5);
       if (!pt) continue;
-      const txt = g.open ? `METRO ABIERTO · ${Math.round(g.seal)}%` : `SELLANDO ${Math.round(g.seal)}%`;
-      add(pt,`world-tag grate`,`${txt}`);
+      const label = details && g.open ? 'METRO ABIERTO' : 'Metro';
+      add(pt,'world-tag grate',label+' · '+Math.round(g.seal)+'%',true);
     }
 
     if (!world.power.online) {
@@ -1327,11 +1407,11 @@ export class TacticalHUD {
         const maxHp = Number(m.maxHp) || 100;
         const pct = Math.max(0, Math.min(100, Math.round((Number(m.hp ?? maxHp) / maxHp) * 100)));
         const pt = scene.projectToScreen(m.x, (m.y || 0) + 2.8, m.z);
-        if (pt) add(pt, `world-tag medbay${pct <= 35 ? ' low' : ''}`, `HOSPITAL · ${pct}%`);
+        if (pt && (details || pct<=35)) add(pt, `world-tag medbay${pct <= 35 ? ' low' : ''}`, `HOSPITAL · ${pct}%`);
       }
     }
 
-    if (Array.isArray(world.drones)) {
+    if (details && Array.isArray(world.drones)) {
       for (const d of world.drones) {
         if (!d || d.alive === false || (typeof d.hp === 'number' && d.hp <= 0)) continue;
         const pt = scene.projectToScreen(d.x, (d.y || 3.4) + 0.85, d.z);
@@ -1343,20 +1423,22 @@ export class TacticalHUD {
       if (!c.alive || c.saved) continue;
       const pt = scene.projectToScreen(c.x, 2.2, c.z);
       if (!pt) continue;
-      add(pt,`world-tag civ`,`${c.escorted ? 'EVACUANDO' : 'CIVIL · RESCATE'}`);
+      add(pt,'world-tag civ', details ? (c.escorted ? 'Evacuando' : 'Civil') : (c.escorted ? '✓' : '↗'));
     }
 
     if (Array.isArray(world.sniperPosts)) {
       for (const p of world.sniperPosts) {
         if (p.collapsed) {
+          if (!details) continue; // El derrumbe ya tuvo un aviso puntual.
           const pt = scene.projectToScreen(p.x, 3.2, p.z);
-          if (pt) add(pt, 'world-tag tower-collapsed', '¡TORRE DERRIBADA!');
+          if (pt) add(pt, 'world-tag tower-collapsed', 'Torre derribada',true);
         } else if (typeof p.hp === 'number' && typeof p.maxHp === 'number' && p.maxHp > 0 && p.hp < p.maxHp * 0.92) {
           const pct = Math.max(0, Math.round((p.hp / p.maxHp) * 100));
+          if (!details && pct>55) continue;
           const shortName = p.id === 'post-nw' ? 'TORRE NW'
             : (p.id === 'post-se' ? 'TORRE SE' : (p.label || 'TORRE'));
           const pt = scene.projectToScreen(p.x, (p.y || 4.5) + 1.4, p.z);
-          if (pt) add(pt, `world-tag ${pct <= 35 ? 'empty' : 'low'}`, `${shortName} · ${pct}%`);
+          if (pt) add(pt, `world-tag ${pct <= 35 ? 'empty' : 'low'}`, `${shortName} · ${pct}%`,true);
         }
       }
     }
@@ -1365,7 +1447,7 @@ export class TacticalHUD {
       const maxHp = Number(world.tank.maxHp) || 100;
       const hpPct = Math.max(0, Math.min(100, Math.round(((Number(world.tank.hp) || 0) / maxHp) * 100)));
       const pt = scene.projectToScreen(world.tank.x, (world.tank.y || 0) + 3.2, world.tank.z);
-      if (pt) {
+      if (pt && (details || hpPct<=55)) {
         const cls = hpPct <= 28 ? 'world-tag tank empty' : (hpPct <= 55 ? 'world-tag tank low' : 'world-tag tank');
         add(pt, cls, `CENTAURO · ${hpPct}%`);
       }
@@ -1378,16 +1460,18 @@ export class TacticalHUD {
         const isFocus = focusId != null && z.id === focusId;
         const isAmalgam = z.type === 'amalgam';
         const isCharger = z.type === 'charger';
-        if (!isFocus && !isAmalgam && !isCharger) continue;
-        const h = isAmalgam ? 3.8 : (isCharger ? 2.6 : 2.5);
+        const charging = isCharger && (z.chargeState === 'windup' || z.chargeState === 'charging');
+        if (!isFocus && !isAmalgam && !charging && !(isCharger && world.tacView)) continue;
+        const h = isAmalgam ? 3.8 : 2.6;
         const pt = scene.projectToScreen(z.x, (z.y || 0) + h, z.z);
         if (!pt) continue;
-        if (isAmalgam) {
-          add(pt, 'world-tag amalgam', 'COLOSO · FOCO');
-        } else if (isCharger) {
-          add(pt, isFocus ? 'world-tag focus-boss' : 'world-tag charger', isFocus ? '¡EMBESTIDOR! · FOCO' : '¡EMBESTIDOR!');
+        if (isFocus) {
+          // Un solo blanco compartido, que también puede ser un lanzador o un aullador.
+          add(pt,'world-tag focus-boss','FOCO · '+ZOMBIE_TYPES[z.type].label.toUpperCase(),true);
+        } else if (world.tacView) {
+          add(pt,isAmalgam ? 'world-tag amalgam' : 'world-tag charger',isAmalgam ? 'Coloso' : 'Embestidor');
         } else {
-          add(pt, 'world-tag focus-boss', 'COLOSO · FOCO');
+          add(pt,isAmalgam ? 'world-tag hazard-mark amalgam' : 'world-tag hazard-mark charger',isAmalgam ? '◆' : '!');
         }
       }
     }
@@ -1411,20 +1495,20 @@ export class TacticalHUD {
 
     if (Array.isArray(world.soldiers)) {
       for (const s of world.soldiers) {
-        if (!s || !s.alive) continue;
+        if (!s || !s.alive || s.id === this.activeFpvId) continue;
         const baseH = (s.y || 0) + (s.downed ? 1.45 : 2.35);
         if (s.downed && s.pinnedBy) {
           const pt = scene.projectToScreen(s.x, baseH, s.z);
-          if (pt) add(pt, 'world-tag soldier-pinned', '¡PLACADO!');
+          if (pt) add(pt, 'world-tag soldier-pinned', '¡PLACADO!',true);
         } else if (s.downed && (s.devourProgress || 0) > 0.1) {
           const pt = scene.projectToScreen(s.x, baseH, s.z);
-          if (pt) add(pt, 'world-tag soldier-devoured', '¡DEVORADO!');
+          if (pt) add(pt, 'world-tag soldier-devoured', '¡MORDIDO!',true);
         } else if (s.draggedBy) {
           const pt = scene.projectToScreen(s.x, baseH, s.z);
           if (pt) add(pt, 'world-tag soldier-rescue', 'RESCATE');
         } else if ((s.airstrikeCallTimer || 0) > 0) {
           const pt = scene.projectToScreen(s.x, baseH + 0.1, s.z);
-          if (pt) add(pt, 'world-tag soldier-comms', 'COMMS · APOYO');
+          if (pt) add(pt, 'world-tag soldier-comms', 'APOYO');
         } else if (
           s.isVIP &&
           (
@@ -1454,6 +1538,8 @@ export class TacticalHUD {
     this.el.worldOverlay.classList.add('hidden');
     this.el.aarScreen.classList.remove('hidden');
 
+    this.el.raid.classList.add('hidden');
+    this.el.tip.classList.add('hidden');
     const levelNum = Math.min(world.waveIndex + 1, WAVES.length);
     setText(this.el.aarTitle, world.victory ? 'EVACUACIÓN COMPLETADA' : `CORDÓN ROTO · NIVEL ${levelNum}`);
     this.el.aarTitle.classList.toggle('defeat', !world.victory);
@@ -1474,7 +1560,7 @@ export class TacticalHUD {
       ['INFECTADOS ABATIDOS', world.kills],
       ['CIVILES EVACUADOS', `${world.civsSaved} / ${Math.max(world.civsTotal, 0)}`],
       ['PELOTÓN SUPERVIVIENTE', `${alive} / ${world.soldiers.length}`],
-      ['NIVEL ALCANZADO', `${levelNum} / ${WAVES.length}`],
+      [DIFFICULTIES[world.difficulty].name.toUpperCase()+' · OLEADA', `${levelNum} / ${WAVES.length}`],
       ['BARRICADAS LEVANTADAS', world.barricadesBuilt],
       ['REJILLAS / RED REPARADA', world.gratesWelded + world.powerRestores],
     ];

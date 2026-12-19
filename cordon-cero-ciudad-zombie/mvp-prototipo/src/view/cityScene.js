@@ -9,6 +9,7 @@ import {
 } from '../config.js';
 import { ModelLibrary } from './modelLibrary.js';
 import { Motion } from './motion.js';
+import { updateFpvCamera } from './fpvCamera.js';
 import { Horde } from './horde.js';
 import { packSteel, instanceFixtures } from './batchStatic.js';
 import { makeCrate, makeBarrels, buildMineMesh, buildDroneMesh, buildMedbayMesh } from './logistics.js';
@@ -22,7 +23,7 @@ import { buildOutpost } from './outpost.js';
 import { detailBridge } from './canal.js';
 import { MeshKit } from './meshKit.js';
 import { dressVehicles, buildTank, updateTankMesh, buildGunTruckTurret, createBusMesh } from './vehicles.js';
-import { buildTurret, updateTurret, buildHelicopter, updateHelicopter, buildViewmodel, syncWeaponVariant } from './arsenal.js';
+import { buildTurret, updateTurret, syncTurretWrecks, buildHelicopter, updateHelicopter, buildViewmodel, syncWeaponVariant } from './arsenal.js';
 import {
   createTwilightEnvMap,
   createGroundTextures,
@@ -79,6 +80,7 @@ const MAX_TANK_SHELLS = 12;
 const MAX_FLAME_PUFFS = 96;
 const MAX_GRENADES = 24;
 const MAX_AIRSTRIKES = 6;
+const MAX_MARKERS = MAX_AIRSTRIKES + MAX_ACID_POOL + MAX_ROCKS + 1;
 
 function markAttrRange(attr, itemCount, itemSize) {
   if (!attr || itemCount <= 0) return;
@@ -157,7 +159,8 @@ export class CityScene {
     this.fpvSoldierId = null;
     this.fpvYaw = -Math.PI / 2;
     this.fpvPitch = 0;
-    this.fpvRecoil = 0;
+    this.fpvScoped = false;
+    this.fpvAction = '';
     this.hiddenFpvSoldierId = null;
     this.currentFov = 31;
 
@@ -341,10 +344,30 @@ export class CityScene {
 
   // Compile the variations used by the first firefight before they're seen.
   prewarmEffects() {
+    if (this.effectsReady) return this.effectsReady;
+    // Compiling a shader alone doesn't upload its canvas textures.
+    this.renderer.initTexture(this.burst.map);
+    this.renderer.initTexture(this.acidTex);
+    this.renderer.initTexture(this.glowOrange);
+    // Reserve the first wreck batch without adding anything to the simulation.
+    // The Lambert shader with vertex colors + instancing is unique to this mesh.
+    if (!this.wreckMesh) {
+      syncTurretWrecks(this, [{ x:0, z:0, angle:0 }]);
+      this.wreckMesh.count = 0;
+      this.wreckMesh.visible = false;
+      this.wreckMesh.userData.source = null;
+      this.fx.add(this.wreckMesh);
+    }
+    // The muzzle is a child of a rotating turret. Only borrow its shared
+    // geometry/material while compileAsync traverses the otherwise hidden FX.
+    const jet = this.turretMeshes.values().next().value?.jet?.clone(false);
+    if (jet) this.fx.add(jet);
     this.renderer.setRenderTarget(this.ink.target);
     try {
-      return this.renderer.compileAsync(this.fx,this.camera,this.scene);
+      this.effectsReady = this.renderer.compileAsync(this.fx,this.camera,this.scene);
+      return this.effectsReady;
     } finally {
+      jet?.removeFromParent();
       this.renderer.setRenderTarget(null);
     }
   }
@@ -395,6 +418,10 @@ export class CityScene {
     if (this.cameraMode === 'fpv' && next !== 'fpv') {
       this._restoreHiddenFpvSoldier();
       this.fpvSoldierId = null;
+      this.world.fpvAim = null;
+      this.fpvScoped = false;
+      this.fpvAction = '';
+      this.fpvProps.visible = false;
       this.fpvViewGroup.visible = false;
       this.camera.near = 0.8;
       this.camera.far = 280;
@@ -434,14 +461,13 @@ export class CityScene {
         return null;
       }
       this.fpvSoldierId = target.id;
+      this.world.fpvAim = null;
+      this.fpvFall = { ready: false, down: false, start: -1, fromRoll: 0, fromPitch: 0, fromY: 0, roll: 0 };
       this.fpvYaw = Number.isFinite(target.angle) ? target.angle : -Math.PI / 2;
-      this.fpvPitch = target.isElevated || target.role === 'SNP' ? -0.14 : -0.02;
       this.camera.near = 0.08;
       this.camera.far = 280;
-      const isSniper = target.role === 'SNP';
-      this._setFov(isSniper ? 18 : 64);
-      this.fpvViewGroup.visible = !isSniper;
       this._syncFpvWeaponVariant(target.role);
+      updateFpvCamera(this, target, 0);
       return target.id;
     }
     return null;
@@ -499,8 +525,10 @@ export class CityScene {
   }
 
   adjustFpvLook(dyaw, dpitch) {
-    this.fpvYaw += dyaw;
-    this.fpvPitch = THREE.MathUtils.clamp(this.fpvPitch + dpitch, -0.68, 0.58);
+    const aim = this.world.fpvAim;
+    if (!aim || aim.id !== this.fpvSoldierId) return;
+    this.fpvYaw = aim.yaw += dyaw;
+    this.fpvPitch = aim.pitch = THREE.MathUtils.clamp(aim.pitch + dpitch, -1.5, 1.35);
   }
 
   getFpvAimVector() {
@@ -539,43 +567,10 @@ export class CityScene {
       let s = this.world.soldiers.find((u) => u.id === this.fpvSoldierId && u.alive);
       if (!s) {
         s = this.world.soldiers.find((u) => u.alive && !u.downed) || this.world.soldiers.find((u) => u.alive);
-        if (s) {
-          this.fpvSoldierId = s.id;
-          this._syncFpvWeaponVariant(s.role);
-        } else {
-          this.setCameraMode('tactical');
-          return;
-        }
+        this.setCameraMode(s ? 'fpv' : 'tactical', s?.id);
+        return;
       }
-      const isSniper = s.role === 'SNP';
-      this._setFov(isSniper ? 18 : 64);
-      this.fpvViewGroup.visible = !isSniper;
-
-      const eyeY = (s.y || 0) + (s.downed ? 0.65 : 1.62);
-      const activeRec = Math.max(this.fpvRecoil || 0, s.recoil || 0);
-      const kick = activeRec * (isSniper ? 0.028 : 0.014);
-      const shakeX = shake > 0 ? (Math.random() - 0.5) * shake * 0.14 : 0;
-      const shakeY = shake > 0 ? (Math.random() - 0.5) * shake * 0.1 : 0;
-
-      const eye = this.motion.sample(s);
-      this.camera.position.set(eye.x + shakeX, eyeY + shakeY, eye.z);
-      const aimX = Math.cos(this.fpvYaw) * Math.cos(this.fpvPitch + kick);
-      const aimY = Math.sin(this.fpvPitch + kick);
-      const aimZ = Math.sin(this.fpvYaw) * Math.cos(this.fpvPitch + kick);
-      this.camera.lookAt(eye.x + aimX * 20, eyeY + aimY * 20, eye.z + aimZ * 20);
-
-      // Animate compact FPV weapon viewmodel
-      if (!isSniper && this.fpvViewGroup.visible) {
-        const moving = Math.hypot(s.vx || 0, s.vz || 0) > 0.25;
-        const bobX = moving ? Math.sin(this.world.time * 9.5) * 0.008 : Math.sin(this.world.time * 1.8) * 0.002;
-        const bobY = moving ? Math.abs(Math.cos(this.world.time * 9.5)) * 0.01 : Math.cos(this.world.time * 1.6) * 0.002;
-        this.fpvGunPivot.position.set(0.24 + bobX, -0.22 - bobY + activeRec * 0.014, -0.44 + activeRec * 0.085);
-        this.fpvGunPivot.rotation.set(activeRec * 0.11, -0.025, bobX * 0.6);
-        if (this.fpvFlashSprite) {
-          this.fpvFlashSprite.visible = (s.muzzleTimer || 0) > 0 || activeRec > 0.55;
-          this.fpvFlashSprite.material.rotation = this.world.time * 17;
-        }
-      }
+      updateFpvCamera(this, s, shake);
       return;
     }
 
@@ -1664,9 +1659,12 @@ export class CityScene {
     });
     this.bulletMesh = new THREE.InstancedMesh(slugGeo, slugMat, MAX_TRACERS);
     this.bulletMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    // Allocate before compileAsync so Three selects USE_INSTANCING_COLOR.
+    this.bulletMesh.setColorAt(0, this._tmpColor);
+    this.bulletMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
     this.bulletMesh.frustumCulled = false;
     this.bulletMesh.count = 0;
-    this.scene.add(this.bulletMesh);
+    this.fx.add(this.bulletMesh);
 
     // 2. Estela corta cónica (cola brillante detrás de la bala, nunca línea infinita)
     const wakeGeo = new THREE.ConeGeometry(0.5, 1.0, 6, 1, true);
@@ -1683,9 +1681,11 @@ export class CityScene {
     });
     this.bulletWakeMesh = new THREE.InstancedMesh(wakeGeo, wakeMat, MAX_TRACERS);
     this.bulletWakeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.bulletWakeMesh.setColorAt(0, this._tmpColor);
+    this.bulletWakeMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
     this.bulletWakeMesh.frustumCulled = false;
     this.bulletWakeMesh.count = 0;
-    this.scene.add(this.bulletWakeMesh);
+    this.fx.add(this.bulletWakeMesh);
 
     // 3. Casquillos metálicos de latón expulsados lateralmente
     const casingGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.095, 6);
@@ -1700,7 +1700,7 @@ export class CityScene {
     this.casingMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.casingMesh.frustumCulled = false;
     this.casingMesh.count = 0;
-    this.scene.add(this.casingMesh);
+    this.fx.add(this.casingMesh);
 
     // 4. Anillos de condensación Mach (instanciado en 1 draw call)
     const vaporGeo = new THREE.TorusGeometry(0.42, 0.045, 5, 14);
@@ -1737,7 +1737,7 @@ export class CityScene {
     });
     this.contrailLines = new THREE.LineSegments(cGeo, cMat);
     this.contrailLines.frustumCulled = false;
-    this.scene.add(this.contrailLines);
+    this.fx.add(this.contrailLines);
   }
 
   _ammoSpec(ammo) {
@@ -1882,8 +1882,11 @@ export class CityScene {
 
         // Bala sólida brillante (tamaño compacto, viaja de verdad por el aire)
         dummy.position.set(px, py, pz);
+        // The tactical tracer width is larger than a real round. Reduce the
+        // apparent diameter near the scope so the shot never fills the lens.
+        const widthFactor = this.fpvScoped ? Math.min(1, dummy.position.distanceTo(this.camera.position) * 0.078) : 1;
         dummy.quaternion.copy(this._tmpQuat);
-        dummy.scale.set(b.spec.coreW, b.spec.coreW, b.spec.coreL);
+        dummy.scale.set(b.spec.coreW * widthFactor, b.spec.coreW * widthFactor, b.spec.coreL * widthFactor);
         dummy.updateMatrix();
         this.bulletMesh.setMatrixAt(bCount, dummy.matrix);
         this._tmpColor.setHex(b.spec.coreColor);
@@ -1891,7 +1894,7 @@ export class CityScene {
 
         // Estela cónica acotada al tramo ya recorrido (nunca cruza toda la calle)
         const wakeLen = Math.min(b.spec.wakeL, Math.max(0.18, traveled));
-        dummy.scale.set(b.spec.wakeW, b.spec.wakeW, wakeLen);
+        dummy.scale.set(b.spec.wakeW * widthFactor, b.spec.wakeW * widthFactor, wakeLen * widthFactor);
         dummy.updateMatrix();
         this.bulletWakeMesh.setMatrixAt(bCount, dummy.matrix);
         this._tmpColor.setHex(b.spec.wakeColor);
@@ -1940,7 +1943,7 @@ export class CityScene {
         dummy.rotation.set(c.rx, c.ry, c.rz);
         // Keep a casing crossing the first-person near plane from filling the lens.
         const factor = this.cameraMode==='fpv'
-          ? Math.min(1,dummy.position.distanceTo(this.camera.position)*1.13) : 1;
+          ? Math.min(1,dummy.position.distanceTo(this.camera.position)*(this.fpvScoped ? .16 : 1.13)) : 1;
         dummy.scale.setScalar(c.scale * fade * factor);
         dummy.updateMatrix();
         this.casingMesh.setMatrixAt(cCount, dummy.matrix);
@@ -1966,7 +1969,8 @@ export class CityScene {
         this._tmpDir.set(v.nx, v.ny, v.nz);
         this._tmpQuat.setFromUnitVectors(this._tmpUp, this._tmpDir);
         dummy.quaternion.copy(this._tmpQuat);
-        const sc = v.startScale + (v.endScale - v.startScale) * u;
+        const sc = (v.startScale + (v.endScale - v.startScale) * u)
+          * (this.fpvScoped ? Math.min(1, dummy.position.distanceTo(this.camera.position) * .145) : 1);
         dummy.scale.set(sc, sc, 1);
         dummy.updateMatrix();
         this.vaporMesh.setMatrixAt(idx, dummy.matrix);
@@ -2065,7 +2069,7 @@ export class CityScene {
       this.debrisMesh.setColorAt(i, tmpCol);
     }
     if (this.debrisMesh.instanceColor) this.debrisMesh.instanceColor.needsUpdate = true;
-    this.scene.add(this.debrisMesh);
+    this.fx.add(this.debrisMesh);
     this._dummyObj = new THREE.Object3D();
   }
 
@@ -2143,7 +2147,6 @@ export class CityScene {
 
     // Tank 120mm HE shell bolts
     const shGeo = new THREE.CapsuleGeometry(0.14, 0.72, 4, 6);
-    shGeo.rotateX(Math.PI / 2);
     const shMat = new THREE.MeshBasicMaterial({ color: 0xffe27a, toneMapped: false });
     this.tankShellMesh = new THREE.InstancedMesh(shGeo, shMat, MAX_TANK_SHELLS);
     this.tankShellMesh.count = 0;
@@ -2206,7 +2209,7 @@ export class CityScene {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    this.airstrikeMarkerMesh = new THREE.InstancedMesh(asGeo, asMat, MAX_AIRSTRIKES);
+    this.airstrikeMarkerMesh = new THREE.InstancedMesh(asGeo, asMat, MAX_MARKERS);
     this.airstrikeMarkerMesh.count = 0;
     this.airstrikeMarkerMesh.visible = false;
     this.airstrikeMarkerMesh.frustumCulled = false;
@@ -2498,7 +2501,6 @@ export class CityScene {
         muzzleLight.intensity = 0;
       }
     }
-    if (this.fpvRecoil > 0) this.fpvRecoil = Math.max(0, this.fpvRecoil - dt * 5.2);
 
     // 2. Sync Soldiers (including elevated snipers at y=4.5 & FPV hiding!)
     const activeS = this._activeSet;
@@ -2519,8 +2521,8 @@ export class CityScene {
         continue;
       }
 
-      const sy = (s.y || 0) + (s.vaultY || 0);
       const pose = this.motion.sample(s);
+      const sy = pose.y || 0; // y already includes the vault arc sampled by FPV.
       m.grp.position.set(pose.x, sy, pose.z);
       m.grp.rotation.y = -pose.angle;
       m.selRing.visible = s.selected && !isFpvSelf;
@@ -2619,6 +2621,7 @@ export class CityScene {
     }
 
     // 5. Turrets
+    syncTurretWrecks(this,w.turretWrecks);
     const activeT = this._activeSet;
     activeT.clear();
     for (const t of w.turrets) {
@@ -2734,7 +2737,7 @@ export class CityScene {
       const pose = this.motion.sample(c);
       m.grp.position.set(pose.x, pose.y || 0, pose.z);
       m.grp.rotation.y = -(pose.angle ?? 0);
-      m.visual?.updateAnim?.(true, c.fleeing ? 3.8 : 2.2, dt, pose.walkPhase);
+      m.visual?.updateAnim?.(Boolean(c.vx || c.vz), Math.hypot(c.vx, c.vz), dt, pose.walkPhase);
     }
     for (const [id, m] of this.civMeshes) {
       if (!activeCiv.has(id)) {
@@ -2846,8 +2849,9 @@ export class CityScene {
     this.truckMesh.visible = Boolean(w.truck && w.truck.active);
     if (this.truckMesh.visible) {
       this.truckMesh.position.set(w.truck.x, 0, w.truck.z);
+      this.truckMesh.rotation.y = -(w.truck.steer || 0);
       if (this.truckTurret) {
-        this.truckTurret.pivot.rotation.y = -(w.truck.gunAngle ?? -Math.PI / 2);
+        this.truckTurret.pivot.rotation.y = -(w.truck.gunAngle ?? -Math.PI / 2) - this.truckMesh.rotation.y;
         this.truckTurret.flashSprite.visible = (w.truck.muzzleTimer || 0) > 0;
         if (this.truckTurret.flashSprite.visible) {
           this.truckTurret.flashSprite.material.rotation = w.time * 24;
@@ -2863,6 +2867,9 @@ export class CityScene {
         const post = w.sniperPosts[i];
         const pm = this.sniperPlatformMeshes.get(post.id);
         if (!pm) continue;
+        // The sniper's own rail and beacon sit inside the telescopic sight.
+        // Leave the other platform and all targets in the world pass.
+        pm.grp.visible = !this.fpvScoped || post.id !== this.fpvPostId;
         const sh = post.shake || 0;
         const jx = sh > 0.01 ? (Math.random() - 0.5) * sh * 1.4 : 0;
         const jz = sh > 0.01 ? (Math.random() - 0.5) * sh * 1.4 : 0;
@@ -3180,11 +3187,38 @@ export class CityScene {
         this.spawnParticle(a.x, 0.45, a.z, this.glowRed, 0.95, 2.2, 0.65, { opacity: 0.85, grow: 0.5 });
       }
     }
-    this.airstrikeMarkerMesh.count = asCount;
-    this.airstrikeMarkerMesh.visible = asCount > 0;
-    if (asCount > 0) {
-      markAttrRange(this.airstrikeMarkerMesh.instanceMatrix, asCount, 16);
-      if (this.airstrikeMarkerMesh.instanceColor) markAttrRange(this.airstrikeMarkerMesh.instanceColor, asCount, 3);
+    // La misma tanda de anillos marca el riesgo para tropas de suelo.
+    // El radio coincide con el daño directo y el color se ilumina al caer.
+    let markers = asCount;
+    dummy.rotation.set(-Math.PI / 2,0,0);
+    for (let i=0; i<acidCount+rockCount; i++) {
+      const acid = i < acidCount;
+      const p = acid ? acidList[i] : rocks[i-acidCount];
+      const radius = p.radius ?? (acid ? 1.95 : 3.3);
+      const glow = .35 + .65 * Math.min(1,p.age / p.maxAge);
+      dummy.position.set(p.targetX,.16,p.targetZ);
+      dummy.scale.set(radius,radius,1);
+      dummy.updateMatrix();
+      this.airstrikeMarkerMesh.setMatrixAt(markers,dummy.matrix);
+      if (acid) this._tmpColor.setRGB(.25*glow,glow,.03);
+      else this._tmpColor.setRGB(glow,.08,.04);
+      this.airstrikeMarkerMesh.setColorAt(markers++,this._tmpColor);
+    }
+    const raid = w.raids[0];
+    const gate = raid && w.grates.find(g=>g.id===raid.grateId);
+    if (gate) {
+      dummy.position.set(gate.x,.19,gate.z);
+      const r = 2.45 + Math.sin(w.time * 4) * .15;
+      dummy.scale.set(r,r,1);
+      dummy.updateMatrix();
+      this.airstrikeMarkerMesh.setMatrixAt(markers,dummy.matrix);
+      this.airstrikeMarkerMesh.setColorAt(markers++,this._tmpColor.setHex(0xff982b));
+    }
+    this.airstrikeMarkerMesh.count = markers;
+    this.airstrikeMarkerMesh.visible = markers > 0;
+    if (markers) {
+      markAttrRange(this.airstrikeMarkerMesh.instanceMatrix,markers,16);
+      markAttrRange(this.airstrikeMarkerMesh.instanceColor,markers,3);
     }
 
     // Emit in simulation time so higher refresh rates and tactical pause
@@ -3232,6 +3266,10 @@ export class CityScene {
     }
 
     this.ink.render(this.scene, this.camera, Boolean(w.started && !w.ended && w.speed > 0));
+    // Map switches and a quick start can bypass the menu's prewarm.
+    if (w.started && this.modelsLoaded && !this.effectsReady) {
+      this.prewarmEffects().catch(error => console.warn('Precarga de efectos', error));
+    }
   }
 
   buildDecals(capacity, material) {
@@ -3495,7 +3533,6 @@ export class CityScene {
     if (nextWorld) this.world = nextWorld;
     this.renderer.shadowMap.needsUpdate = true;
     this._restoreHiddenFpvSoldier();
-    this.fpvRecoil = 0;
 
     this.motion = new Motion();
     this.craters.count = this.blood.count = 0;
@@ -3522,6 +3559,7 @@ export class CityScene {
       m.flashSprite.material.dispose();
     }
     this.turretMeshes.clear();
+    if (this.wreckMesh) this.wreckMesh.visible = false;
 
     for (const [, m] of this.flareMeshes) {
       this.scene.remove(m.grp);
@@ -3660,6 +3698,10 @@ export class CityScene {
     this.medbayMeshes.clear();
     this.civMeshes.clear();
     this.truckTurret?.flashSprite?.material?.dispose?.();
+    this.tankMesh?.dispose();
+    this.wreckMesh?.dispose();
+    this.wreckMesh?.geometry.dispose();
+    this.wreckMesh?.material.dispose();
     this.tacTex?.dispose?.();
     this.glowOrange?.dispose?.();
     this.glowWhite?.dispose?.();

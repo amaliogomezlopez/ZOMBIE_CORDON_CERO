@@ -13,15 +13,17 @@ if (!/^[\w-]+$/.test(label)) throw Error('Nombre no válido');
 const out = fileURLToPath(new URL('../verify/' + label + '/', import.meta.url));
 await mkdir(out, { recursive:true });
 const { server, url } = await serve(0, true);
-const settings = { seed:39103, warmup:75, frames:Number(process.argv[3] || 120), flareAt:8, napalmAt:36, target:220 };
+const settings = { seed:39103, warmup:75, frames:Number(process.argv[3] || 120), droneAt:8, napalmAt:36, target:220,
+  minAverage:200, minAlive:180, minShare:.95 };
 if (!Number.isInteger(settings.frames) || settings.frames<120) throw Error('Se requieren al menos 120 fotogramas');
 settings.cpuSlowdown = Number(process.argv[4] || 1);
 if (!(settings.cpuSlowdown >= 1 && settings.cpuSlowdown <= 10)) throw Error('Factor de CPU no válido');
 const report = { settings, runs:[] };
 
-async function benchmark({ seed, warmup, frames, flareAt, napalmAt, target }) {
+async function benchmark({ seed, warmup, frames, droneAt, napalmAt, target, minAverage, minAlive, minShare }) {
   const { w, scene:s, audio } = window.qa;
   const sim = await import('./src/sim/world.js');
+  const { COSTS, ZOMBIE_TYPES } = await import('./src/config.js');
   const gpu = s.renderer.getContext();
   const ext = gpu.getExtension('WEBGL_debug_renderer_info');
   const info = s.renderer.info;
@@ -70,43 +72,46 @@ async function benchmark({ seed, warmup, frames, flareAt, napalmAt, target }) {
   assert(audio.loadedCount === audio.totalCount && audio.enabled, 'Faltan muestras de audio');
   assert(!s.models.failed.size, 'Faltan modelos');
   assert(w.started && !w.ended && visibility(), 'No se inició el juego con el HUD completo');
-  const kinds = ['walker','runner','walker','brute','spitter','walker','crawler','walker','runner','runner','walker','crawler','walker','spitter','brute','walker','runner','walker','walker','screamer','walker','runner'];
+  const roster = { walker:98, runner:48, brute:7, hazmat:6, spitter:9, crawler:25, screamer:4,
+    charger:5, hurler:5, amalgam:2, rat:11 };
+  const kinds = Object.entries(roster).flatMap(([type,n])=>Array(n).fill(type));
+  assert(kinds.length===target && Object.keys(ZOMBIE_TYPES).every(type=>roster[type]>0),'Plantilla de estrés incompleta');
+  // 47 es coprimo con 220. Intercalar sin concentrar un único arquetipo por fila.
+  const kindAt = i => kinds[i*47%kinds.length];
   let spawned = 0;
   function setup() {
     window.qa.retryLevelNow();
     let state = seed;
     Math.random = () => (state = (Math.imul(1664525,state)+1013904223) >>> 0) / 4294967296;
-    w.phase = 'active';
     w.phaseTimer = 48;
     w.waveTotal = target;
     w.speed = 1;
-    w.supplies = Math.max(w.supplies, 260);
+    w.supplies = Math.max(w.supplies, 2*COSTS.turret+COSTS.drone+COSTS.airstrike);
     s.camYaw = 0.44;
     s.camDist = 64;
     s.camTarget.set(0,0,3);
     s.customCamHeight = false;
     assert(sim.deployTurret(w, -6.5, 8, -8, -9) && sim.deployTurret(w, 6, 8, 8, -9), 'Fallo en el despliegue');
+    w.phase = 'active';
     for (let i=0; i<target; i++) {
       const col = i%22, row = Math.floor(i/22);
       const x = (col - 10.5)*1.12 + Math.random()*.26;
       const z = 5.2 - row*1.52 + Math.random()*.22;
-      const type = row === 9 && col%5 === 0 ? 'hazmat' : kinds[(i+row*7)%kinds.length];
-      sim.spawnZombie(w, type, x, z);
+      sim.spawnZombie(w, kindAt(i), x, z);
     }
+    assert(live()===target && new Set(w.zombies.map(z=>z.type)).size===11,'No se desplegaron los 11 tipos');
     spawned = 0;
   }
   function reinforce(count) {
     for (let i=count; i<target; i++) {
-      sim.spawnZombie(w, kinds[(spawned*7)%kinds.length], -10 + (spawned%19)*1.08, -12-Math.floor(spawned/19)%4);
+      sim.spawnZombie(w, kindAt(spawned), -10 + (spawned%19)*1.08, -12-Math.floor(spawned/19)%4);
       spawned++;
     }
   }
   function action(i) {
-    if (i === flareAt) assert(sim.throwFlare(w, -4.1, 0.5), 'Fallo de bengala');
+    if (i === droneAt) assert(sim.deployDrone(w, -4.1, 0.5), 'Fallo de dron');
     if (i === napalmAt) {
       assert(sim.callAirstrike(w, 16.8, -2.7), 'Fallo de napalm');
-      // La baja por napalm se aplica al ordenar el ataque, antes del siguiente tick.
-      reinforce(live());
     }
   }
   setup();
@@ -121,17 +126,25 @@ async function benchmark({ seed, warmup, frames, flareAt, napalmAt, target }) {
   for (let i=0; i<5; i++) await rAF();
   audit();
   const initial = {
-    alive:live(), drawn:drawn(), distinct:new Set(w.zombies.map(z => z.type)).size,
+    alive:live(), drawn:drawn(), distinct:new Set(w.zombies.filter(z=>z.alive).map(z => z.type)).size, roster,
     ammo:ammo(), belts:belts(), kills:w.kills, simTime:round(w.time), memory:memory(),
   };
   const windows = [];
-  let previous, shots = 0, flares = 0, explosions = 0, peakParticles = 0;
+  let shots = 0, drone = 0, explosions = 0, peakParticles = 0;
+  let soldierShots = 0, turretShots = 0, droneShots = 0;
+  let lastTracer = w.tracers.at(-1)?.id || 0;
   const counts = { alive:[], drawn:[], calls:[], triangles:[] };
-  const times = [];
-  for (let i=0; i<=frames; i++) {
+  const times = [], slowFrames=[];
+  let previous = performance.now();
+  for (let i=0; i<frames; i++) {
+    action(i);
     await rAF();
     const now = performance.now();
-    if (i>0) times.push(now - previous);
+    const delta=now-previous;
+    if (delta>33.333 && slowFrames.length<20) {
+      slowFrames.push({frame:i, ms:round(delta), simSeconds:round(w.time), programs:info.programs.length});
+    }
+    times.push(delta);
     previous = now;
     const alive = live();
     counts.alive.push(alive);
@@ -142,51 +155,65 @@ async function benchmark({ seed, warmup, frames, flareAt, napalmAt, target }) {
     const size = surface.width + 'x' + surface.height;
     if (windows.at(-1)?.size !== size) windows.push({ frame:i, size });
     if (w.tracers.length) shots++;
-    if (w.flares.length) flares++;
+    // Las recargas y la pérdida de una centinela cambian las reservas sin disparos.
+    for (const tr of w.tracers) if (tr.id>lastTracer) {
+      lastTracer = tr.id;
+      if (tr.ammo==='DRONE') droneShots++;
+      else if (tr.ammo==='TURRET') turretShots++;
+      else soldierShots++;
+    }
+    if (w.drones.length) drone++;
     if (w.explosions.length) explosions++;
     peakParticles = Math.max(peakParticles, s.burst.live.length);
     assert(document.visibilityState === 'visible' && !w.ended && w.speed === 1, 'Simulación interrumpida');
     assert(Number.isFinite(w.time + w.cameraShake + s.camera.position.x + s.camera.position.z), 'Estado no finito');
-    if (i < frames) {
-      reinforce(alive);
-      action(i);
-    }
+    // Medir antes de reponer, incluso en los fotogramas de impacto.
+    if (i+1 < frames) reinforce(alive);
   }
   const elapsed = times.reduce((a,b) => a+b, 0);
   const sorted = [...times].sort((a,b) => a-b);
   const describe = arr => ({ min:Math.min(...arr), avg:round(arr.reduce((a,b)=>a+b,0)/arr.length), max:Math.max(...arr) });
   const range = Object.fromEntries(Object.entries(counts).map(([k,arr]) => [k,describe(arr)]));
+  const above = counts.alive.filter(n=>n>=minAlive).length;
+  const populationOK = counts.alive.reduce((sum,n)=>sum+n,0)>=minAverage*frames && above>=minShare*frames;
   const result = {
     gpu:ext ? gpu.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gpu.getParameter(gpu.RENDERER),
     viewport:[innerWidth,innerHeight], drawingBuffer:[gpu.drawingBufferWidth,gpu.drawingBufferHeight],
     dpr:devicePixelRatio, internalResolution:windows, hud:visibility(), audio:audio.loadedCount, initial,
     final:{ alive:live(), drawn:drawn(), kills:w.kills-initial.kills, added:spawned,
-      soldierShots:initial.ammo-ammo(), turretShots:initial.belts-belts(), simSeconds:round(w.time-initial.simTime), memory:memory() },
+      soldierShots, turretShots, droneShots, simSeconds:round(w.time-initial.simTime), memory:memory() },
     elapsedMs:round(elapsed), fps:round(1000*frames/elapsed), p95Ms:round(sorted[Math.ceil(.95*frames)-1]),
     p50Ms:round(sorted[Math.ceil(.5*frames)-1]), worstMs:round(sorted.at(-1)), over33ms:times.filter(t=>t>33.333).length,
-    range, observedFrames:{ samples:frames+1, tracers:shots, flare:flares, explosion:explosions }, peakParticles,
+    slowFrames, range, observedFrames:{ samples:frames, tracers:shots, drone, explosion:explosions,
+      atLeast180:above, atLeast180Pct:round(100*above/frames) }, populationOK, peakParticles,
   };
   audit();
   result.finite = true;
+  result.webgl = { version:gpu.getParameter(gpu.VERSION), error:gpu.getError(), contextLost:gpu.isContextLost() };
   await window.saveCombatFrame();
   const pause = document.getElementById('btn-pause');
   pause.click();
-  const snapshot = () => [w.time, w.kills, w.zombies[0]?.x, w.zombies[0]?.walkPhase, w.flares[0]?.life, belts()];
+  const snapshot = () => [w.time, w.kills, w.zombies[0]?.x, w.zombies[0]?.walkPhase, w.drones[0]?.ammo, belts()];
   const frozen = snapshot();
-  for (let i=0; i<10; i++) await rAF();
+  // A 240 Hz, doce fotogramas pueden terminar antes del primer paso de simulación.
+  const pauseStart=performance.now();
+  while (performance.now()-pauseStart<120) await rAF();
   result.pause = w.speed===0 && frozen.every((v,i)=>snapshot()[i]===v) && !audio.ambience.loops.size;
   pause.click();
-  for (let i=0; i<12 && w.time===frozen[0]; i++) await rAF();
+  const resumedAt=performance.now();
+  while (w.time===frozen[0] && performance.now()-resumedAt<1000) await rAF();
+  result.resumeMs=round(performance.now()-resumedAt);
   result.resume = w.time > frozen[0] && w.speed===1;
   window.qa.retryLevelNow();
   for (let i=0; i<5; i++) await rAF();
   audit();
-  result.retry = w.phase==='prep' && !w.zombies.length && !drawn() && !w.flares.length &&
+  result.retry = w.phase==='prep' && !w.zombies.length && !drawn() && !w.drones.length &&
     !w.explosions.length && !w.tracers.length && !w.debris.length && w.turrets.length===1 && visibility();
   result.postRetry = memory();
-  result.validLoad = result.hud && initial.distinct>=7 && range.alive.min>=180 && range.alive.max<=250 &&
+  result.validLoad = result.hud && initial.distinct===11 && populationOK && range.alive.max<=250 &&
     range.drawn.avg>=180 && result.final.simSeconds>0 && result.final.soldierShots>0 && result.final.turretShots>0 &&
-    shots>0 && flares>0 && explosions>0 && peakParticles>0;
+    shots>0 && drone>0 && droneShots>0 && explosions>0 && peakParticles>0 &&
+    result.webgl.error===gpu.NO_ERROR && !result.webgl.contextLost;
   return result;
 }
 

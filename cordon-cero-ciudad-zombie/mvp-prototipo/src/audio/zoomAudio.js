@@ -5,6 +5,7 @@
  */
 
 import { StreetAmbience, seamlessLoop } from './ambience.js';
+import { buildSpecialistBanks } from './specialists.js';
 
 const VOLUME_STORAGE_KEY = 'cordon_cero_volume';
 
@@ -26,7 +27,12 @@ const GUN_MIX = {
   pistol: { gap: 0.072, volume: 0.35, echo: 0.18 },
   mg: { gap: 0.068, volume: 0.44, echo: 0.28 },
   dmr: { gap: 0.095, volume: 0.56, echo: 0.36 },
+  heavy: { gap: 0.14, volume: 0.68, echo: 0.38 },
+  rail: { gap: 0.16, volume: 0.74, echo: 0.46 },
+  pyro: { gap: 0.22, volume: 0.34, echo: 0.15 },
 };
+
+const WEAPON_BANK = { MG: 'mg', TAC: 'dmr', ING: 'pistol', MED: 'pistol', HVY: 'heavy', EXO: 'rail', PYRO: 'pyro' };
 
 const SAMPLE_BANKS = {
   rain: ['loop_rain.mp3'],
@@ -244,7 +250,15 @@ export class ZoomAudioEngine {
         }
       }
     };
-    this.ready = Promise.all(Array.from({ length: 4 }, worker)).then(() => this._pending.clear());
+    this.ready = Promise.all(Array.from({ length: 4 }, worker)).then(() => {
+      buildSpecialistBanks(decoder, this.buffers);
+      for (const [bank, item] of this._pending) {
+        if (this.ctx && this.ctx.currentTime < item.until && this.buffers.get(bank)?.length) {
+          this._playSample(bank, item.opts);
+        }
+      }
+      this._pending.clear();
+    });
   }
 
   _createPinkNoiseBuffer(seconds) {
@@ -603,8 +617,6 @@ export class ZoomAudioEngine {
         if (ev.victory) this.playLevelUp();
         break;
       case 'sniper':
-        this.playSniper(ev);
-        break;
       case 'shot':
         this.playSoldierShot(ev);
         break;
@@ -671,15 +683,15 @@ export class ZoomAudioEngine {
 
   playSoldierShot(ev) {
     const role = ev?.role || 'FUS';
-    if (role === 'SNP') return this.playSniper(ev);
+    if (role === 'SNP' || (ev.type === 'sniper' && role !== 'EXO')) return this.playSniper(ev);
     const boost = ev?.fpv ? 1.32 : 1.0;
-    const bank = role === 'MG' ? 'mg' : role === 'TAC' ? 'dmr' :
-      (role === 'MED' || role === 'ING') ? 'pistol' : 'rifle';
+    const bank = WEAPON_BANK[role] || 'rifle';
     const { gap, volume, echo } = GUN_MIX[bank];
     if (!ev.fpv && !this._canPlay(bank, gap)) return;
+    if (ev.fpv && bank === 'pyro' && !this._canPlay('pyroFpv', gap)) return;
     if (this._playSample(bank, {
       vol: volume * boost, jitter: 0.055, reverb: echo, ev, priority: Boolean(ev.fpv),
-    })) this._dropBrass(ev);
+    }) && bank !== 'pyro' && bank !== 'rail') this._dropBrass(ev);
   }
 
   _dropBrass(ev) {

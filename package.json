@@ -5,12 +5,22 @@
   "private": true,
   "scripts": {
     "start": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/serve.mjs 8765",
-    "verify:combat": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/combat.mjs",
+    "build": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/portable.mjs",
+    "build:zip": "pwsh -NoProfile -File cordon-cero-ciudad-zombie/mvp-prototipo/scripts/pack.ps1",
+    "test": "node --test --test-reporter=spec cordon-cero-ciudad-zombie/mvp-prototipo/scripts/test-feedback.mjs cordon-cero-ciudad-zombie/mvp-prototipo/scripts/test-navigation.mjs cordon-cero-ciudad-zombie/mvp-prototipo/scripts/test-armor.mjs cordon-cero-ciudad-zombie/mvp-prototipo/scripts/test-strategy-sim.mjs",
+    "test:balance": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/test-balance.mjs",
+    "verify:strategy": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/test-strategy.mjs",
+    "test:campaign": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/test-campaign.mjs",
+    "verify:browser": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/test-browser.mjs",
     "verify:ui": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/interface.mjs",
-    "verify:audio": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/verify-audio.mjs"
+    "verify:fpv": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/test-fpv.mjs",
+    "verify:audio": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/verify-audio.mjs",
+    "verify:scene": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/verify.mjs",
+    "verify:combat": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/combat.mjs",
+    "verify:portable": "node cordon-cero-ciudad-zombie/mvp-prototipo/scripts/check-portable.mjs",
+    "verify:zip": "pwsh -NoProfile -File cordon-cero-ciudad-zombie/mvp-prototipo/scripts/check-zip.ps1",
+    "verify": "npm test && npm run test:campaign && npm run verify:browser && npm run verify:ui && npm run verify:strategy && npm run verify:fpv && npm run verify:audio && npm run verify:scene && npm run verify:combat -- combate 1200"
   },
-  "keywords": [],
-  "author": "",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {

@@ -6,6 +6,8 @@ Documento histórico con **todo el feedback recibido del usuario de principio a 
 
 ---
 
+[Guía de trabajo](../AGENTS.md) · [Versión actual y verificaciones](docs/Pruebas-Ronda7.md)
+
 ## Resumen de hitos y commits en `main`
 
 | Ronda | Commit | Enfoque principal |
@@ -15,7 +17,30 @@ Documento histórico con **todo el feedback recibido del usuario de principio a 
 | 2 | `5fc24e9` | Mayor dificultad/complejidad, torres derribables/escalables, coches volcables/incendiables, tanque IA `CENTAURO-1`, convoy armado, fusión de zombis en Coloso, roles `HVY`/`PYRO`/`EXO`, armas `NV.1–NV.5` y sangre |
 | 3 | `5fb0e38` | Dos mapas jugables (`M1`/`M2`), civiles realistas orientados hacia adelante, ratitas zombi (`rat`) al morir zombis grandes, obstáculos físicos reales, retirada de `Bengala`/`Granada` manual, granadas autónomas por soldado y barra estratégica `6×2` (`Muro H.`, `Minas`, `Dron`, `Hospital`) |
 | 4 | `82882fc` | Oficiales VIP/radio aérea autónoma, actividad continua de toda la escuadra, repliegue por vida baja, precisión individual y balística por zonas (`cabeza`/`torso`/`piernas`), arrastre vs devoración de caídos, ciudad apocalíptica, farolas derribables y control desplegable de volumen |
-| 5 | *(commit actual)* | Disponibilidad dinámica de habilidades por fase/créditos/tope/espera, munición real con abastecedores y habilidad `Munición (Y·45)`, placaje/salto zombi con animaciones de forcejeo y devoración, caídos sin disparar con muerte permanente, generación procedural por semilla para el Mapa 2 (`bus` atravesado y muros `bunker` con tronera) y gran aumento de dificultad desde Nivel 1 |
+| 5 | `5ed1965` | Disponibilidad dinámica de habilidades por fase/créditos/tope/espera, munición real con abastecedores y habilidad `Munición (Y·45)`, placaje/salto zombi con animaciones de forcejeo y devoración, caídos sin disparar con muerte permanente, generación procedural por semilla para el Mapa 2 (`bus` atravesado y muros `bunker` con tronera) y gran aumento de dificultad desde Nivel 1 |
+
+---
+
+## Ronda 7 · Dificultad, decisiones de mando e interfaz
+
+El objetivo era que el pelotón siguiera moviéndose y combatiendo solo, pero necesitara apoyo para ganar, y reducir el texto permanente del tablero.
+
+- Tres dificultades con perfiles por sector. La comparación inicial mostró que las defensas de Avenida Larga ganaban las tres campañas de referencia sin órdenes.
+- Incursiones previstas por el metro, prioridad de tiro y bengala de atracción. Señales de impacto para el ácido y los escombros. Corregido el cambio de dirección repetitivo junto a vehículos en diagonal.
+- Ajustes en la portada y en combate, con pausa y confirmación de los cambios que reinician una oleada o una partida. Retratos, barras, radio plegable e iconos con ayuda contextual.
+- [Comparativa y pruebas reproducibles](docs/Pruebas-Ronda7.md).
+
+## Ronda 6 — Navegación, combate, cámara y regresiones
+
+La revisión actual parte de `5ed1965`. El [informe de pruebas](docs/Pruebas-Ronda6.md) relaciona cada ronda con los escenarios que se han vuelto a ejecutar, incluidos los resultados de las seis campañas, los tiempos de fotograma y los límites de la comprobación.
+
+- Los civiles caminan a 1,55 m/s por una ruta libre hasta el puente. Recalculan al levantar o romper defensas. La escolta cambia cuando el protector cae o se queda sin balas.
+- La marcha con equipo va de 1,45 a 1,85 m/s. Un infectado sano gana terreno incluso frente al médico que corre al replegarse. La trepa tiene subida, recorrido por el techo y caída al otro lado. El Coloso tiene en cuenta su anchura al esquivar un vehículo.
+- Centauro-1 avanza, arrolla y dispara con dos armas. Los infectados lo atacan. Una centinela alcanzada directamente por un hazmat o un embestidor se convierte en restos persistentes que no admiten reparaciones, munición ni reconstrucción encima.
+- Ahora hay respuestas entre soldados cercanos y avisos específicos de escolta, trabajo, abastecimiento, heridas y rescate. Los caídos siguen sin disparar ni lanzar granadas ordinarias. La excepción de última defensa consume una granada al morir por mordeduras si hay al menos tres enemigos próximos y ningún aliado o civil en peligro. Un rescate a tiempo cancela el aviso.
+- El visor observa al soldado que actúa en la vista táctica. `V` o la tarjeta entran en observación, `Q/E` cambian de unidad y `F` pasa a puntería manual. Se ven la acción, el arma, los mensajes, el placaje y el rescate. Los diez roles y los once infectados disponen de retratos propios.
+- Se corrigieron reservas de cajas pendientes, duplicación de sellados y de ataques aéreos, fusión tras abatir a sus integrantes, objetivos opuestos de extracción, coordenadas de vehículos, semilla de reintento y órdenes de teclado que eludían bloqueos de la barra. La guía y los avisos muestran el sector correcto.
+- El HTML y el [ZIP con ambos sectores](Cordon-Cero-Sector04.zip) se generan desde las mismas fuentes. Las cifras de las rondas anteriores se conservan como referencia histórica. La barra, el sonido y los paquetes vuelven a probarse por separado.
 
 ---
 
@@ -183,7 +208,7 @@ Documento histórico con **todo el feedback recibido del usuario de principio a 
 
 ---
 
-## Verificación acumulada y estado actual
+## Verificación histórica hasta la ronda 5
 
 - **Sintaxis y audio:** `node --check` sin errores en todos los módulos y `verify-audio.mjs` correcto (`58` muestras, `26` voces).
 - **Interfaz responsiva (`interface.mjs`):** `0` problemas y `0` recortes en `1920`, `1366`, `1280`, `1160`, `1024` y `900 px`.
@@ -193,8 +218,8 @@ Documento histórico con **todo el feedback recibido del usuario de principio a 
 
 ---
 
-## Notas pendientes o posibles siguientes pasos
+## Notas al cerrar la ronda 5
 
-- El paquete `.zip` antiguo (`Cordon-Cero-Sector04.zip`) no se ha regenerado en estas rondas (solo `Cordon-Cero-Jugar.html`).
+- La ronda 5 solo regeneró el HTML. La ronda 6 vuelve a generar y comprobar las dos ediciones.
 - Si quieres ajustar el equilibrio tras jugar el Nivel 1 (más/menos suministros iniciales, tiempo de preparación o tasa de placaje/munición), todo está centralizado en `src/config.js` y `src/maps.js`.
-- Opcional futuro: selector manual de semilla en la interfaz si quieres repetir/compartir una distribución concreta del Mapa 2, y actualización del umbral `range.alive.min` en `scripts/combat.mjs`.
+- La selección manual de semilla sigue disponible en la API de pruebas. La ronda 6 registra el mínimo de población y la proporción de fotogramas con la carga prevista.

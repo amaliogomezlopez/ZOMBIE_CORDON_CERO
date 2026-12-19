@@ -1,18 +1,18 @@
 import { KEY_LOCATIONS, BARKS } from '../config.js';
+import { clearPath, navigatorFor, nextBend, placeOnStreet } from './navigation.js';
 import {
   clamp,
   dist2,
-  pick,
   randRange,
   hasLineOfSight,
   isInsideBuilding,
   resolveObstaclePush,
   pushBubble,
+  cancelDelivery,
 } from './world.js';
 
-// Module-level blackboard & waypoint caches so world remains 100% clean for ensureFinite/cloning.
+// Keep tactical information out of checkpoints.
 const blackboardCache = new WeakMap();
-const navWpCache = new WeakMap();
 
 // Precomputed 12 radial context-steering directions (XZ plane, zero GC).
 const STEER_DIRS = 12;
@@ -62,79 +62,6 @@ export function getCurrentDefenseZ(world) {
   return 12.5;
 }
 
-// Default Map 1 tactical navigation graph (fallback if world.mapDef omits it).
-const DEFAULT_NAV_NODES = [
-  { x: -7.5, z: -26.0 },  // 0 north-west ave
-  { x: 0.0, z: -26.0 },   // 1 north center ave
-  { x: 7.5, z: -26.0 },   // 2 north-east ave
-  { x: -12.5, z: -12.0 }, // 3 b-nw SE corner
-  { x: 0.0, z: -12.0 },   // 4 upper cross center
-  { x: 12.5, z: -12.0 },  // 5 b-ne SW corner
-  { x: -27.5, z: -7.5 },  // 6 west street north
-  { x: -15.5, z: -4.5 },  // 7 west mouth
-  { x: -27.5, z: 6.5 },   // 8 west street south
-  { x: -12.0, z: 5.5 },   // 9 west-central cross
-  { x: 0.0, z: 2.5 },     // 10 central intersection
-  { x: 12.0, z: 5.5 },    // 11 east-central cross
-  { x: 24.5, z: -7.5 },   // 12 east street north
-  { x: 26.5, z: 6.0 },    // 13 east street south (near east civ spawn)
-  { x: -14.5, z: 13.5 },  // 14 SW flank north
-  { x: -14.0, z: 21.5 },  // 15 SW pocket / generator approach
-  { x: 0.0, z: 12.5 },    // 16 mid defense line center
-  { x: 15.5, z: 12.5 },   // 17 SE flank north
-  { x: 13.0, z: 22.0 },   // 18 SE pocket / FOB approach
-  { x: 0.0, z: 24.5 },    // 19 bridge funnel
-];
-
-const DEFAULT_NAV_RAW_EDGES = [
-  [0, 1], [1, 2],
-  [0, 3], [0, 4], [1, 4], [2, 4], [2, 5],
-  [3, 4], [4, 5],
-  [3, 7], [3, 9], [4, 10], [5, 11],
-  [6, 7], [6, 8], [7, 8], [7, 9], [8, 9],
-  [9, 10], [10, 11],
-  [5, 12], [12, 13], [11, 12], [11, 13],
-  [9, 14], [9, 16], [10, 16], [11, 16], [11, 17],
-  [14, 15], [14, 16], [15, 19],
-  [16, 17], [16, 18], [16, 19],
-  [17, 18], [18, 19],
-  [13, 17],
-];
-
-// Dynamic nav graph cache keyed by world.mapId
-let navMapId = null;
-let activeNavNodes = DEFAULT_NAV_NODES;
-let activeNavAdj = [];
-let dijkDist = new Float32Array(0);
-let dijkPrev = new Int16Array(0);
-let dijkUsed = new Uint8Array(0);
-
-function ensureNavGraph(world) {
-  const mid = world?.mapId || world?.mapDef?.id || 'encrucijada';
-  const nodes = world?.mapDef?.navNodes?.length ? world.mapDef.navNodes : DEFAULT_NAV_NODES;
-  const rawEdges = world?.mapDef?.navEdges?.length ? world.mapDef.navEdges : DEFAULT_NAV_RAW_EDGES;
-  if (navMapId === mid && activeNavNodes === nodes && activeNavAdj.length === nodes.length) return;
-  navMapId = mid;
-  activeNavNodes = nodes;
-  activeNavAdj = Array.from({ length: nodes.length }, () => []);
-  if (dijkDist.length < nodes.length) {
-    dijkDist = new Float32Array(nodes.length);
-    dijkPrev = new Int16Array(nodes.length);
-    dijkUsed = new Uint8Array(nodes.length);
-  }
-  for (let i = 0; i < rawEdges.length; i++) {
-    const pair = rawEdges[i];
-    const a = pair[0];
-    const b = pair[1];
-    if (a < 0 || b < 0 || a >= nodes.length || b >= nodes.length) continue;
-    const na = nodes[a];
-    const nb = nodes[b];
-    if (!hasLineOfSight(world, na.x, na.z, nb.x, nb.z)) continue;
-    const cost = Math.hypot(nb.x - na.x, nb.z - na.z);
-    activeNavAdj[a].push({ to: b, cost });
-    activeNavAdj[b].push({ to: a, cost });
-  }
-}
 
 // Reusable fixed buffers for top candidate sorting in pickTacticalTarget (zero GC).
 const TOP_K = 8;
@@ -512,7 +439,7 @@ function updateFocusTarget(world, bb) {
         : world.soldiers.find((s) => s.alive && !s.downed && !s.pinnedBy && !s.isElevated);
       if (caller) {
         const key = (bestZ.pinningSoldierId || bestZ.pouncing)
-          ? (BARKS.pounced?.length ? 'pounced' : 'downed')
+          ? (bestZ.pinningSoldierId ? 'freeAlly' : 'incomingLeap')
           : bestZ.type === 'amalgam'
             ? 'amalgam'
             : (bestZ.type === 'charger' ? 'charger' : 'focusFire');
@@ -751,12 +678,12 @@ export function commitIncomingDamage(bb, zm, dmg) {
 }
 
 export function tryContextualBark(world, s, key, tone, ttl, priority, bb, minGlobalGap = 2.6) {
-  if (!s || !s.alive || s.downed || s.pinnedBy || s.barkCooldown > 0) return false;
+  if (!s || !s.alive || s.downed || s.pinnedBy || (priority<4 && s.barkCooldown>0)) return false;
   const lines = BARKS[key];
   if (!lines || lines.length === 0) return false;
   const lastG = bb ? bb.lastGlobalBark : -99;
   if (priority < 4 && (world.time - lastG) < minGlobalGap) return false;
-  pushBubble(world, s, pick(lines), tone, ttl, priority);
+  if (!pushBubble(world, s, lines, tone, ttl, priority)) return false;
   s.barkCooldown = priority >= 3 ? 6.5 : 8.5;
   if (bb) bb.lastGlobalBark = world.time;
   return true;
@@ -1685,7 +1612,7 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
         bestNeedAlly.z,
         'support',
         null,
-        { key: BARKS.resupplyAlly?.length ? 'resupplyAlly' : 'supply', tone: 'cyan', prio: 2 }
+        { key: 'takeAmmo', tone: 'cyan', prio: 2 }
       );
     }
   }
@@ -1833,19 +1760,12 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
   if (!shouldApply) return;
 
   // Release old turret / ally-resupply claim if switching away
-  if (curOrder?.type === 'reloadTurret' && bestOrder?.type !== 'reloadTurret') {
-    for (let i = 0; i < world.turrets.length; i++) {
-      const t = world.turrets[i];
-      if (t.id === curOrder.targetId && t.reloadingBy === s.id) t.reloadingBy = null;
-    }
-    s.carryingCrate = false;
-  }
-  if (curOrder?.type === 'resupplyAlly' && bestOrder?.type !== 'resupplyAlly') {
-    if (bb.claims.resupplyAllies.get(curOrder.targetId) === s.id) {
+  if ((curOrder?.type === 'reloadTurret' || curOrder?.type === 'resupplyAlly') &&
+      (bestOrder?.type !== curOrder.type || bestOrder.targetId !== curOrder.targetId)) {
+    if (curOrder.type === 'resupplyAlly' && bb.claims.resupplyAllies.get(curOrder.targetId) === s.id) {
       bb.claims.resupplyAllies.delete(curOrder.targetId);
     }
-    s.ammoResupplyTargetId = null;
-    s.carryingCrate = false;
+    cancelDelivery(world,s);
   }
 
   // Claim new turret or ally-resupply target
@@ -1907,108 +1827,21 @@ export function evaluateSoldierBrain(world, s, dt, bb) {
   }
 }
 
-function findNextWaypoint(world, sx, sz, tx, tz) {
-  ensureNavGraph(world);
-  const nodes = activeNavNodes;
-  const n = nodes.length;
-
-  let startIdx = -1;
-  let startBest = Infinity;
-  let goalIdx = -1;
-  let goalBest = Infinity;
-
-  for (let i = 0; i < n; i++) {
-    const node = nodes[i];
-    const ds = dist2(sx, sz, node.x, node.z);
-    if (ds < startBest && hasLineOfSight(world, sx, sz, node.x, node.z)) {
-      startBest = ds;
-      startIdx = i;
-    }
-    const dg = dist2(tx, tz, node.x, node.z);
-    if (dg < goalBest && hasLineOfSight(world, tx, tz, node.x, node.z)) {
-      goalBest = dg;
-      goalIdx = i;
-    }
-  }
-
-  if (startIdx < 0 || goalIdx < 0) return { x: tx, z: tz };
-  if (startIdx === goalIdx) return nodes[startIdx];
-
-  for (let i = 0; i < n; i++) {
-    dijkDist[i] = 1e9;
-    dijkPrev[i] = -1;
-    dijkUsed[i] = 0;
-  }
-  dijkDist[startIdx] = 0;
-
-  for (let iter = 0; iter < n; iter++) {
-    let u = -1;
-    let bestD = 1e9;
-    for (let i = 0; i < n; i++) {
-      if (!dijkUsed[i] && dijkDist[i] < bestD) {
-        bestD = dijkDist[i];
-        u = i;
-      }
-    }
-    if (u < 0 || u === goalIdx) break;
-    dijkUsed[u] = 1;
-    const edges = activeNavAdj[u];
-    for (let e = 0; e < edges.length; e++) {
-      const { to, cost } = edges[e];
-      if (dijkUsed[to]) continue;
-      const nd = bestD + cost;
-      if (nd < dijkDist[to]) {
-        dijkDist[to] = nd;
-        dijkPrev[to] = u;
-      }
-    }
-  }
-
-  if (dijkPrev[goalIdx] < 0) return { x: tx, z: tz };
-  let cur = goalIdx;
-  while (dijkPrev[cur] !== -1 && dijkPrev[cur] !== startIdx) {
-    cur = dijkPrev[cur];
-  }
-  // If already right on top of startIdx, advance to the next hop immediately
-  if (startBest < 2.2 * 2.2) return nodes[cur];
-  return nodes[startIdx];
-}
 
 export function steerSoldierTowards(world, s, tx, tz, speed, dt, stopRadius, sepBuckets, SEP_RES, SEP_CELL, SEP_OFFSET, sepGrid = null) {
-  if (s.isElevated) return false;
   const dxGoal = tx - s.x;
   const dzGoal = tz - s.z;
   const dGoal = Math.hypot(dxGoal, dzGoal);
-  if (!Number.isFinite(dGoal) || dGoal <= stopRadius) return false;
+  if (dGoal <= stopRadius) return false;
+  if (s.isElevated || !Number.isFinite(dGoal)) return true;
 
-  const bounds = getMapBounds(world);
-  const canalZ = Number.isFinite(bounds.canalZ) ? bounds.canalZ : 9999;
-  const bridgeHalfW = Number.isFinite(bounds.bridgeHalfW) ? bounds.bridgeHalfW : 10.2;
-
-  // Macro urban waypoint when direct line is blocked by buildings or canal edge (cached 0.35s)
-  let wx = tx;
-  let wz = tz;
-  const crossesCanal = (s.z > canalZ - 1.2 && Math.abs(s.x) > bridgeHalfW - 0.7) || (tz > canalZ - 0.8 && Math.abs(tx) > bridgeHalfW - 0.7);
-  if (crossesCanal || !hasLineOfSight(world, s.x, s.z, tx, tz)) {
-    let cached = navWpCache.get(s);
-    const goalMoved = !cached || dist2(cached.gx, cached.gz, tx, tz) > 6.25;
-    const reachedWp = cached && dist2(s.x, s.z, cached.wx, cached.wz) < 2.56;
-    if (!cached || world.time >= cached.exp || goalMoved || reachedWp) {
-      const wp = findNextWaypoint(world, s.x, s.z, tx, tz);
-      if (!cached) {
-        cached = { gx: tx, gz: tz, wx: wp.x, wz: wp.z, exp: world.time + 0.35 };
-        navWpCache.set(s, cached);
-      } else {
-        cached.gx = tx;
-        cached.gz = tz;
-        cached.wx = wp.x;
-        cached.wz = wp.z;
-        cached.exp = world.time + 0.35;
-      }
-    }
-    wx = cached.wx;
-    wz = cached.wz;
-  }
+  const nav = navigatorFor(world);
+  if (!clearPath(nav, s.x, s.z, s.x, s.z)) placeOnStreet(nav, s);
+  const wp = nextBend(nav, s, tx, tz);
+  // false means "inside interaction radius" to the logistics and rescue code.
+  if (wp === s) return true;
+  const wx = wp?.x ?? tx;
+  const wz = wp?.z ?? tz;
 
   const wdx = wx - s.x;
   const wdz = wz - s.z;
@@ -2136,56 +1969,12 @@ export function steerSoldierTowards(world, s, tx, tz, speed, dt, stopRadius, sep
     }
   }
 
-  // Danger from buildings, concrete walls, vehicles (burning cars get wide berth), tank, canal, and map boundary
+  // Geometry is already accounted for by the path. Only retain mobile hazards
+  // here so opposing avoidance vectors cannot pin a soldier to a corner.
   const tk = world.tank;
-  const checkConcrete = dGoal > 2.2 && world.barricades && world.barricades.length > 0;
-  for (let k = 0; k < STEER_DIRS; k++) {
-    const px = s.x + DIR_COS[k] * 2.05;
-    const pz = s.z + DIR_SIN[k] * 2.05;
-    if (px < bounds.minX + 1.1 || px > bounds.maxX - 1.1 || pz < bounds.minZ + 1.1 || pz > bounds.maxZ - 1.1 || (pz > canalZ - 0.6 && Math.abs(px) > bridgeHalfW - 0.4)) {
-      DANGER[k] += 1.6;
-      continue;
-    }
-    if (isInsideBuilding(world, px, pz, 0.58)) {
-      DANGER[k] += 1.5;
-      continue;
-    }
-    if (checkConcrete) {
-      const bxProbe = s.x + DIR_COS[k] * 1.45;
-      const bzProbe = s.z + DIR_SIN[k] * 1.45;
-      for (let bi = 0; bi < world.barricades.length; bi++) {
-        const b = world.barricades[bi];
-        if (!isHeavyBarricade(b) || b.hp <= 0 || b.built < 0.4) continue;
-        if (s.order?.type === 'barricade' && s.order.targetId === b.id) continue;
-        const hl = (b.length || 2.2) * 0.5;
-        const bc = Math.cos(b.angle || 0);
-        const bs = Math.sin(b.angle || 0);
-        const lx = bxProbe - b.x;
-        const lz = bzProbe - b.z;
-        const proj = clamp(lx * bc + lz * bs, -hl, hl);
-        const ddx = bxProbe - (b.x + bc * proj);
-        const ddz = bzProbe - (b.z + bs * proj);
-        if (ddx * ddx + ddz * ddz < 0.92 * 0.92) {
-          DANGER[k] += 1.35;
-          break;
-        }
-      }
-    }
-    if (tk && tk.active && s.order?.type !== 'repairTank') {
-      if (dist2(px, pz, tk.x, tk.z) < 3.1 * 3.1) {
-        DANGER[k] += 1.1;
-        continue;
-      }
-    }
-    const vxProbe = s.x + DIR_COS[k] * 1.65;
-    const vzProbe = s.z + DIR_SIN[k] * 1.65;
-    for (let vIdx = 0; vIdx < world.vehicles.length; vIdx++) {
-      const v = world.vehicles[vIdx];
-      const vr = (v._colRad ?? (v._colRad = (v.w && v.d) ? Math.min(2.35, (v.w + v.d) * 0.25) : 1.65)) + (v.burning ? 2.4 : 0.45);
-      if (dist2(vxProbe, vzProbe, v.x, v.z) < vr * vr) {
-        DANGER[k] += v.burning ? 1.85 : 1.05;
-        break;
-      }
+  if (tk?.active && s.order?.type !== 'repairTank') {
+    for (let k = 0; k < STEER_DIRS; k++) {
+      if (dist2(s.x + DIR_COS[k] * 2, s.z + DIR_SIN[k] * 2, tk.x, tk.z) < 3.1 * 3.1) DANGER[k] += 1.1;
     }
   }
 
@@ -2216,7 +2005,14 @@ export function steerSoldierTowards(world, s, tx, tz, speed, dt, stopRadius, sep
     mz = DIR_SIN[bestIdx];
   }
 
-  const step = Math.min(dGoal, speed * dt);
+  const step = Math.min(dGoal, wd, speed * dt);
+  // Keep the next corner in sight while sidestepping threats.
+  const nx = s.x + mx * step, nz = s.z + mz * step;
+  if (!clearPath(nav, s.x, s.z, nx, nz) || !clearPath(nav, nx, nz, wx, wz) ||
+      (wp && mx * dirX + mz * dirZ < .25 && bestVal > 0)) {
+    mx = dirX;
+    mz = dirZ;
+  }
   s.x += mx * step;
   s.z += mz * step;
   resolveObstaclePush(world, s, 0.45);
@@ -2287,6 +2083,10 @@ function scoreZombieCandidate(world, zm, x, z, d2, range, coneCenter, halfArc, r
     }
   }
 
+  // Solo cambia la preferencia. Conserva alcance, visibilidad, rescates y seguridad.
+  if (world.priority === 'bridge' && (zm.raider || zm.z > world.mapDef.bridgeZone.minZ - 12)) weight *= .22;
+  if (world.priority === 'ranged' && (zm.type === 'spitter' || zm.type === 'hurler' || zm.type === 'screamer')) weight *= .28;
+
   // Urgent priority against swarming rat zombies within 5.2m of a soldier or civilian
   if (zm.type === 'rat') {
     if (d < 5.2) {
@@ -2328,7 +2128,12 @@ function scoreZombieCandidate(world, zm, x, z, d2, range, coneCenter, halfArc, r
     if (bb) {
       for (let i = 0; i < bb.activeCivs.length; i++) {
         const cv = bb.activeCivs[i];
-        if (dist2(zm.x, zm.z, cv.x, cv.z) < 8.0 * 8.0) { weight *= 0.62; break; }
+        const civDist = dist2(zm.x, zm.z, cv.x, cv.z);
+        if (civDist >= 64) continue;
+        const guarding = soldier && (cv.escortId === soldier.id ||
+          (soldier.order?.targetId === cv.id && ['rescueCiv', 'escortCiv'].includes(soldier.order.type)));
+        weight *= guarding ? (civDist < 16 ? .13 : .34) : .62;
+        break;
       }
       for (let i = 0; i < bb.downedAllies.length; i++) {
         const da = bb.downedAllies[i];

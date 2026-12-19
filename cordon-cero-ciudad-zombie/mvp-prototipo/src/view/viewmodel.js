@@ -1,5 +1,6 @@
 import * as THREE from '../../vendor/three.module.js';
 import { MeshKit } from './meshKit.js';
+import { makeCrate } from './logistics.js';
 import { ink, rim, steel, dark, paint, yellow, signal, H, alongX, alongZ,
   plate, unlit, assembly, stencil, badge, flashMaterial } from './arsenalStyle.js';
 
@@ -152,10 +153,80 @@ function sideArm(k,grp) {
   return -.373;
 }
 
+// Match the drum, pilot nozzle and rail silhouettes on the tactical specialists.
+// The small fittings are baked into the same coloured mesh as the hands.
+function specialist(k, group, key) {
+  const rail = key === 'EXO', flame = key === 'PYRO';
+  const accent = rail ? 0x54f1ff : flame ? yellow : signal;
+  const body = rail ? 0x2d456d : flame ? 0xa73923 : 0x646348;
+  const end = rail ? -.94 : flame ? -.71 : -.62;
+  plate(k,ink,0,-.01,.14,.088,.09,.26,.014);
+  plate(k,body,0,0,-.07,.124,.143,.424,.016);
+  k.box(dark,0,-.114,.07,.07,.17,.078,[-.28,0,0]);
+  k.box(steel,0,.074,-.07,.095,.016,.41);
+  for (let i=0;i<8;i++) k.box(ink,-.063,.033,.075-i*.042,.006,.029,.016,[.35,0,0]);
+  for (const z of [.11,-.075,-.25]) {
+    k.cylinder(rim,-.066,-.03,z,.012,.014,alongX,6);
+    k.cylinder(ink,-.074,-.03,z,.007,.005,alongX,6);
+  }
+  if (rail) {
+    for (const y of [-.045,.058]) k.box(steel,0,y,-.602,.072,.036,.68);
+    for (const side of [-1,1]) {
+      k.box(accent,.064*side,.006,-.066,.006,.011,.384);
+      k.box(accent,.038*side,.005,-.59,.01,.024,.6);
+    }
+    for (let i=0;i<7;i++) {
+      const z=-.34-i*.086;
+      plate(k,ink,0,.008,z,.111,.154,.038,.008);
+      k.box(accent,0,.087,z,.061,.006,.016);
+    }
+    plate(k,body,0,.011,-.91,.121,.169,.092,.012);
+    k.box(accent,0,.097,-.922,.069,.008,.021);
+    optic(k,group,true);
+  } else if (flame) {
+    k.cylinder(ink,0,.01,-.47,.049,.46,alongZ);
+    k.cylinder(0x9e2619,0,-.126,-.23,.081,.35,alongZ);
+    for (const z of [-.092,-.302]) k.cylinder(yellow,0,-.126,z,.083,.028,alongZ);
+    k.cylinder(steel,0,.01,-.58,.088,.234,alongZ,12,.79);
+    for (let i=0;i<5;i++) k.cylinder(i%2 ? ink : bronze,0,.01,-.47-i*.052,.074+.004*i,.023,alongZ);
+    for (const side of [-1,1]) {
+      k.rod(ink,[side*.056,.071,-.515],[side*.039,.067,-.742],.012,8);
+      k.oval(yellow,.04*side,.061,-.745,.016,.019,.023);
+    }
+    k.cylinder(ink,0,.123,-.034,.066,.059,alongZ,16);
+    k.cylinder(rim,0,.123,-.003,.061,.005,alongZ,16);
+    k.cylinder(0xffe6af,0,.123,.001,.052,.006,alongZ,16);
+    for(let i=0;i<11;i++) {
+      const a=i*.38-.36;
+      k.box(i<3 ? signal : dark,.043*Math.cos(a),.123+.043*Math.sin(a),.005,.014,.004,.003,[0,0,a]);
+    }
+    k.rod(signal,[0,.123,.006],[.027,.149,.006],.0035,6);
+    k.rod(dark,[-.066,-.025,-.003],[-.134,-.163,.086],.021,8);
+    k.rod(steel,[-.068,-.025,-.003],[-.087,-.064,.024],.026,8);
+  } else {
+    k.cylinder(ink,0,.01,-.42,.07,.39,alongZ);
+    k.cylinder(steel,0,.01,-.558,.091,.14,alongZ);
+    for(const z of [-.521,-.59]) k.cylinder(signal,0,.01,z,.094,.018,alongZ);
+    k.cylinder(ink,0,-.149,-.111,.138,.236,alongX,14);
+    k.cylinder(body,-.114,-.149,-.111,.127,.043,alongX,14);
+    k.cylinder(signal,-.138,-.149,-.111,.091,.012,alongX,14);
+    k.cylinder(steel,-.145,-.149,-.111,.077,.014,alongX,14);
+    k.box(dark,0,.106,-.083,.112,.061,.198);
+    for (let i=0;i<6;i++) k.box(i%2 ? signal : ink,0,.14,-.146+i*.023,.081,.01,.018);
+    k.box(ink,0,.1,-.482,.028,.058,.044);
+    k.box(yellow,0,.125,-.458,.018,.02,.008);
+  }
+  badge(group,stencil(key,rail ? 'RIEL' : flame ? 'IGNICIÓN' : 'FRAG',2.4,rail ? '#7df9ff' : '#ffbf4a'),.085,.036,-.065,-.026,.018,-H);
+  return end;
+}
+
 function weapon(key) {
   const group = new THREE.Group(), k = new MeshKit();
+  group.name = key;
   const pistol=key==='compact';
-  const muzzle = pistol?sideArm(k,group):longGun(k,group,key==='mg',key==='dmr');
+  const special = key === 'HVY' || key === 'PYRO' || key === 'EXO';
+  const muzzle = special ? specialist(k,group,key) :
+    pistol ? sideArm(k,group) : longGun(k,group,key==='mg',key==='dmr');
   grip(k,pistol);
   group.add(assembly(k,false));
   group.rotation.set(pistol ? .047 : .008,pistol ? .214 : .153,pistol ? .053 : .015);
@@ -164,11 +235,85 @@ function weapon(key) {
   return {group,muzzle};
 }
 
+function makeHandProp(kind) {
+  const k = new MeshKit();
+  const raised = kind === 'guard';
+  k.rod(fabric,[-.14,-.27,.14],[-.045,-.061,.031],.068,9,.78);
+  k.rod(ink,[-.052,-.08,.04],[-.027,-.058,.026],.059,9,.91);
+  k.oval(leather,0,-.015,0,.066,.075,.04);
+  k.oval(steel,-.013,-.009,.025,.048,.048,.017);
+  for (let i=0;i<4;i++) {
+    const x = -.05 + i*.027;
+    const tip = (raised ? .12 : .067) - Math.abs(1.7-i)*.015;
+    k.rod(leather,[x,.018,0],[x,tip,raised ? -.022 : -.048],.016,7,.85);
+    k.oval(dark,x,.039,.012,.014,.017,.007);
+  }
+  k.rod(leather,[.035,-.028,.002],[.078,.044,-.04],.019,7);
+  if (kind === 'radio') {
+    plate(k,ink,.028,.052,-.04,.115,.222,.082,.01);
+    k.cylinder(steel,.054,.17,-.04,.017,.04,null,8);
+    k.cylinder(ink,-.006,.232,-.04,.007,.16,null,8);
+    k.box(0x71e0cd,.028,.119,.003,.088,.035,.008);
+    for (let i=0;i<7;i++) k.box(i === 0 ? yellow : steel,.031,.083-i*.009,.005,.081,.005,.006);
+  } else if (kind === 'work') {
+    k.rod(steel,[.006,-.043,-.044],[.025,.17,-.048],.021,8);
+    for (const sign of [-1,1]) {
+      k.rod(rim,[.025,.15,-.048],[.025+sign*.043,.18,-.048],.019,6);
+      k.rod(steel,[.025+sign*.043,.18,-.048],[.025+sign*.038,.227,-.048],.018,6,.72);
+    }
+    k.rod(yellow,[.012,.059,-.045],[.017,.09,-.045],.024,7);
+  }
+  return assembly(k,false);
+}
+
+// Keep props in a second group so a soldier can put down the gun without
+// losing the crate, calling radio or hands fighting off a pouncing zombie.
+export function updateFpvProps(view, s, action, phase, struggle) {
+  const kind = s.pinnedBy ? 'guard' : action === 'work' || action === 'radio' ? action :
+    !action && s.carryingCrate && !(s.muzzleTimer > 0) ? 'crate' : '';
+  const props = view.fpvProps;
+  props.visible = Boolean(kind);
+  if (!kind) return;
+  if (view.fpvPropKind !== kind) {
+    props.clear();
+    let set = view.propKits.get(kind);
+    if (!set) {
+      if (kind === 'crate') set = [makeCrate(true)];
+      else {
+        const left = makeHandProp(kind);
+        set = kind === 'guard' ? [left,left.clone()] : [left];
+        if (set[1]) set[1].scale.x = -1;
+      }
+      view.propKits.set(kind,set);
+    }
+    props.add(...set);
+    view.fpvPropKind = kind;
+  }
+  const [left,right] = props.children;
+  if (kind === 'guard') {
+    left.position.set(-.204,-.146+.052*struggle,-.423-.047*struggle);
+    left.rotation.set(-.15,.42,-.33-struggle*.12);
+    right.position.set(.204,-.142-.045*struggle,-.427+.038*struggle);
+    right.rotation.set(-.2,-.44,.32-struggle*.14);
+  } else if (kind === 'crate') {
+    left.position.set(-.22,-.372+.008*Math.sin(phase),-.58);
+    left.rotation.set(.16,.42,.04);
+  } else {
+    const angle = kind === 'work' ? Math.sin(view.world.time*7)*.4 : 0;
+    left.position.set(-.224,-.22+.023*angle,-.43);
+    left.rotation.set(-.2,.37,angle-.12);
+  }
+}
+
 export function buildViewmodel(view) {
   const container=view.fpvViewGroup=new THREE.Group();
   const pivot=view.fpvGunPivot=new THREE.Group();
   pivot.position.set(.24,-.22,-.44);
   view.weaponKits=new Map();
+  view.propKits=new Map();
+  view.fpvProps=new THREE.Group();
+  view.fpvProps.visible=false;
+  view.camera.add(view.fpvProps);
   view.fpvFlashSprite=new THREE.Sprite(flashMaterial());
   view.fpvFlashSprite.visible=false;
   container.add(pivot);
@@ -178,13 +323,16 @@ export function buildViewmodel(view) {
 }
 
 export function syncWeaponVariant(view,role) {
-  const key=role==='MG'?'mg':role==='TAC'?'dmr':role==='ING'||role==='MED'?'compact':'rifle';
+  const key = role === 'HVY' || role === 'PYRO' || role === 'EXO' ? role :
+    role === 'MG' ? 'mg' : role === 'TAC' || role === 'SNP' ? 'dmr' :
+    role === 'ING' || role === 'MED' ? 'compact' : 'rifle';
   if(!view.weaponKits.has(key)) view.weaponKits.set(key,weapon(key));
   const {group,muzzle}=view.weaponKits.get(key);
   if(view.fpvGunPivot.children[0]===group) return;
   view.fpvGunPivot.clear();
   view.fpvGunPivot.add(group);
   group.add(view.fpvFlashSprite);
+  view.fpvFlashSprite.material.color.setHex(key === 'EXO' ? 0x5cfaff : key === 'PYRO' ? 0xff932d : 0xffffff);
   view.fpvFlashSprite.position.set(0,.012,muzzle-.053);
-  view.fpvFlashSprite.scale.setScalar(key === 'mg' ? .54 : key === 'compact' ? .255 : .39);
+  view.fpvFlashSprite.scale.setScalar(key === 'mg' || key === 'HVY' ? .54 : key === 'compact' ? .255 : .39);
 }

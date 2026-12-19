@@ -1,8 +1,8 @@
 # Créditos y licencias de modelos 3D — CORDÓN CERO
 
-La edición **Cartoon táctico** carga 14 modelos de la biblioteca original. Usa Civilian, los cinco objetos urbanos AC, FirstAidKit, PropaneTank, Sign_Stop y TrafficLight, y ocho vehículos de Kenney. El archivo comprimido incluye estos 14 modelos. Los demás permanecen como referencias históricas en el proyecto fuente.
+La edición **Cartoon táctico** carga 14 modelos de la biblioteca original. Incluye Civilian, cinco objetos urbanos (AC, FirstAidKit, PropaneTank, Sign_Stop y TrafficLight) y ocho vehículos de Kenney. El archivo comprimido incluye estos 14 modelos. Los demás permanecen como referencias históricas en el proyecto fuente.
 
-La escuadra, las siete variantes de infectados, la torreta, las armas, el helicóptero, las fortificaciones, las cajas, el puerto y los detalles de la calle se construyen en los módulos de `src/view/`. Los vehículos se han personalizado con cristales, rótulos, accesorios y señales luminosas. El listado histórico de atribuciones se conserva a continuación.
+La escuadra, las once variantes de infectados, la torreta, las armas, el helicóptero, las fortificaciones, las cajas, el puerto y los detalles de la calle se construyen en los módulos de `src/view/`. Los vehículos se han personalizado con cristales, rótulos, accesorios y señales luminosas. El listado histórico de atribuciones se conserva a continuación.
 
 ## Ilustración y rotulación
 

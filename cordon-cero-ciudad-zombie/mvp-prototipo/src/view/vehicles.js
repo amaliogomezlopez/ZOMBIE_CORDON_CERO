@@ -604,6 +604,8 @@ export function createBusMesh(v = {}) {
 // Allied armored tank ("CENTAURO-1"). Local forward is +X, yaw = -tank.angle.
 export function buildTank(view) {
   const grp = new THREE.Group();
+  // Match the projected track width and muzzle offsets used by the simulation.
+  grp.scale.set(.72,.9,.72);
   grp.name = 'CENTAURO-1';
   const hull = new THREE.Group();
   grp.add(hull);
@@ -846,13 +848,14 @@ export function updateTankMesh(view, mesh, tank, dt = 0.016) {
   mesh.grp.position.set(x,y,z);
   mesh.grp.rotation.y = -angle;
   mesh.turret.rotation.y = -(turretAngle - angle);
+  mesh.mg.rotation.y = -((tank.mgAngle ?? turretAngle) - turretAngle);
 
   // Recoil kick on 120mm cannon barrel.
   const recoil = Math.min(1,Math.max(0,tank.barrelRecoil ?? tank.recoil ?? 0));
   mesh.barrel.position.x = mesh.barrelBaseX - recoil * 0.62;
 
   // Muzzle flashes.
-  const flash = Math.min(1,Math.max(0,tank.muzzleFlash ?? tank.flash ?? 0));
+  const flash = Math.min(1,Math.max(0,(tank.muzzleTimer || 0)/.16));
   mesh.flashSprite.visible = flash > 0.01;
   if(mesh.flashSprite.visible) {
     const s = 2.1 + flash * 2.2;
@@ -860,7 +863,7 @@ export function updateTankMesh(view, mesh, tank, dt = 0.016) {
     mesh.flashSprite.material.opacity = Math.min(1,0.4 + flash * 0.8);
     mesh.flashSprite.material.rotation = (mesh.bobTime * 17.3) % (Math.PI * 2);
   }
-  const mgFlash = Math.min(1,Math.max(0,tank.mgFlash ?? 0));
+  const mgFlash = Math.min(1,Math.max(0,(tank.mgMuzzleTimer || 0)/.06));
   mesh.mgFlash.visible = mgFlash > 0.01;
   if(mesh.mgFlash.visible) {
     const ms = 0.85 + mgFlash * 0.85;
@@ -870,7 +873,7 @@ export function updateTankMesh(view, mesh, tank, dt = 0.016) {
   }
 
   // Subtle engine idle rumble + driving bob/tilt + firing kick tilt.
-  let speed = tank.speed;
+  let speed = tank.driveSpeed;
   if(speed === undefined) {
     if(tank.vx !== undefined || tank.vz !== undefined) {
       speed = Math.hypot(tank.vx || 0, tank.vz || 0);
@@ -891,13 +894,16 @@ export function updateTankMesh(view, mesh, tank, dt = 0.016) {
   }
 
   // Hit flash tint (and charred tone if wrecked).
-  const hit = Math.min(1,Math.max(0,tank.hitFlash || 0));
+  const hit = Math.min(1,Math.max(0,(tank.damageFlash || 0)/.2));
   if(tank.hp !== undefined && tank.hp <= 0) {
     mesh.damageMat.color.setHex(0x4a4a50);
     mesh.damageMat.emissive.setRGB(0.18 + hit * 0.4, 0.05, 0.01);
   } else {
     mesh.damageMat.color.setHex(0xffffff);
-    mesh.damageMat.emissive.setRGB(hit * 0.72, hit * 0.16, hit * 0.06);
+    // Successive bites can keep the flash active. Keep the tracks, turret and
+    // insignia legible even when the tank is completely surrounded.
+    const impact = hit * hit;
+    mesh.damageMat.emissive.setRGB(impact * 0.115, impact * 0.019, impact * 0.006);
   }
 }
 

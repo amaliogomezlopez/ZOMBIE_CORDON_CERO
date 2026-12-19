@@ -12,10 +12,12 @@ const MAX_NEAR=24;
 // Bake each joint's local-to-model transform once. One row per pose, three RGBA
 // texels per bone. The extra row makes interpolation across the loop seamless.
 function poseAtlas() {
-  const values = new Float32Array(types.length*stride*bones*12);
+  // A second bank of poses for climbing uses the same lookup and draw calls.
+  const values = new Float32Array(2*types.length*stride*bones*12);
   const transforms=Array.from({length:bones},()=>new THREE.Matrix4());
   const euler=new THREE.Euler();
-  for (const [index,type] of types.entries()) {
+  for (const [index,type] of types.concat(types).entries()) {
+    const climb = index>=types.length;
     const {width,lean,reach,gait}=strains[type];
     const crawl=type==='crawler', sprint=type==='runner', howl=type==='screamer';
     const charge=type==='charger', hurl=type==='hurler', amalgam=type==='amalgam', rat=type==='rat';
@@ -44,6 +46,22 @@ function poseAtlas() {
           const foreReach = 0.55 - 0.92 * Math.sin(phase + 1.1 + s * 0.18);
           joint(7 + side * 2, 1, 0.16, -0.005, s * 0.082, -s * 0.06, 0, foreReach);
           joint(8 + side * 2, 7 + side * 2, 0, -0.075, 0, 0, 0, 0.28 + 0.42 * bound);
+        }
+        continue;
+      }
+      if (climb) {
+        // Alternate a high reaching hand with the opposite knee. The torso
+        // rolls towards the supporting arm while the free foot pushes off.
+        joint(0,null,-.12,.73+.065*c*c,.043*sw,.055*sw,-.09*sw,.05);
+        joint(1,0,0,0,0,.11*sw,.19*sw,-.37+.08*c);
+        joint(2,1,.081,.728,0,.085*sw,-.06*c,.53-.08*c);
+        for (const side of [0,1]) {
+          const s=1-side*2, step=s*sw;
+          const hip=3+side*2, arm=7+side*2;
+          joint(hip,0,0,.014,.11*width*s,-s*.16,.07*s,.94-.79*step);
+          joint(hip+1,hip,0,-.415,0,0,0,-1.16+.58*step);
+          joint(arm,1,0,.499,.213*width*s,-s*.22,-s*.14,2.12+.69*step);
+          joint(arm+1,arm,0,-.311,0,.06*s,.1*s,.68-.47*step);
         }
         continue;
       }
@@ -253,10 +271,16 @@ export class Horde {
       const posePhase=isPinned ? ((bitePhase*1.45/TAU)%1+1)%1 : phase;
       const chargeState=z.chargeState;
       const chargeGlow=chargeState==='windup'?.45:chargeState==='charging'?.62:0;
-      const flash=Math.min(1,Math.max(z.hitFlash*8,chargeGlow));
+      const flash=Math.min(1,Math.max(z.hitFlash*8,chargeGlow,z.raider ? .55 : 0));
       const baseLunge=Math.max(Math.min(1,z.attackTimer*1.35),chargeState==='charging'?.85:0);
       const lunge=isPinned ? Math.max(baseLunge,.82+.18*Math.sin(bitePhase*1.5)) : isPouncing ? Math.max(baseLunge,.75) : baseLunge;
-      anim.setXYZW(index,base+posePhase*frames,flash,v,lunge);
+      const isRat=z.type==='rat';
+      const crossing=z.crossingVehicle;
+      const climbing=!!crossing && crossing.travelled<crossing.ascent;
+      const onRoof=crossing && !climbing && crossing.travelled<=crossing.ascent+crossing.leave-crossing.enter;
+      const climbPose=!isRat && (climbing || z.climbing);
+      const row=climbPose ? base+types.length*stride : base;
+      anim.setXYZW(index,row+posePhase*frames,flash,v,climbPose?0:lunge);
       let drawY=y, pitchZ=0, rollX=0, sx=sc, sy=sc, sz=sc;
       if(isPinned) {
         drawY-=0.34*sc;
@@ -266,6 +290,10 @@ export class Horde {
         pitchZ=-0.92;
         sx=sc*1.18;
         sy=sc*0.90;
+      } else if(crossing && !onRoof) {
+        const fall=crossing.travelled-crossing.ascent-crossing.leave+crossing.enter;
+        if(!climbing) pitchZ=-.38*Math.sin(Math.PI*fall/(crossing.end-crossing.leave));
+        else if(isRat) pitchZ=.78;
       } else if(isSlowed) {
         drawY-=0.08*sc;
         rollX=Math.sin(walkPhase)*0.10;
@@ -282,8 +310,7 @@ export class Horde {
       m.elements[15]=1;
       m.setPosition(x,drawY,zz);
       mesh.setMatrixAt(index,m);
-      const isRat=z.type==='rat';
-      const shadowY=(isRat||z.vaulting||z.leaping||isPouncing||z.state==='vault') ? .024 : (y<1.8?y+.024:.024);
+      const shadowY=onRoof ? y+.024 : (isRat||z.vaulting||z.leaping||isPouncing||z.state==='vault') ? .024 : (y<1.8?y+.024:.024);
       const shadowFade=y<1.8?Math.max(.55,1-y*.14):Math.max(.32,1-y*.14);
       const shadowW=(isRat?1.18:z.lowProfile?2.6:isPouncing?1.88:1.55)*sc*shadowFade;
       m.makeRotationY(-angle);

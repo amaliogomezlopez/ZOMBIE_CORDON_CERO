@@ -1,10 +1,13 @@
 // Smoke-test the extracted portable edition without developer injection.
 import puppeteer from 'puppeteer-core';
 import assert from 'node:assert/strict';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
+import { mkdir } from 'node:fs/promises';
 
-const base = resolve(process.argv[2] || './verify/paquete/Cordon-Cero');
+const out=new URL('../verify/',import.meta.url);
+await mkdir(out,{recursive:true});
+const base = resolve(process.argv[2] || fileURLToPath(new URL('paquete/Cordon-Cero/',out)));
 const { serve } = await import(pathToFileURL(resolve(base,'scripts/serve.mjs')));
 const { server,url } = await serve(0);
 const faults=[],media=new Set();
@@ -33,23 +36,33 @@ try {
     const api=window.__CORDON_CERO__, s=api.getScene();
     if (window.qa) throw Error('Se ha servido una página de pruebas');
     const sim=await import('./src/sim/world.js');
+    const types=Object.keys((await import('./src/config.js')).ZOMBIE_TYPES);
+    if (types.length!==11 || types.some(type=>!s.horde.byType[type])) throw Error('Falta un arquetipo de infectado');
     const frames=async n=>{while(n-->0) await new Promise(ok=>requestAnimationFrame(ok));};
     const memory=[];
     for (let n=0;n<10;n++) {
       api.retryLevel(); api.setPaused(true);
       const w=api.getWorld();
-      sim.recruitSoldier(w,'FUS',0,10);
+      if (w.phase!=='prep' || w.drones.length || w.tank.active || w.truck.active) throw Error('Reintento incompleto');
+      w.supplies=600;
+      if (!sim.recruitSoldier(w,'FUS',0,10) || !sim.deployTurret(w,4,7,4,2) ||
+          !sim.callTank(w) || !sim.callSupplyTruck(w)) throw Error('Despliegue de preparación fallido');
       sim.spawnCivilian(w,2,7);
-      sim.deployTurret(w,4,7,4,2);
-      sim.throwFlare(w,1,1);
-      sim.callAirstrike(w,1,-1);
-      sim.callSupplyTruck(w);
-      for(let i=0;i<32;i++) sim.spawnZombie(w,'walker',i%8-4,-Math.floor(i/8));
+      api.sendWave();
+      if (w.phase!=='active' || !sim.deployDrone(w,1,1) || !sim.callAirstrike(w,1,-17)) throw Error('Apoyo aéreo fallido');
+      for (let i=0;i<33;i++) sim.spawnZombie(w,types[i%types.length],i%8-4,-Math.floor(i/8));
       await frames(3);
-      if(!s.civMeshes.size || !s.truckMesh.visible || !s.flareMeshes.size) throw Error('Falta una entidad');
+      if (!s.civMeshes.size || !s.truckMesh.visible || !s.tankMesh.grp.visible ||
+          !s.droneMeshes.has(w.drones[0].id) || !s.turretMeshes.has(w.turrets.at(-1).id)) throw Error('Falta una entidad');
+      if (types.some(type=>!s.horde.byType[type].some(lod=>lod.mesh.count>0))) throw Error('Horda incompleta');
       memory.push({...s.renderer.info.memory,programs:s.renderer.info.programs.length});
     }
     api.retryLevel();
+    // At 240 Hz the nine render frames below can elapse before one 20 Hz simulation step.
+    const deadline=performance.now()+5000;
+    while (api.getWorld().time===0 && performance.now()<deadline) await frames(1);
+    const playing=api.getWorld().time>0;
+    api.setPaused(true);
     const res=[];
     for(const scale of [.85,.7,1]) {
       s.ink.scale=scale;
@@ -57,14 +70,20 @@ try {
       res.push([scale,s.ink.target.width,s.ink.target.height,s.ink.target.samples]);
     }
     const gl=s.renderer.getContext();
-    return {start:memory[2],end:memory.at(-1),models:s.models.stats.loadedCount,scales:res,
-      glError:gl.getError(),playing:api.getWorld().time>0};
+    return {start:memory[2],end:memory.at(-1),models:s.models.stats.loadedCount,scales:res,types:types.length,
+      glError:gl.getError(),contextLost:gl.isContextLost(),playing};
   });
   console.log(result,media.size,faults);
   assert.deepEqual(faults,[]);
   assert.equal(result.models,14);
   assert.equal(media.size,58);
   assert.equal(result.glError,0);
+  assert(result.playing && !result.contextLost);
+  for (const [scale,width,height,samples] of result.scales) {
+    assert.equal(width,Math.floor(1280*scale));
+    assert.equal(height,Math.floor(720*scale));
+    if (scale<1) assert.equal(samples,0);
+  }
   assert(result.end.geometries<=result.start.geometries+2 && result.end.textures<=result.start.textures+1);
 } finally {
   await browser?.close();

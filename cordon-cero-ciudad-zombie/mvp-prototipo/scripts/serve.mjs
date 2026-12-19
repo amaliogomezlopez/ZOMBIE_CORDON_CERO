@@ -20,7 +20,7 @@ export async function serve(port = 0, instrument = false) {
       if (!mime || !file.startsWith(root) || !/^(?:index\.html|styles\.css|(?:src|vendor|assets)\/)/.test(name)) throw Error();
       let bytes = await fs.readFile(file);
       if (instrument && name === 'src/main.js') {
-        bytes += '\nwindow.qa = {get w(){ return world }, scene, hud, audio, startGame, resetGame, setCameraMode, stepSimulation, retryLevelNow };';
+        bytes += '\nwindow.qa = {get w(){ return world }, get scene(){ return scene }, get tool(){ return activeTool }, hud, audio, startGame, resetGame, setCameraMode, stepSimulation, retryLevelNow };';
       }
       res.writeHead(200, { 'Content-Type':mime, 'Cache-Control':'no-cache' });
       res.end(bytes);

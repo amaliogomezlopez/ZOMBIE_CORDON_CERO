@@ -223,6 +223,62 @@ export function buildTurret(view) {
   return {grp,foot,head,barrel,statusLed,laser:beam,flashSprite,jet,recoil:0,steam:0};
 }
 
+// One permanent, instanced pile for each broken sentry. The detached feed
+// housing, scorched tripod and broken barrel remain after the particle burst.
+function wreckGeometry() {
+  const k = new MeshKit();
+  k.oval(0x211e26,.18,.021,0,1.15,.016,.79,null,10);
+  k.cylinder(ink,0,.119,0,.27,.214,null,8,.74);
+  k.cylinder(steel,0,.241,0,.133,.097,null,7);
+  for(let i=0;i<3;i++) {
+    const a=2.094*i+.18, x=.73*Math.cos(a), z=.73*Math.sin(a);
+    k.rod(ink,[0,.191,0],[x,.081,z],.081,5);
+    k.box(i===2 ? steel : 0xad6d2c,x,.074,z,.258,.135,.185,[0,-a,.14]);
+  }
+  const tilt=[.78,-.48,-.31];
+  plate(k,0x444433,.61,.233,.2,.661,.331,.459,.048,tilt);
+  k.box(ink,.555,.389,.132,.52,.064,.276,tilt);
+  for(let i=0;i<3;i++) k.box(0xd78829,.398+.134*i,.432,.088+.065*i,.07,.07,.215,[.78,-.77,-.31]);
+  k.rod(ink,[.86,.162,.13],[1.65,.079,-.26],.091,8);
+  k.rod(rim,[1.34,.116,-.111],[1.51,.101,-.19],.105,8);
+  k.rod(0x43332a,[-.17,.23,.04],[-.568,.083,.32],.04,5);
+  for(let i=0;i<15;i++) {
+    const a=i*2.39,r=.48+(i%6)*.179;
+    k.box([dark,graphite,steel,brass][i%4],.28+r*Math.cos(a),.068,r*.78*Math.sin(a),
+      .198-i*.006,.09,.092,[a*.5,a,.34]);
+  }
+  return k.geometry();
+}
+
+export function syncTurretWrecks(view,wrecks) {
+  let mesh=view.wreckMesh;
+  if (!wrecks?.length) {
+    if(mesh) mesh.visible=false;
+    return;
+  }
+  if(mesh?.visible && mesh.count===wrecks.length && mesh.userData.source===wrecks) return;
+  if(!mesh || mesh.instanceMatrix.count < wrecks.length) {
+    const capacity=Math.max(8,2**Math.ceil(Math.log2(wrecks.length)));
+    const next=new THREE.InstancedMesh(mesh?.geometry ?? wreckGeometry(),
+      mesh?.material ?? new THREE.MeshLambertMaterial({vertexColors:true}),capacity);
+    mesh?.removeFromParent();
+    mesh?.dispose();
+    mesh=view.wreckMesh=next;
+    mesh.name='Centinelas destruidas';
+    view.scene.add(mesh);
+  }
+  mesh.visible=true;
+  mesh.count=wrecks.length;
+  mesh.userData.source=wrecks;
+  const basis=new THREE.Matrix4();
+  for(let i=0;i<mesh.count;i++) {
+    const w=wrecks[i];
+    mesh.setMatrixAt(i,basis.makeRotationY(-w.angle).setPosition(w.x,0,w.z));
+  }
+  mesh.instanceMatrix.needsUpdate=true;
+  mesh.computeBoundingSphere();
+}
+
 export function updateTurret(view,m,t,dt) {
   const time=view.world.time;
   m.grp.position.set(t.x,0,t.z);

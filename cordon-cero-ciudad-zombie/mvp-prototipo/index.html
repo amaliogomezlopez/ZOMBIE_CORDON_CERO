@@ -128,10 +128,9 @@
         </svg>
         <span id="scope-hitmarker" class="fpv-hitmarker scope-hm"></span>
       </div>
-      <div class="scope-tag scope-tag-top">OPT 8.0× · MIL-DOT · PERFORANTE</div>
       <div class="scope-tag scope-tag-left">
-        <div>VIENTO: 2.1 m/s W</div>
-        <div>DAÑO: <strong>125 PERF</strong></div>
+        <div>MIL-DOT · PERFORANTE</div>
+        <div>DAÑO <strong id="scope-damage">125</strong></div>
       </div>
       <div class="scope-tag scope-tag-right">
         <div>DIST: <strong id="scope-dist" class="amber">--- m</strong></div>
@@ -140,29 +139,38 @@
     </div>
 
     <div id="fpv-muzzle-flash"></div>
+    <div id="fpv-injury"></div>
 
     <!-- Barra superior compacta FPV -->
     <div id="fpv-topbar">
       <div class="fpv-nav-group">
-        <button id="btn-fpv-prev" type="button" class="fpv-btn" title="Soldado anterior (Q / [)">←</button>
+        <button id="btn-fpv-prev" type="button" class="fpv-btn" aria-label="Soldado anterior" title="Soldado anterior (Q / [)">← Q</button>
         <div class="fpv-unit-pill">
           <span id="fpv-role-badge" class="unit-role role-fus">FUS</span>
           <strong id="fpv-unit-name">Operador</strong>
           <span id="fpv-elev-badge" class="fpv-elev hidden">AZOTEA +4.5m</span>
         </div>
-        <button id="btn-fpv-next" type="button" class="fpv-btn" title="Siguiente soldado (E / ])">→</button>
+        <button id="btn-fpv-next" type="button" class="fpv-btn" aria-label="Siguiente soldado" title="Siguiente soldado (E / ])">E →</button>
       </div>
       <div class="fpv-compass-pill">
         <span id="fpv-heading" class="mono">000° N</span>
-        <span id="fpv-lock-pill" class="fpv-hint-pill">ARRASTRAR · WASD · CLIC DISPARAR</span>
+        <span id="fpv-lock-pill" class="fpv-hint-pill">VISTA DEL SOLDADO</span>
       </div>
       <div class="fpv-nav-group">
-        <button id="btn-fpv-lock" type="button" class="fpv-btn" title="Bloquear cursor para puntería libre (L)">RATÓN LIBRE (L)</button>
+        <button id="btn-fpv-aim" type="button" class="fpv-btn" aria-pressed="false" title="Alternar entre observar y apuntar manualmente (F)">APUNTAR (F)</button>
+        <button id="btn-fpv-lock" type="button" class="fpv-btn hidden" title="Bloquear cursor para puntería libre (L)">FIJAR RATÓN (L)</button>
         <button id="btn-fpv-exit" type="button" class="fpv-btn exit" title="Volver a cámara táctica (V / ESC)">SALIR (V / ESC)</button>
       </div>
     </div>
 
     <!-- Telemetría inferior compacta FPV -->
+    <div id="fpv-feed">
+      <div id="fpv-speech" class="hidden" role="status" aria-live="polite">
+        <strong id="fpv-speaker"></strong>
+        <span id="fpv-line"></span>
+      </div>
+      <div id="fpv-action"></div>
+    </div>
     <div id="fpv-bottom">
       <div class="fpv-stat-card">
         <div class="fpv-card-row">
@@ -189,27 +197,30 @@
           <span id="fpv-ammo-max" class="mono muted">/ 120</span>
         </div>
         <div class="bar-mini bar-ammo"><div id="fpv-ammo-bar"></div></div>
-        <div class="fpv-key-hint">Clic izq: disparar · Q/E o [ / ]: cambiar · Espacio: pausa · V/ESC: salir</div>
+        <div id="fpv-key-hint" class="fpv-key-hint">Q/E cambiar · Espacio pausa · V salir</div>
       </div>
     </div>
   </div>
 
   <!-- Pantalla de inicio / Briefing -->
   <section id="title-screen" class="overlay-screen">
+    <button id="btn-settings-home" class="gear hud-btn" data-icon="gear" title="Ajustes" aria-label="Ajustes"></button>
     <div class="briefing-frame">
-      <div class="district-mark"><i></i> OPERACIÓN · SECTOR 04</div>
+      <div class="district-mark"><i></i><span id="briefing-sector">OPERACIÓN · SECTOR 04</span></div>
       <h1 class="briefing-title">Cordón <span>Cero</span></h1>
-      <p class="briefing-lead">Protege el puente y evacúa a los civiles. Resiste cinco oleadas hasta que llegue <strong>Águila-1.</strong></p>
+      <p class="briefing-lead">Defiende el puente y evacúa a los civiles durante <strong>cinco oleadas.</strong></p>
       <div class="map-selector" role="group" aria-label="Seleccionar sector de operaciones">
         <button type="button" class="map-pill active" data-map="encrucijada" aria-pressed="true">
-          <strong>Mapa 1 · Encrucijada</strong>
-          <span>2 calles, defensa 360°</span>
+          <strong>Encrucijada</strong>
+          <span>Cruce · Tres frentes</span>
         </button>
         <button type="button" class="map-pill" data-map="corredor" aria-pressed="false">
-          <strong>Mapa 2 · Avenida Larga</strong>
-          <span>retirada escalonada A→B→C</span>
+          <strong>Avenida Larga</strong>
+          <span>Repliegue · A → B → C</span>
         </button>
       </div>
+      <div id="home-modes" class="modes" role="group" aria-label="Dificultad"></div>
+      <p id="mode-hint"></p>
       <div class="briefing-actions">
         <button id="btn-start" class="btn-primary" disabled>
           <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 2l16 10L5 22z"/></svg>
@@ -225,85 +236,61 @@
     </div>
   </section>
 
-  <!-- HUD superior operativo -->
-  <header id="hud-top" class="hud-bar hidden">
-    <div class="hud-group">
-      <div class="hud-cell wave-cell">
-        <span class="cell-label">NIVEL</span>
-        <strong id="hud-wave">1 / 5</strong>
-        <span id="hud-phase" class="phase-tag">PREPARACIÓN</span>
-      </div>
-      <div class="hud-cell horde-cell" title="Infectados vivos + pendientes por aparecer">
-        <span class="cell-label">HORDA</span>
-        <strong id="hud-horde" class="mono danger-text">0</strong>
-      </div>
-      <div class="hud-cell timer-cell">
-        <span class="cell-label">TIEMPO</span>
-        <strong id="hud-timer" class="mono">00:20</strong>
-      </div>
-      <button id="btn-send-now" class="hud-btn accent" title="Lanzar siguiente horda ahora y ganar suministros">
-        Adelantar
-      </button>
+  <dialog id="settings" aria-labelledby="settings-title">
+    <div class="settings-head">
+      <h2 id="settings-title">Ajustes</h2>
+      <button id="close-settings" class="hud-btn" aria-label="Cerrar sin guardar" data-icon="close"></button>
+    </div>
+    <h3>Dificultad</h3>
+    <div id="settings-modes" class="modes" role="group" aria-label="Dificultad"></div>
+    <p id="settings-hint"></p>
+    <h3>Interfaz</h3>
+    <label><input id="show-labels" type="checkbox"> Mostrar nombres de las habilidades</label>
+    <label><input id="show-radio" type="checkbox"> Mantener la radio desplegada</label>
+    <label><input id="show-tags" type="checkbox"> Mostrar etiquetas de aliados y defensas</label>
+    <div id="settings-map">
+      <h3>Nueva partida</h3>
       <div class="map-switch" role="group" aria-label="Cambiar mapa">
-        <button type="button" class="map-mini-btn active" data-map="encrucijada" aria-pressed="true" title="Mapa 1 · Encrucijada (2 calles, defensa 360°)">M1</button>
-        <button type="button" class="map-mini-btn" data-map="corredor" aria-pressed="false" title="Mapa 2 · Avenida Larga (retirada escalonada A→B→C)">M2</button>
+        <button type="button" class="map-mini-btn" data-map="encrucijada">Encrucijada</button>
+        <button type="button" class="map-mini-btn" data-map="corredor">Avenida Larga</button>
       </div>
+      <p>Avenida Larga genera un trazado nuevo.</p>
     </div>
+    <p id="settings-warning" role="status"></p>
+    <button id="apply-settings" class="btn-primary">Guardar ajustes</button>
+  </dialog>
 
+  <header id="hud-top" class="hud-bar hidden">
+    <div class="hud-group mission">
+      <div class="wave-cell">
+        <strong id="hud-wave">1 / 5</strong>
+        <span id="hud-phase">Preparación</span>
+      </div>
+      <strong id="hud-timer" title="Tiempo de fase">00:18</strong>
+      <button id="btn-send-now" class="hud-btn accent" data-icon="skip" title="Adelantar oleada y ganar suministros" aria-label="Adelantar oleada"></button>
+    </div>
     <div class="hud-group hud-stats">
-      <div class="hud-cell stat-cell">
-        <span class="cell-label">PUENTE</span>
-        <strong id="hud-bridge" class="mono ok">100%</strong>
-      </div>
-      <div class="hud-cell stat-cell">
-        <span class="cell-label">ENERGÍA</span>
-        <strong id="hud-power" class="mono ok">RED OK</strong>
-      </div>
-      <div class="hud-cell stat-cell">
-        <span class="cell-label">SUMIN.</span>
-        <strong id="hud-supplies" class="mono amber">185</strong>
-      </div>
-      <div class="hud-cell stat-cell">
-        <span class="cell-label">CIVILES</span>
-        <strong id="hud-civs" class="mono cyan">0 / 6</strong>
-      </div>
-      <div class="hud-cell stat-cell">
-        <span class="cell-label">BAJAS</span>
-        <strong id="hud-kills" class="mono">0</strong>
-      </div>
-      <div class="hud-cell stat-cell tier-cell" title="Nivel de armamento del pelotón (NV.1–NV.5)">
-        <span class="cell-label">ARMAS</span>
-        <strong id="hud-tier" class="mono">NV.1</strong>
-      </div>
-      <div class="hud-cell stat-cell zone-cell" title="Línea defensiva activa">
-        <span class="cell-label">ZONA</span>
-        <strong id="hud-zone" class="mono cyan">CRUCE</strong>
-      </div>
-      <div class="hud-cell stat-cell">
-        <span class="cell-label">RELOJ</span>
-        <strong id="hud-clock" class="mono">20:15</strong>
-      </div>
+      <span data-icon="horde" title="Horda · Infectados vivos y pendientes"><strong id="hud-horde">0</strong></span>
+      <span data-icon="bridge" title="Integridad del puente"><strong id="hud-bridge">100%</strong></span>
+      <span data-icon="crate" title="Suministros disponibles"><strong id="hud-supplies">185</strong></span>
+      <span data-icon="people" title="Civiles evacuados · 40 suministros por rescate"><strong id="hud-civs">0 / 6</strong></span>
+      <span data-icon="power" title="Generador"><strong id="hud-power">Red</strong></span>
     </div>
-
     <div class="hud-group hud-controls">
-      <button id="btn-pause" type="button" class="hud-btn pause-btn" title="Pausar o reanudar la simulación (Espacio)">
-        PAUSA
-      </button>
-      <div class="speed-strip" role="group" aria-label="Velocidad de simulación">
-        <button data-speed="0" class="speed-btn" title="Pausa táctica (Espacio)">II</button>
-        <button data-speed="0.25" class="speed-btn" title="Cámara lenta (1)">.25x</button>
-        <button data-speed="1" class="speed-btn active" title="Normal (2)">1x</button>
-        <button data-speed="2" class="speed-btn" title="Rápido (3)">2x</button>
-        <button data-speed="3" class="speed-btn" title="Muy rápido (4)">3x</button>
+      <button id="btn-pause" type="button" class="hud-btn pause-btn" title="Pausar o reanudar (Espacio)"></button>
+      <div class="speed-strip" role="group" aria-label="Velocidad">
+        <button data-speed="0.25" class="speed-btn" title="Cámara lenta (1)">¼×</button>
+        <button data-speed="1" class="speed-btn active" title="Normal (2)">1×</button>
+        <button data-speed="2" class="speed-btn" title="Rápido (3)">2×</button>
+        <button data-speed="3" class="speed-btn" title="Muy rápido (4)">3×</button>
       </div>
-      <div class="cam-strip" role="group" aria-label="Modos de cámara">
-        <button data-cam="tactical" class="cam-btn active" title="Cámara táctica con órbita e inclinación completa (clic der: girar/inclinar · clic central: mover · Shift+arrastre: lateral/altura · rueda: zoom)">TÁCTICA</button>
-        <button data-cam="free" class="cam-btn" title="Cámara libre 360° completa desde el suelo hasta vista cenital (clic der: girar/inclinar · clic central: mover · Shift+arrastre o RePág/AvPág/[ ]: altura · rueda: zoom cercano)">LIBRE</button>
-        <button id="btn-cam-ground" type="button" class="cam-btn ground" title="Bajar cámara a ras de suelo (~1.8m)">SUELO</button>
-        <button data-cam="fpv" class="cam-btn fpv" title="Vista en 1ª persona del soldado seleccionado (V)">1ªP (V)</button>
+      <div class="cam-strip" role="group" aria-label="Cámara">
+        <button data-cam="tactical" class="cam-btn active" data-icon="map" title="Cámara táctica"></button>
+        <button data-cam="free" class="cam-btn" data-icon="orbit" title="Cámara libre · Arrastra para girar"></button>
+        <button id="btn-cam-ground" class="cam-btn" data-icon="ground" title="A ras de suelo"></button>
+        <button data-cam="fpv" class="cam-btn" data-icon="eye" title="Primera persona (V)"></button>
       </div>
-      <button id="btn-tacview" class="hud-btn" title="Visión táctica: ruido, luz y conos (Tab)">TAB</button>
-      <button id="btn-audio" class="hud-btn active" title="Alternar audio espacial por zoom">SFX</button>
+      <button id="btn-tacview" class="hud-btn" data-icon="radar" title="Visión táctica (Tab)"></button>
       <div id="volume-control" class="volume-control">
         <button id="btn-volume" type="button" class="hud-btn volume-btn" aria-haspopup="true" aria-expanded="false" aria-controls="volume-popover" title="Ajustar volumen del juego">
           <svg class="vol-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -327,11 +314,12 @@
             <button type="button" class="vol-preset-btn" data-vol-preset="0.25">25%</button>
             <button type="button" class="vol-preset-btn" data-vol-preset="0.5">50%</button>
             <button type="button" class="vol-preset-btn" data-vol-preset="1">100%</button>
-            <button id="btn-volume-mute" type="button" class="vol-mute-btn" aria-pressed="false" title="Silenciar o activar audio">MUTE</button>
+            <button id="btn-volume-mute" type="button" class="vol-mute-btn" aria-pressed="false" title="Silenciar o activar audio">Silenciar</button>
           </div>
         </div>
       </div>
-      <button id="btn-wiki" class="hud-btn" title="Guía táctica ilustrada">GUÍA</button>
+      <button id="btn-wiki" class="hud-btn" title="Guía táctica" data-icon="book"></button>
+      <button id="btn-settings" class="hud-btn gear" data-icon="gear" title="Ajustes"></button>
     </div>
   </header>
 
@@ -340,19 +328,22 @@
     <div id="pause-banner" class="hidden">
       <span class="pause-dot"></span>
       Pausa táctica
-      <span class="pause-sub">Espacio para reanudar</span>
+
     </div>
     <div id="level-banner" class="hidden"></div>
     <div id="tool-banner" class="hidden"></div>
   </div>
 
-  <!-- Registro de Radio VHF + Tracker Acústico -->
-  <aside id="radio-panel" class="hidden" aria-label="Radio VHF">
-    <div class="radio-head">
-      <span class="status-dot live"></span>
-      <span>VHF 142.8</span>
-      <span id="radar-status" class="mono">ECO: 0</span>
+  <aside id="radio-panel" class="hidden" aria-label="Radio y sector">
+    <button id="radio-toggle" class="radio-head" data-icon="radio" aria-expanded="false" title="Registro de radio e información del sector">
+      <span id="hud-mode"></span><strong id="hud-zone"></strong><span id="radar-status"></span>
+    </button>
+    <div class="intel">
+      <span>Hora <b id="hud-clock"></b></span>
+      <span>Bajas <b id="hud-kills"></b></span>
+      <span>Armas <b id="hud-tier"></b></span>
     </div>
+    <div id="raid-plan"></div>
     <ul id="radio-log"></ul>
     <div class="noise-meter">
       <span>RUIDO</span>
@@ -361,37 +352,38 @@
     </div>
   </aside>
 
-  <!-- Consola inferior: Pelotón 12+ tarjetas (6×2) con ECG + Dock táctico -->
+  <button id="raid-alert" class="hidden" data-icon="alert" title="Ver amenaza · Mina la salida o séllala durante el asalto"><span></span></button>
+  <div id="detail-tip" class="hidden" role="tooltip"></div>
   <footer id="hud-bottom" class="hidden">
     <div id="squad-strip" aria-label="Escuadra"></div>
 
     <div id="tool-dock" aria-label="Órdenes y herramientas">
       <div class="tool-grid">
-        <button data-tool="select" class="tool-btn active" title="Seleccionar y dar órdenes (Esc)">
+        <button data-tool="select" class="tool-btn active" title="Selecciona unidades y da órdenes con el botón derecho">
           <span class="tool-key">ESC</span>
           <span class="tool-name">Mando</span>
         </button>
-        <button data-tool="barricade" class="tool-btn" title="Arrastra una línea en la calle para levantar barricada (B)">
+        <button data-tool="barricade" class="tool-btn" title="Arrastra para levantar una línea de sacos. Coste por tramo">
           <span class="tool-key" id="key-barricade">B · 10</span>
-          <span class="tool-name">Barricada</span>
+          <span class="tool-name">Sacos</span>
         </button>
-        <button data-tool="concreteWall" class="tool-btn fortify" title="Levantar muro de hormigón pesado (N)">
+        <button data-tool="concreteWall" class="tool-btn fortify" title="Arrastra para levantar un muro. Coste por tramo">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 19h18l-2-6-1-7H6L5 13l-2 6z"/>
             <path d="M5 13h14M12 6v13M8 13v6M16 13v6"/>
           </svg>
           <span class="tool-key" id="key-concrete">N · 35</span>
-          <span class="tool-name">Muro H.</span>
+          <span class="tool-name">Muro</span>
         </button>
-        <button data-tool="turret" class="tool-btn" title="Colocar torreta centinela de 500 balas (T · máx 3)">
+        <button data-tool="turret" class="tool-btn" title="Coloca una centinela con 500 balas. Máximo 4">
           <span class="tool-key" id="key-turret">T · 60</span>
           <span class="tool-name">Torreta</span>
         </button>
-        <button data-tool="weld" class="tool-btn" title="Ordenar sellar metro o reparar generador/barricada (R)">
+        <button data-tool="weld" class="tool-btn" title="Sella una rejilla abierta o repara el generador y las defensas">
           <span class="tool-key">R</span>
           <span class="tool-name">Soldar</span>
         </button>
-        <button data-tool="mine" class="tool-btn danger" title="Plantar mina antipersonal explosiva en la calle (M)">
+        <button data-tool="mine" class="tool-btn danger" title="Planta tres minas de proximidad">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <ellipse cx="12" cy="16" rx="8" ry="3.5"/>
             <path d="M7 15v-2.5c0-1.4 2.2-2.5 5-2.5s5 1.1 5 2.5V15"/>
@@ -400,7 +392,7 @@
           <span class="tool-key" id="key-mine">M · 25</span>
           <span class="tool-name">Minas</span>
         </button>
-        <button data-tool="drone" class="tool-btn tech" title="Desplegar dron de ataque autónomo AVISPA (O)">
+        <button data-tool="drone" class="tool-btn tech" title="Despliega un dron de ataque. Máximo 3">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="5.5" cy="6.5" r="3"/>
             <circle cx="18.5" cy="6.5" r="3"/>
@@ -412,7 +404,7 @@
           <span class="tool-key" id="key-drone">O · 70</span>
           <span class="tool-name">Dron</span>
         </button>
-        <button data-tool="medbay" class="tool-btn med" title="Desplegar hospital de campaña para curar heridos (P)">
+        <button data-tool="medbay" class="tool-btn med" title="Cura a los heridos cercanos. Máximo 2">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3.5" y="5" width="17" height="15" rx="2"/>
             <path d="M12 9v7M8.5 12.5h7"/>
@@ -420,26 +412,30 @@
           <span class="tool-key" id="key-medbay">P · 80</span>
           <span class="tool-name">Hospital</span>
         </button>
-        <button data-tool="supply" class="tool-btn" title="Llamar camión de suministros al FOB (Shift+S · 28 s de espera)">
+        <button data-tool="supply" class="tool-btn" title="Pide tres cajas y 55 suministros. Espera de 28 s">
           <span class="tool-key">⇧S</span>
           <span class="tool-name">Convoy</span>
         </button>
-        <button data-tool="recruitSniper" class="tool-btn recruit" title="Reclutar Francotirador (SNP) en punto o nido elevado libre (K)">
+        <button data-tool="recruitSniper" class="tool-btn recruit" title="Despliega un francotirador en la calle o en un nido libre">
           <span class="tool-key" id="key-sniper">K · 85</span>
           <span class="tool-name">Franco</span>
         </button>
-        <button data-tool="recruitRifle" class="tool-btn recruit" title="Reclutar Fusilero de refuerzo (FUS) en punto elegido (J)">
+        <button data-tool="recruitRifle" class="tool-btn recruit" title="Despliega un fusilero en el punto elegido">
           <span class="tool-key" id="key-rifle">J · 55</span>
           <span class="tool-name">Refuerzo</span>
         </button>
-        <button data-tool="airstrike" class="tool-btn danger" title="Ataque de napalm táctico en un punto (G)">
+        <button data-tool="flare" class="tool-btn danger" title="Atrae infectados e ilumina 16 m durante 10 s">
+          <span class="tool-key" id="key-flare">X · 10</span>
+          <span class="tool-name">Bengala</span>
+        </button>
+        <button data-tool="airstrike" class="tool-btn danger" title="Incendia la zona elegida. Evita a aliados y civiles">
           <span class="tool-key" id="key-airstrike">G · 95</span>
           <span class="tool-name">Napalm</span>
         </button>
       </div>
-      <div class="tool-divider"></div>
+
       <div class="support-stack">
-        <button id="btn-ammo-drop" type="button" data-tool="ammoDrop" class="tool-btn ammo" title="Soltar caja de munición y granadas en el punto elegido (Y · 45)">
+        <button id="btn-ammo-drop" type="button" data-tool="ammoDrop" class="tool-btn ammo" title="Reparte munición y granadas. También recarga centinelas">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M8 7V5a1.5 1.5 0 0 1 1.5-1.5h5A1.5 1.5 0 0 1 16 5v2"/>
             <rect x="3" y="7" width="18" height="13" rx="2"/>
@@ -449,7 +445,7 @@
           <span class="tool-key" id="key-ammo">Y · 45</span>
           <span class="tool-name">Munición</span>
         </button>
-        <button id="btn-tank" type="button" data-tool="tank" class="tool-btn tank-btn" title="Desplegar o dirigir tanque pesado CENTAURO (U · 120 sum)">
+        <button id="btn-tank" type="button" data-tool="tank" class="tool-btn tank-btn" title="Despliega el tanque Centauro">
           <span class="tank-top">
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="2" y="14" width="18" height="6" rx="2.5"/>
@@ -462,13 +458,16 @@
           <span class="tank-hp-track" aria-hidden="true"><span id="tank-hp-bar"></span></span>
         </button>
       </div>
-      <div class="tool-divider"></div>
+
       <div class="stance-stack">
-        <button id="btn-order-auto" class="tool-btn stance active" title="IA autónoma total (Z)">
+        <button id="btn-priority" class="tool-btn" data-icon="focus" title="Cambia la prioridad de tiro de todo el pelotón">
+          <span class="tool-key">I</span><span class="tool-name">Libre</span>
+        </button>
+        <button id="btn-order-auto" class="tool-btn stance active" title="Devuelve el control a los soldados">
           <span class="tool-key">Z</span>
           <span class="tool-name">Auto</span>
         </button>
-        <button id="btn-order-hold" class="tool-btn stance" title="Mantener posición y cubrir arco (H)">
+        <button id="btn-order-hold" class="tool-btn stance" title="Mantén la posición y cubre el sector">
           <span class="tool-key">H</span>
           <span class="tool-name">Fijar</span>
         </button>
@@ -479,41 +478,53 @@
   <!-- Modal Wiki visual integrada -->
   <dialog id="wiki-modal" class="tac-modal" tabindex="-1">
     <div class="modal-head">
-      <h2>Guía táctica <span>Sector 04</span></h2>
+      <h2>Guía táctica <span id="guide-sector">Sector 04</span></h2>
       <button id="btn-close-wiki" class="hud-btn">Cerrar</button>
     </div>
     <div class="wiki-content">
       <section class="wiki-wide">
-        <h3>Identifica la amenaza</h3>
+        <h3>Identifica los 11 tipos de infectados</h3>
         <ul class="bestiary">
-          <li><i class="portrait" aria-hidden="true"></i><strong>Caminante</strong>Sigue el ruido y presiona en grupo.</li>
-          <li><i class="portrait" aria-hidden="true"></i><strong>Corredor</strong>Entra por los flancos y el metro.</li>
-          <li><i class="portrait" aria-hidden="true"></i><strong>Bruto</strong>Rompe los sacos. Usa explosivos.</li>
-          <li><i class="portrait" aria-hidden="true"></i><strong>Hazmat</strong>Explota al morir. Abátelo lejos.</li>
-          <li><i class="portrait" aria-hidden="true"></i><strong>Escupidor</strong>Lanza ácido desde la distancia.</li>
-          <li><i class="portrait" aria-hidden="true"></i><strong>Rastreador</strong>Avanza a ras de suelo. Ilumina su ruta.</li>
-          <li><i class="portrait" aria-hidden="true"></i><strong>Aullador</strong>Atrae corredores. Dale prioridad.</li>
+          <li data-type="walker"><i class="portrait" aria-hidden="true"></i><strong>Caminante</strong>Sigue el ruido y ataca en grupo.</li>
+          <li data-type="runner"><i class="portrait" aria-hidden="true"></i><strong>Corredor</strong>Salta los sacos y derriba soldados.</li>
+          <li data-type="brute"><i class="portrait" aria-hidden="true"></i><strong>Bruto</strong>Destroza sacos y torres. Usa minas.</li>
+          <li data-type="hazmat"><i class="portrait" aria-hidden="true"></i><strong>Hazmat</strong>Explota al morir. Abátelo lejos.</li>
+          <li data-type="spitter"><i class="portrait" aria-hidden="true"></i><strong>Escupidor</strong>Escupe ácido desde lejos.</li>
+          <li data-type="crawler"><i class="portrait" aria-hidden="true"></i><strong>Rastrero</strong>Repta y trepa a las plataformas.</li>
+          <li data-type="screamer"><i class="portrait" aria-hidden="true"></i><strong>Aullador</strong>Su grito atrae corredores.</li>
+          <li data-type="charger"><i class="portrait" aria-hidden="true"></i><strong>Embestidor</strong>Destruye torretas al embestir.</li>
+          <li data-type="hurler"><i class="portrait" aria-hidden="true"></i><strong>Lanzador</strong>Arroja escombros contra las torres.</li>
+          <li data-type="amalgam"><i class="portrait" aria-hidden="true"></i><strong>Coloso</strong>Concentra el fuego contra él.</li>
+          <li data-type="rat"><i class="portrait" aria-hidden="true"></i><strong>Ratita</strong>Corre en zigzag y salta el hormigón.</li>
         </ul>
       </section>
       <section class="wiki-block">
         <h3>Mando de escuadra</h3>
-        <p>Selecciona una unidad o pulsa <code>C</code> para reunir a las doce. Da órdenes con el botón derecho. Usa <code>Z</code> para la defensa autónoma y <code>H</code> para fijar la posición.</p>
+        <p>Elige una unidad o pulsa <code>C</code> para seleccionar a todo el pelotón. Da órdenes con el botón derecho. Usa <code>Z</code> para la defensa autónoma y <code>H</code> para fijar la posición.</p>
         <p><code>Espacio</code> pausa el combate y te deja dar órdenes. <code>1–4</code> ajustan la velocidad de 0,25× a 3×. Puedes reintentar cada oleada desde su inicio.</p>
       </section>
       <section class="wiki-block">
+        <h3>Incursiones del metro</h3>
+        <p>En Táctico y Asedio, pulsa el aviso para localizar la próxima salida. Mina la zona durante la preparación o sella la boca con <code>R</code> antes de que termine la cuenta atrás.</p>
+        <p><code>I</code> alterna la prioridad de tiro entre libre, puente y enemigos a distancia. Los corredores rojos aguantan más disparos. Con <code>X</code> lanza una bengala para atraer infectados e iluminar 16 m durante 10 s.</p>
+        <p>Los anillos en el suelo marcan impactos de ácido (verde) y escombros (rojo). Aleja al pelotón antes de que caigan.</p>
+      </section>
+      <section class="wiki-block">
         <h3>Defiende el puente</h3>
-        <p>Arrastra con <code>B</code> para construir barricadas. Coloca hasta tres torretas con <code>T</code>. Pide suministros con <code>Mayús + S</code> y ordena una recarga con el botón derecho sobre la torreta.</p>
-        <p><code>Tab</code> revela ruido y cobertura. Distrae a la horda con <code>F</code>. Usa <code>R</code> para sellar el metro y reparar el generador.</p>
+        <p>Antes de la oleada coloca hasta cuatro torretas con <code>T</code>, muros de hormigón con <code>N</code>, minas con <code>M</code> y hospitales con <code>P</code>. Protege las torretas de los hazmat y los embestidores. Un impacto directo las destruye para siempre.</p>
+        <p>Pulsa <code>B</code> y arrastra para levantar sacos incluso en combate. Usa <code>R</code> para sellar el metro o reparar el generador. <code>Tab</code> muestra el ruido, la cobertura y los nombres de colosos y embestidores. Un rombo marca un coloso y una exclamación avisa de una embestida.</p>
       </section>
       <section class="wiki-block">
         <h3>Cámara y disparo manual</h3>
         <p>Desplázate con <code>WASD</code> o el botón central, gira con el derecho y acerca la vista con la rueda. Ajusta la altura con <code>RePág</code> y <code>AvPág</code>.</p>
-        <p>Pulsa <code>V</code> o el ojo de una tarjeta. Arrastra para apuntar, dispara con clic izquierdo y pulsa <code>L</code> para bloquear el ratón. Cambia de soldado con <code>Q</code> y <code>E</code>.</p>
+        <p>Pulsa <code>V</code> o el ojo de una tarjeta para observar en primera persona. Cambia de soldado con <code>Q</code> y <code>E</code>. Si cae, puedes esperar al rescate. Pulsa <code>V</code> para salir.</p>
+        <p>Pulsa <code>F</code> para controlar el arma. Arrastra el ratón o usa <code>WASD</code> para apuntar. Dispara con clic izquierdo y fija el ratón con <code>L</code>. Pulsa <code>F</code> para volver a observar.</p>
       </section>
       <section class="wiki-block">
-        <h3>Apoyo de fuego</h3>
-        <p>Valdés y Duarte dominan la avenida desde sus plataformas. Sus rifles perforan a 38 m. Usa la mira de 8× contra aulladores y escupidores.</p>
-        <p>Recluta un francotirador con <code>K</code> o un fusilero con <code>J</code>. Elige <code>X</code> para una granada o <code>G</code> para solicitar napalm y marca el punto de impacto.</p>
+        <h3>Refuerzos y apoyo de fuego</h3>
+        <p>Recluta un fusilero con <code>J</code> o un francotirador con <code>K</code>. Pide el convoy con <code>Mayús + S</code> o suelta munición y granadas con <code>Y</code>. Para recargar una torreta, haz clic derecho sobre ella.</p>
+        <p>Con <code>U</code> despliegas el tanque Centauro. Avanza por su cuenta. Vuelve a pulsar <code>U</code> para repararlo y reabastecerlo por 120 suministros.</p>
+        <p>Durante la oleada, pulsa <code>O</code> para desplegar un dron o <code>G</code> para pedir napalm. Marca el punto con el botón izquierdo.</p>
       </section>
     </div>
   </dialog>

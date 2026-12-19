@@ -1,0 +1,18 @@
+# Stable source endings on PowerShell, Linux and macOS.
+*.js text eol=lf
+*.mjs text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.ps1 text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+# Keep large generated bundles out of source diffs.
+cordon-cero-ciudad-zombie/Cordon-Cero-*.html -diff -text linguist-generated=true
+*.glb binary
+*.webp binary
+*.jpg binary
+*.mp3 binary
+*.mp4 binary
+*.ttf binary
+*.zip binary
+*.bat text eol=crlf

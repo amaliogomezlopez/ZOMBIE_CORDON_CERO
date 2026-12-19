@@ -78,9 +78,10 @@ try {
   await shot('informe');
   await page.click('#btn-retry-level');
   await page.waitForFunction(()=>qa.w.started&&!qa.w.ended&&qa.w.bridgeHp>0);
-  await page.click('#btn-audio');
+  await page.click('#btn-volume');
+  await page.click('#btn-volume-mute');
   assert.equal(await page.evaluate(()=>qa.audio.enabled),false);
-  await page.click('#btn-audio');
+  await page.click('#btn-volume-mute');
   assert.equal(await page.evaluate(()=>qa.audio.enabled),true);
   await writeFile(out+'results.json',JSON.stringify({report,errors},null,2));
   assert.deepEqual(errors,[]);

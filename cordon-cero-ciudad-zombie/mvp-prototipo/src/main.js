@@ -1,9 +1,12 @@
-import { SIM_DT, KEY_LOCATIONS, COSTS, WAVES, TOOL_PHASE } from './config.js';
+import { SIM_DT, KEY_LOCATIONS, COSTS, WAVES } from './config.js';
+import { toolLock } from './sim/tools.js';
 import {
   createInitialWorld,
+  throwFlare,
   addBarricadeSegment,
   addConcreteWallSegment,
   deployTurret,
+  cancelDelivery,
   placeMinefield,
   deployDrone,
   deployMedbay,
@@ -20,11 +23,15 @@ import {
   pushRadio,
 } from './sim/world.js';
 import { stepSimulation } from './sim/ai.js';
+import { handsOccupied } from './sim/fpv.js';
 import { ZoomAudioEngine } from './audio/zoomAudio.js';
 import { CityScene } from './view/cityScene.js';
 import { TacticalHUD } from './view/hud.js';
 
-let world = createInitialWorld('encrucijada');
+import { bindSettings, initialDifficulty } from './view/settings.js';
+import { planRaids, leadingRaider } from './sim/difficulty.js';
+
+let world = createInitialWorld('encrucijada', null, initialDifficulty());
 const viewport = document.getElementById('viewport');
 let scene = new CityScene(viewport, world);
 const audio = new ZoomAudioEngine();
@@ -49,6 +56,19 @@ let dom = scene.renderer.domElement;
 
 const hud = new TacticalHUD({
   onStart: () => startGame(),
+  onOpenPanel: pausePanel,
+  onPriority: cyclePriority,
+  onLocate: () => {
+    const raid = world.raids[0];
+    const g = world.grates.find(g => g.id === raid?.grateId);
+    const threat = leadingRaider(world) || g;
+    if (!threat) return;
+    setCameraMode('tactical');
+    scene.camTarget.set(threat.x, 0, threat.z);
+    scene.customCamHeight = false;
+    scene.camDist = Math.max(26, scene.camDist);
+    clampCamTarget();
+  },
   onRestart: () => resetGame(),
   onRetryLevel: () => retryLevelNow(),
   onSelectMap: (mapId) => switchMapTo(mapId, null),
@@ -83,6 +103,7 @@ const hud = new TacticalHUD({
   onGroundPreset: () => activateGroundPreset(),
   onEnterFpv: (soldierId) => enterFpvForSoldier(soldierId),
   onCycleFpv: (dir) => cycleFpvSoldier(dir),
+  onToggleFpvAim: () => toggleFpvAim(),
   onTogglePointerLock: () => togglePointerLock(),
   onSelectTool: (tool) => {
     if (!isToolAllowed(tool, true)) return;
@@ -103,7 +124,7 @@ const hud = new TacticalHUD({
     const targets = getSelectedOrAll();
     for (const s of targets) {
       s.stance = stance;
-      if (stance === 'hold') s.order = null;
+      if (stance === 'hold') giveOrder(s,null);
     }
   },
   onSelectSoldier: (id, additive) => {
@@ -131,7 +152,42 @@ const hud = new TacticalHUD({
   },
 });
 
-// Prepare the ECG strips and labels before the first interactive frame.
+bindSettings(() => world, {
+  pause: pausePanel,
+  map: (map,mode) => switchMapTo(map,null,mode),
+  difficulty(id) {
+    if (world.difficulty === id) return;
+    if (world.phase !== 'prep') {
+      // Mantener la pausa del diálogo incluso si ya estaba pausado al abrirlo.
+      const speed = world.prevSpeed;
+      retryLevelNow();
+      world.prevSpeed = speed;
+      world.speed = 0;
+    }
+    world.difficulty = id;
+    world.levelCheckpoint = { ...world.levelCheckpoint, difficulty:id };
+    planRaids(world);
+    hudTime = -Infinity;
+  },
+});
+
+// El diálogo se puede cerrar con Esc. Una pausa previa sigue en vigor.
+function pausePanel(panel) {
+  keys.clear();
+  hud.setVolumePopoverOpen(false);
+  if (!world.started || world.ended || !world.speed) return;
+  const pausedWorld = world;
+  setPaused(true);
+  panel.addEventListener('close', () => {
+    if (world === pausedWorld && !world.speed && !document.hidden) setPaused(false);
+  }, { once:true });
+}
+
+function cyclePriority() {
+  world.priority = world.priority === 'auto' ? 'bridge' : world.priority === 'bridge' ? 'ranged' : 'auto';
+  hud.showLevelBanner('Prioridad · '+({auto:'Fuego libre',bridge:'Puente',ranged:'Ataques a distancia'})[world.priority],1400);
+  hudTime = -Infinity;
+}
 hud.setActiveMap?.(world.mapId);
 hud.setVolumeUI?.(audio.getVolume(), !audio.enabled);
 hud.prepare(world, scene);
@@ -148,7 +204,7 @@ function startGame() {
   hud.showLevelBanner(`${world.mapDef?.shortName || 'Sector 04'} · NIVEL 1: ${WAVES[0].name}`);
 }
 
-function switchMapTo(mapId, seed = null) {
+function switchMapTo(mapId, seed = null, difficulty = world.difficulty) {
   const safeId = mapId === 'corredor' ? 'corredor' : 'encrucijada';
   const wasStarted = Boolean(world.started);
   if (document.pointerLockElement === dom) {
@@ -165,7 +221,7 @@ function switchMapTo(mapId, seed = null) {
   keys.clear();
 
   scene.dispose?.();
-  world = createInitialWorld(safeId, seed);
+  world = createInitialWorld(safeId, seed, difficulty);
   scene = new CityScene(viewport, world);
   dom = scene.renderer.domElement;
   bindCanvasEvents(dom);
@@ -193,18 +249,12 @@ function switchMapTo(mapId, seed = null) {
 }
 
 function isToolAllowed(tool, announce = false) {
-  const rule = (TOOL_PHASE && TOOL_PHASE[tool]) || 'any';
-  const isPrep = world.phase === 'prep';
-  const isCombat = world.phase === 'active' || world.phase === 'extraction';
-  if (rule === 'prep' && !isPrep) {
-    if (announce) pushRadio(world, 'Esa fortificación solo puede desplegarse en fase de preparación.', 'amber');
-    return false;
+  const blocked = toolLock(world,tool);
+  if (announce && blocked) {
+    pushRadio(world,blocked.reason,'amber');
+    hud.showLevelBanner(blocked.reason,1300);
   }
-  if (rule === 'active' && !isCombat) {
-    if (announce) pushRadio(world, 'Esa habilidad táctica solo está disponible durante el asalto.', 'amber');
-    return false;
-  }
-  return true;
+  return !blocked;
 }
 
 function togglePause() {
@@ -240,6 +290,13 @@ function getSelectedOrAll() {
   return sel.length > 0 ? sel : world.soldiers.filter((s) => s.alive);
 }
 
+function giveOrder(s,order) {
+  cancelDelivery(world,s);
+  s.order=order;
+  s.intentGoalX=order?.x ?? null;
+  s.intentGoalZ=order?.z ?? null;
+}
+
 function getPreferredFpvSoldierId() {
   const sel = world.soldiers.find((s) => s.alive && s.selected);
   if (sel) return sel.id;
@@ -248,19 +305,20 @@ function getPreferredFpvSoldierId() {
 }
 
 function enterFpvForSoldier(soldierId) {
-  const target =
-    world.soldiers.find((s) => s.alive && s.id === soldierId) ||
-    world.soldiers.find((s) => s.alive);
+  if (!world.started || world.ended) return false;
+  const target = world.soldiers.find((s) => s.alive && s.id === soldierId);
   if (!target) {
-    setCameraMode('tactical');
+    if (!world.soldiers.some(s => s.alive)) setCameraMode('tactical');
     return false;
   }
+  releaseFpvAim();
   for (const s of world.soldiers) s.selected = s.id === target.id;
   setTool('select');
   fpvSoldierId = target.id;
   scene.setCameraMode?.('fpv', target.id);
   audio.setFpvMode?.(true);
   hud.setCameraModeUI('fpv', target.id);
+  hud.updateFpvHud(world, scene, target);
   return true;
 }
 
@@ -268,9 +326,7 @@ function setCameraMode(mode, soldierId = null) {
   if (mode === 'fpv') {
     return enterFpvForSoldier(soldierId || getPreferredFpvSoldierId());
   }
-  if (document.pointerLockElement === dom) {
-    document.exitPointerLock?.();
-  }
+  if (fpvSoldierId) releaseFpvAim();
   fpvSoldierId = null;
   const safeMode = mode === 'free' ? 'free' : 'tactical';
   scene.setCameraMode?.(safeMode, null);
@@ -286,23 +342,41 @@ function activateGroundPreset() {
 }
 
 function cycleFpvSoldier(dir) {
-  const alive = world.soldiers.filter((s) => s.alive);
-  if (alive.length === 0) {
-    setCameraMode('tactical');
-    return;
+  // Keep the roster index of the fallen soldier, even when they just died.
+  const roster = world.soldiers;
+  const start = roster.findIndex(s => s.id === fpvSoldierId);
+  for (let i = 1; i <= roster.length; i++) {
+    const next = roster[(start + dir * i + roster.length) % roster.length];
+    if (next?.alive) return enterFpvForSoldier(next.id);
   }
-  const idx = Math.max(0, alive.findIndex((s) => s.id === fpvSoldierId));
-  const next = alive[(idx + dir + alive.length) % alive.length];
-  enterFpvForSoldier(next.id);
+  setCameraMode('tactical');
+}
+
+function releaseFpvAim() {
+  world.fpvAim = null;
+  leftFpvDragging = leftFpvMoved = rightDragging = rightDragMoved = panDragging = false;
+  viewport.classList.remove('dragging');
+  keys.clear();
+  if (document.pointerLockElement === dom) document.exitPointerLock?.();
+  hudTime = -Infinity;
+}
+
+function toggleFpvAim() {
+  if (scene.cameraMode !== 'fpv' || world.ended) return;
+  if (world.fpvAim) return releaseFpvAim();
+  const s = world.soldiers.find(u => u.id === fpvSoldierId);
+  if (handsOccupied(s)) return;
+  world.fpvAim = { id: s.id, yaw: scene.fpvYaw, pitch: scene.fpvPitch };
+  hudTime = -Infinity;
 }
 
 function togglePointerLock() {
-  if (scene.cameraMode !== 'fpv') return;
+  if (scene.cameraMode !== 'fpv' || !world.fpvAim) return;
   if (document.pointerLockElement === dom) {
     document.exitPointerLock?.();
   } else {
     try {
-      dom.requestPointerLock?.();
+      dom.requestPointerLock?.()?.catch?.(() => hud.setPointerLockUI(false));
     } catch {
       // Headless o navegadores sin permiso pointerLock
     }
@@ -310,6 +384,7 @@ function togglePointerLock() {
 }
 
 document.addEventListener('pointerlockchange', () => {
+  if (document.pointerLockElement === dom && !world.fpvAim) document.exitPointerLock?.();
   hud.setPointerLockUI(document.pointerLockElement === dom);
 });
 
@@ -328,26 +403,13 @@ function adjustOrbit(dyaw, dpitch) {
 }
 
 function fireManualFpvShot() {
-  if (!world.started || world.ended || scene.cameraMode !== 'fpv' || !fpvSoldierId) return null;
-  const s = world.soldiers.find((u) => u.id === fpvSoldierId && u.alive && !u.downed);
-  if (!s) return null;
+  if (!world.started || world.ended || world.speed <= 0 ||
+      scene.cameraMode !== 'fpv' || world.fpvAim?.id !== fpvSoldierId) return null;
+  const s = world.soldiers.find((u) => u.id === fpvSoldierId);
+  if (handsOccupied(s)) return null;
   audio.unlock();
-  const aim = typeof scene.getFpvAimVector === 'function'
-    ? scene.getFpvAimVector()
-    : { dirX: Math.cos(scene.fpvYaw || s.angle || 0), dirZ: Math.sin(scene.fpvYaw || s.angle || 0), pitch: 0 };
-  const res = fireFpvShot(world, s, aim.dirX, aim.dirZ);
-  if (world.pendingEvents.length > 0) {
-    for (const ev of world.pendingEvents) audio.handleEvent(ev);
-    world.pendingEvents.length = 0;
-  }
-  if (res && res.fired) {
-    const isSniper = s.role === 'SNP';
-    if (typeof scene.fpvRecoil === 'number') {
-      scene.fpvRecoil = Math.min(1, scene.fpvRecoil + (isSniper ? 0.9 : 0.45));
-    }
-    hud.triggerFpvRecoil(isSniper, res);
-  }
-  return res;
+  const aim = scene.getFpvAimVector();
+  return fireFpvShot(world, s, aim.dirX, aim.dirZ, aim.pitch);
 }
 
 function retryLevelNow() {
@@ -426,10 +488,8 @@ window.__CORDON_CERO__ = {
 // Teclado sin conflictos entre modos
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-  if (document.getElementById('wiki-modal')?.open) {
-    if (e.key === ' ') e.preventDefault();
-    return;
-  }
+  if (hud.el.wikiModal.open || document.getElementById('settings').open || world.ended) return;
+  if (!world.started && e.target.closest('button') && (e.key==='Enter'||e.key===' ')) return;
   const k = e.key.toLowerCase();
   keys.add(k);
   if (world.started && (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'PageUp' || e.key === 'PageDown')) {
@@ -460,6 +520,7 @@ window.addEventListener('keydown', (e) => {
   if (k === '3') { world.speed = 2; return; }
   if (k === '4') { world.speed = 3; return; }
   if (k === 'v') {
+    if (e.repeat) return;
     if (scene.cameraMode === 'fpv') setCameraMode('tactical');
     else enterFpvForSoldier(getPreferredFpvSoldierId());
     return;
@@ -467,6 +528,7 @@ window.addEventListener('keydown', (e) => {
 
   // Atajos específicos cuando está en Primera Persona (FPV)
   if (scene.cameraMode === 'fpv') {
+    if (e.repeat) return;
     if (k === 'escape') {
       if (document.pointerLockElement === dom) document.exitPointerLock?.();
       else setCameraMode('tactical');
@@ -474,6 +536,8 @@ window.addEventListener('keydown', (e) => {
       cycleFpvSoldier(-1);
     } else if (k === 'e' || k === ']') {
       cycleFpvSoldier(1);
+    } else if (k === 'f') {
+      toggleFpvAim();
     } else if (k === 'l') {
       togglePointerLock();
     }
@@ -482,6 +546,8 @@ window.addEventListener('keydown', (e) => {
 
   // Atajos en cámara Táctica / Libre
   if (k === 'escape') setTool('select');
+  else if (k === 'i' && !e.repeat) cyclePriority();
+  else if (k === 'x' && isToolAllowed('flare', true)) setTool('flare');
   else if (k === 'b' && isToolAllowed('barricade', true)) setTool('barricade');
   else if (k === 'n' && isToolAllowed('concreteWall', true)) setTool('concreteWall');
   else if (k === 't' && isToolAllowed('turret', true)) setTool('turret');
@@ -493,14 +559,14 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'g' && isToolAllowed('airstrike', true)) setTool('airstrike');
   else if (k === 'k' && isToolAllowed('recruitSniper', true)) setTool('recruitSniper');
   else if (k === 'j' && isToolAllowed('recruitRifle', true)) setTool('recruitRifle');
-  else if (k === 'u') { audio.unlock(); callTank(world, false); }
-  else if (k === 's' && e.shiftKey) callSupplyTruck(world);
+  else if (k === 'u' && !e.repeat && isToolAllowed('tank',true)) { audio.unlock(); callTank(world, false); }
+  else if (k === 's' && e.shiftKey && !e.repeat && isToolAllowed('supply',true)) callSupplyTruck(world);
   else if (k === 'c') {
     for (const s of world.soldiers) s.selected = s.alive;
   } else if (k === 'z') {
     for (const s of getSelectedOrAll()) s.stance = 'auto';
   } else if (k === 'h') {
-    for (const s of getSelectedOrAll()) { s.stance = 'hold'; s.order = null; }
+    for (const s of getSelectedOrAll()) { s.stance = 'hold'; giveOrder(s,null); }
   }
 });
 
@@ -529,6 +595,7 @@ function bindCanvasEvents(el) {
 
     // Controles de ratón dentro de FPV
     if (scene.cameraMode === 'fpv') {
+      if (!world.fpvAim) return;
       if (document.pointerLockElement === dom) {
         if (e.button === 0) fireManualFpvShot();
         return;
@@ -564,10 +631,14 @@ function bindCanvasEvents(el) {
     if (!pt) return;
 
     if (e.button === 0) {
+      if (!isToolAllowed(activeTool,true)) { setTool('select'); return; }
       if (activeTool === 'barricade' || activeTool === 'concreteWall') {
         dragStart = { x: pt.x, z: pt.z };
+        dragHover = dragStart;
       } else if (activeTool === 'turret') {
         if (deployTurret(world, pt.x, pt.z, pt.x, pt.z - 5)) setTool('select');
+      } else if (activeTool === 'flare') {
+        if (throwFlare(world,pt.x,pt.z)) setTool('select');
       } else if (activeTool === 'mine') {
         if (placeMinefield(world, pt.x, pt.z)) {
           if (world.supplies < (COSTS.mine ?? 25)) setTool('select');
@@ -616,6 +687,7 @@ function bindCanvasEvents(el) {
 bindCanvasEvents(dom);
 
 window.addEventListener('mousemove', (e) => {
+  if (scene.cameraMode === 'fpv' && !world.fpvAim) return;
   // Pointer lock activo en FPV
   if (document.pointerLockElement === dom && scene.cameraMode === 'fpv') {
     const sens = world.soldiers.find((u) => u.id === fpvSoldierId)?.role === 'SNP' ? 0.0014 : 0.0030;
@@ -698,6 +770,8 @@ window.addEventListener('mousemove', (e) => {
     scene.updatePreview({ type: 'barricade', x1: dragStart.x, z1: dragStart.z, x2: pt.x, z2: pt.z, color: 0x59c8e8, height: 1.25 });
   } else if (activeTool === 'turret') {
     scene.updatePreview({ type: 'ring', x: pt.x, z: pt.z, radius: 1.8, color: 0x58e38c });
+  } else if (activeTool === 'flare') {
+    scene.updatePreview({type:'ring',x:pt.x,z:pt.z,radius:16,color:0xff6548});
   } else if (activeTool === 'mine') {
     scene.updatePreview({ type: 'ring', x: pt.x, z: pt.z, radius: 2.6, color: 0xff5a3c });
   } else if (activeTool === 'drone') {
@@ -746,12 +820,13 @@ window.addEventListener('mouseup', (e) => {
 
   panDragging = false;
 
+  if (dragStart && !isToolAllowed(activeTool,true)) { setTool('select'); return; }
   if (activeTool === 'barricade' && dragStart && dragHover) {
     const added = addBarricadeSegment(world, dragStart.x, dragStart.z, dragHover.x, dragHover.z, 0.25, true);
     if (added > 0) {
       const eng = world.soldiers.find((s) => s.alive && !s.downed && s.role === 'ING');
       const lastB = world.barricades[world.barricades.length - 1];
-      if (eng && lastB) eng.order = { type: 'barricade', targetId: lastB.id, source: 'player' };
+      if (eng && lastB) giveOrder(eng,{ type: 'barricade', targetId: lastB.id, source: 'player' });
     }
     dragStart = null;
     scene.updatePreview(null);
@@ -765,7 +840,7 @@ window.addEventListener('mouseup', (e) => {
     if (added > 0) {
       const eng = world.soldiers.find((s) => s.alive && !s.downed && s.role === 'ING');
       const lastB = world.barricades[world.barricades.length - 1];
-      if (eng && lastB) eng.order = { type: 'barricade', targetId: lastB.id, source: 'player' };
+      if (eng && lastB) giveOrder(eng,{ type: 'barricade', targetId: lastB.id, source: 'player' });
     }
     dragStart = null;
     scene.updatePreview(null);
@@ -777,22 +852,22 @@ function assignWeldOrderAt(x, z) {
   const unit =
     world.soldiers.find((s) => s.alive && !s.downed && s.selected && s.role === 'ING') ||
     world.soldiers.find((s) => s.alive && !s.downed && s.role === 'ING') ||
-    getSelectedOrAll().find((s) => !s.downed);
+    getSelectedOrAll().find((s) => !s.downed && !s.isElevated);
   if (!unit) return;
 
   const grate = world.grates.find((g) => dist(g.x, g.z, x, z) < 5.2);
   if (grate) {
-    unit.order = { type: 'weld', targetId: grate.id, source: 'player' };
+    giveOrder(unit,{ type: 'weld', targetId: grate.id, source: 'player' });
     return;
   }
   const gen = world.mapDef?.generator || KEY_LOCATIONS.generator;
   if (dist(gen.x, gen.z, x, z) < 5.2) {
-    unit.order = { type: 'power', source: 'player' };
+    giveOrder(unit,{ type: 'power', source: 'player' });
     return;
   }
   const bar = world.barricades.find((b) => dist(b.x, b.z, x, z) < 4.0);
   if (bar) {
-    unit.order = { type: 'barricade', targetId: bar.id, source: 'player' };
+    giveOrder(unit,{ type: 'barricade', targetId: bar.id, source: 'player' });
   }
 }
 
@@ -807,18 +882,19 @@ function issueSmartRightClickOrder(x, z) {
 
   const downed = world.soldiers.find((s) => s.alive && s.downed && dist(s.x, s.z, x, z) < 2.6);
   if (downed) {
-    const medic = getSelectedOrAll().find((s) => !s.downed && s.role === 'MED') || getSelectedOrAll().find((s) => !s.downed && s.id !== downed.id);
-    if (medic) medic.order = { type: 'revive', targetId: downed.id, source: 'player' };
+    const ground = getSelectedOrAll().filter(s=>!s.downed && !s.isElevated);
+    const medic = ground.find(s=>s.role==='MED') || ground[0];
+    if (medic) giveOrder(medic,{ type: 'revive', targetId: downed.id, source: 'player' });
     return;
   }
 
   const tur = world.turrets.find((t) => dist(t.x, t.z, x, z) < 2.8);
-  if (tur && tur.ammo < tur.maxAmmo * 0.9) {
-    const u = getSelectedOrAll().find((s) => !s.downed);
-    if (u) {
-      tur.reloadingBy = u.id;
+  if (tur && tur.ammo < tur.maxAmmo * 0.85) {
+    const u = getSelectedOrAll().find(s => !s.downed && !s.isElevated);
+    if (u && tur.reloadingBy!==u.id) {
       const cr = world.cratesOnGround[0];
-      u.order = { type: 'reloadTurret', targetId: tur.id, crateId: cr ? cr.id : null, source: 'player' };
+      giveOrder(u,{ type: 'reloadTurret', targetId: tur.id, crateId: cr ? cr.id : null, source: 'player' });
+      tur.reloadingBy = u.id;
     }
     return;
   }
@@ -829,11 +905,12 @@ function issueSmartRightClickOrder(x, z) {
     return;
   }
 
-  const units = getSelectedOrAll().filter((s) => !s.downed);
+  const units = getSelectedOrAll().filter((s) => !s.downed && !s.isElevated);
   units.forEach((s, i) => {
-    const col = (i % 4) - 1.5;
+    const columns = Math.min(4,units.length - Math.floor(i/4)*4);
+    const col = (i % 4) - (columns - 1) / 2;
     const row = Math.floor(i / 4);
-    s.order = { type: 'move', x: x + col * 1.9, z: z + row * 1.9, source: 'player' };
+    giveOrder(s,{ type: 'move', x: x + col * 1.9, z: z + row * 1.9, source: 'player' });
   });
 }
 
@@ -851,6 +928,7 @@ function clampCamTarget() {
 
 function updateCameraControls(dt) {
   if (scene.cameraMode === 'fpv') {
+    if (!world.fpvAim) return;
     const active = world.soldiers.find((s) => s.id === fpvSoldierId);
     const isSniper = active?.role === 'SNP';
     const turnRate = (isSniper ? 0.65 : 1.55) * dt;
@@ -921,7 +999,8 @@ function frame(ts) {
 
   if (world.started && !world.ended) {
     const fpv = scene.cameraMode === 'fpv';
-    audio.setListener(scene.camera.position, fpv ? scene.fpvYaw + Math.PI/2 : scene.camYaw, fpv);
+    // Audio's right vector follows Three's local +X, including when facing east or west.
+    audio.setListener(scene.camera.position, fpv ? scene.camera.rotation.y : scene.camYaw, fpv);
     audio.setZoom(scene.getZoomT());
     const simDt = rawDt * world.speed;
     accumulator += simDt;
@@ -936,6 +1015,10 @@ function frame(ts) {
     }
     if (world.pendingEvents.length > 0) {
       for (const ev of world.pendingEvents) {
+        if (fpvSoldierId && ev.shooterId === fpvSoldierId && (ev.type === 'shot' || ev.type === 'sniper')) {
+          ev.fpv = true;
+          hud.triggerFpvRecoil(ev.role === 'SNP', ev);
+        }
         if (ev.type === 'blood') {
           scene.burst?.blood(ev.x, ev.y ?? 1.0, ev.z, ev.dx ?? 0, ev.dz ?? 0, ev.count ?? 6, ev.scale ?? 0.65);
           continue;
@@ -951,7 +1034,7 @@ function frame(ts) {
         } else if (ev.type === 'recruit') {
           hud.buildSquadCards(world.soldiers);
         } else if (ev.type === 'towerCollapse') {
-          hud.showLevelBanner('¡TORRE DE FRANCOTIRADOR DERRIBADA!');
+          hud.showLevelBanner('Torre derribada');
           audio.handleEvent({ type: 'break', x: ev.x, z: ev.z });
           audio.handleEvent({ type: 'explosion', x: ev.x, z: ev.z, radius: 5.0 });
           continue;
@@ -983,7 +1066,7 @@ function frame(ts) {
           audio.handleEvent({ type: 'hit', x: ev.x, z: ev.z, metal: false });
           continue;
         } else if (ev.type === 'radioCall') {
-          hud.showLevelBanner('¡ATAQUE AÉREO SOLICITADO POR RADIO!');
+          hud.showLevelBanner('Apoyo en camino');
           audio.handleEvent({ type: 'radioAlert', x: ev.x, z: ev.z });
           continue;
         } else if (ev.type === 'lampFall') {
@@ -994,12 +1077,12 @@ function frame(ts) {
           audio.handleEvent({ type: 'break', x: ev.x, z: ev.z });
           continue;
         } else if (ev.type === 'allyEaten') {
-          hud.showLevelBanner('¡UN SOLDADO HA SIDO DEVORADO!');
+          hud.showLevelBanner('Soldado perdido');
           audio.handleEvent({ type: 'scream', x: ev.x, z: ev.z });
           continue;
         } else if (ev.type === 'ammoDrop') {
           scene.spawnParticle?.(ev.x, 1.2, ev.z, scene.glowSpark, 1.25, 2.0, 0.42, { opacity: 1, grow: 0.4 });
-          hud.showLevelBanner('¡CAJA DE MUNICIÓN Y GRANADAS ENTREGADA!');
+          hud.showLevelBanner('Munición entregada');
           audio.handleEvent({ type: 'deploy', x: ev.x, z: ev.z });
           continue;
         } else if (ev.type === 'fusion') {
@@ -1015,6 +1098,7 @@ function frame(ts) {
     if (scene.cameraMode === 'fpv' && fpvSoldierId) {
       const curr = world.soldiers.find((s) => s.id === fpvSoldierId);
       if (!curr || !curr.alive) cycleFpvSoldier(1);
+      else if (world.fpvAim && handsOccupied(curr)) releaseFpvAim();
     }
     // Liberar herramienta bloqueada si cambió la fase (prep <-> asalto)
     if (activeTool !== 'select' && !isToolAllowed(activeTool, false)) {
@@ -1029,6 +1113,10 @@ function frame(ts) {
     hud.previousMode = scene.cameraMode;
     hud.update(world, scene, scene.getZoomT(), fpvSoldierId);
   } else {
+    if (scene.cameraMode === 'fpv') {
+      const current = world.soldiers.find(s => s.id === fpvSoldierId);
+      if (current) hud.updateFpvHud(world, scene, current);
+    }
     hud.renderWorldOverlay(world, scene);
   }
   if (world.ended && !aarShown) {

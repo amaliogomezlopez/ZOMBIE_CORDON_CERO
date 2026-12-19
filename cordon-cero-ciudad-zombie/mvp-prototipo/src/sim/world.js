@@ -12,6 +12,7 @@ import {
   INITIAL_BARRELS,
   METRO_GRATES,
   STREET_LAMPS,
+  MARCH,
   SOLDIER_TEMPLATES,
   RECRUIT_NAMES,
   WEAPON_TIERS,
@@ -22,6 +23,10 @@ import {
   BARKS,
 } from '../config.js';
 import { getMapDef } from '../maps.js';
+import { difficultyId, pressure, waveCounts, planRaids } from './difficulty.js';
+import { speak } from './dialogue.js';
+import { handsOccupied, eyeHeight, fpvHitHeight } from './fpv.js';
+import { barricadeThickness, navigatorFor, placeOnStreet, pushOutside, vehicleFootprint, segmentInFootprint } from './navigation.js';
 
 const lastRatRadioTime = new WeakMap();
 
@@ -224,11 +229,11 @@ function makeSeedId(prefix, counter) {
 }
 
 const FALLBACK_ROLE_TEMPLATES = {
-  MED: { hp: 105, maxHp: 105, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 17, range: 16.5, speed: 4.8, spread: 0.074, noise: 0.44, rank: 2, rankTitle: 'Cabo', isVIP: false, radioOfficer: false, accuracy: 0.66 },
-  ING: { hp: 112, maxHp: 112, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 18, range: 16.5, speed: 4.5, spread: 0.078, noise: 0.5, rank: 2, rankTitle: 'Cabo', isVIP: false, radioOfficer: false, accuracy: 0.66 },
-  SGT: { hp: 135, maxHp: 135, ammo: 160, maxAmmo: 160, fireRate: 3.2, damage: 25, range: 20.5, speed: 4.3, spread: 0.052, noise: 0.64, rank: 5, rankTitle: 'Oficial', isVIP: true, radioOfficer: true, accuracy: 0.78 },
-  MG:  { hp: 125, maxHp: 125, ammo: 280, maxAmmo: 280, fireRate: 7.6, damage: 18, range: 21.5, speed: 3.6, spread: 0.105, noise: 1.0, rank: 2, rankTitle: 'Cabo', isVIP: false, radioOfficer: false, accuracy: 0.61 },
-  TAC: { hp: 108, maxHp: 108, ammo: 115, maxAmmo: 115, fireRate: 1.8, damage: 48, range: 27, speed: 4.5, spread: 0.024, noise: 0.78, rank: 4, rankTitle: 'Comms', isVIP: true, radioOfficer: true, accuracy: 0.83 },
+  MED: { hp: 105, maxHp: 105, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 17, range: 16.5, speed: MARCH.MED, spread: 0.074, noise: 0.44, rank: 2, rankTitle: 'Cabo', isVIP: false, radioOfficer: false, accuracy: 0.66 },
+  ING: { hp: 112, maxHp: 112, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 18, range: 16.5, speed: MARCH.ING, spread: 0.078, noise: 0.5, rank: 2, rankTitle: 'Cabo', isVIP: false, radioOfficer: false, accuracy: 0.66 },
+  SGT: { hp: 135, maxHp: 135, ammo: 160, maxAmmo: 160, fireRate: 3.2, damage: 25, range: 20.5, speed: MARCH.SGT, spread: 0.052, noise: 0.64, rank: 5, rankTitle: 'Oficial', isVIP: true, radioOfficer: true, accuracy: 0.78 },
+  MG:  { hp: 125, maxHp: 125, ammo: 280, maxAmmo: 280, fireRate: 7.6, damage: 18, range: 21.5, speed: MARCH.MG, spread: 0.105, noise: 1.0, rank: 2, rankTitle: 'Cabo', isVIP: false, radioOfficer: false, accuracy: 0.61 },
+  TAC: { hp: 108, maxHp: 108, ammo: 115, maxAmmo: 115, fireRate: 1.8, damage: 48, range: 27, speed: MARCH.TAC, spread: 0.024, noise: 0.78, rank: 4, rankTitle: 'Comms', isVIP: true, radioOfficer: true, accuracy: 0.83 },
 };
 
 const RECRUIT_COSTS = {
@@ -338,15 +343,19 @@ function buildSoldierObject(spec, id, weaponTier = 1) {
 
 function cloneForCheckpoint(world) {
   return {
+    difficulty: world.difficulty,
+    priority: world.priority,
     mapId: world.mapId || 'encrucijada',
     layoutSeed: world.layoutSeed ?? null,
     mapDef: world.mapDef || getMapDef(world.mapId, world.layoutSeed),
     currentZone: world.currentZone || 0,
+    time: world.time,
     supplies: world.supplies,
     bridgeHp: world.bridgeHp,
     kills: world.kills,
     civsSaved: world.civsSaved,
     civsTotal: world.civsTotal,
+    civilians: world.civilians.filter(c=>c.alive && !c.saved).map(c=>({...c,escorted:false,escortId:null})),
     barricadesBuilt: world.barricadesBuilt,
     cratesDelivered: world.cratesDelivered,
     gratesWelded: world.gratesWelded,
@@ -389,6 +398,7 @@ function cloneForCheckpoint(world) {
     }),
     barricades: world.barricades.map((b) => ({ ...b })),
     turrets: world.turrets.map((t) => ({ ...t, reloadingBy: null, targetId: null, muzzleTimer: 0 })),
+    turretWrecks: world.turretWrecks.map((w) => ({ ...w })),
     mines: (world.mines || []).map((m) => ({ ...m })),
     drones: (world.drones || []).map((d) => ({ ...d, targetId: null, muzzleTimer: 0 })),
     medbays: (world.medbays || []).map((m) => ({ ...m })),
@@ -408,11 +418,11 @@ export function saveLevelCheckpoint(world) {
   world.levelCheckpoint = cloneForCheckpoint(world);
 }
 
-export function createInitialWorld(mapId = 'encrucijada', seed = null) {
+export function createInitialWorld(mapId = 'encrucijada', seed = null, difficulty) {
   const mapDef = getMapDef(mapId, seed);
   const helipad = mapDef.helipad || KEY_LOCATIONS.helipad;
   const truckSpawn = mapDef.truckSpawn || KEY_LOCATIONS.truckSpawn;
-  const tankSpawn = mapDef.tankSpawn || { x: 7.4, z: 42 };
+  const tankSpawn = mapDef.tankSpawn || { x: 1.8, z: 42 };
   const tankGoal = mapDef.tankGoal || { x: -1, z: 6 };
   const fobDepot = mapDef.fobDepot || KEY_LOCATIONS.fobDepot;
   const mapBarrels = mapDef.barrels || INITIAL_BARRELS;
@@ -431,6 +441,8 @@ export function createInitialWorld(mapId = 'encrucijada', seed = null) {
   ];
 
   const world = {
+    difficulty: difficultyId(difficulty),
+    priority: 'auto',
     mapId: mapDef.id,
     layoutSeed: mapDef.layoutSeed ?? null,
     mapDef,
@@ -526,13 +538,14 @@ export function createInitialWorld(mapId = 'encrucijada', seed = null) {
       mgMuzzleTimer: 0,
       damageFlash: 0,
       repairBy: null,
-      speed: 3.3,
+      speed: 5.8,
     },
     civSpots: mapCivSpots.map((sp) => ({ ...sp })),
     soldiers: [],
     zombies: [],
     barricades: [],
     turrets: [],
+    turretWrecks: [],
     grenades: [],
     mines: [],
     drones: [],
@@ -661,12 +674,13 @@ export function createInitialWorld(mapId = 'encrucijada', seed = null) {
   // Primer mensaje de radio
   const intro = mapDef.radioIntro || [
     'Sector 04 en posición. Diez en la calle y dos francotiradores en altura.',
-    'ESPACIO pausa · TAB táctica · V primera persona · X granada · K franco.',
+    'ESPACIO pausa · TAB táctica · V primera persona · Y munición · K franco.',
   ];
   pushRadio(world, intro[0], 'cyan');
   if (intro[1]) pushRadio(world, intro[1], 'white');
 
   // Guardar checkpoint limpio del NIVEL 1
+  planRaids(world);
   saveLevelCheckpoint(world);
 
   // Snapshot inicial para el AAR
@@ -675,7 +689,7 @@ export function createInitialWorld(mapId = 'encrucijada', seed = null) {
 }
 
 export function switchMap(world, mapId, seed = null) {
-  const fresh = createInitialWorld(mapId, seed);
+  const fresh = createInitialWorld(mapId, seed, world?.difficulty);
   if (world && typeof world === 'object') {
     Object.assign(world, fresh);
     return world;
@@ -686,7 +700,7 @@ export function switchMap(world, mapId, seed = null) {
 export function restartCurrentLevel(world) {
   const cp = world.levelCheckpoint;
   if (!cp) {
-    const fresh = createInitialWorld(world.mapId || 'encrucijada', world.layoutSeed ?? null);
+    const fresh = createInitialWorld(world.mapId || 'encrucijada', world.layoutSeed ?? null, world.difficulty);
     fresh.started = true;
     Object.assign(world, fresh);
     return true;
@@ -697,13 +711,18 @@ export function restartCurrentLevel(world) {
   const mapDef = cp.mapDef || getMapDef(mapId, layoutSeed);
   const helipad = mapDef.helipad || KEY_LOCATIONS.helipad;
   const truckSpawn = mapDef.truckSpawn || KEY_LOCATIONS.truckSpawn;
-  const tankSpawn = mapDef.tankSpawn || { x: 7.4, z: 42 };
+  const tankSpawn = mapDef.tankSpawn || { x: 1.8, z: 42 };
   const tankGoal = mapDef.tankGoal || { x: -1, z: 6 };
 
+  world.difficulty = cp.difficulty;
+  world.priority = cp.priority;
   world.mapId = mapId;
   world.layoutSeed = mapDef.layoutSeed ?? layoutSeed;
   world.mapDef = mapDef;
   world.currentZone = cp.currentZone || 0;
+  world.time = cp.time ?? 0;
+  world.radioLog = [];
+  lastRatRadioTime.delete(world);
   world.zoneRetreatBanner = '';
   world.started = true;
   world.ended = false;
@@ -808,7 +827,7 @@ export function restartCurrentLevel(world) {
       mgMuzzleTimer: 0,
       damageFlash: 0,
       repairBy: null,
-      speed: 3.3,
+      speed: 5.8,
     };
   world.buildings = (mapDef.buildings || BUILDINGS).map((b) => ({ ...b }));
   world.civSpots = (mapDef.civSpots || world.civSpots || []).map((sp) => ({ ...sp }));
@@ -830,7 +849,7 @@ export function restartCurrentLevel(world) {
     climbable: v.climbable !== false,
   }));
 
-  // Restaurar pelotón limpio (vivos, munición llena, salud limpia, en sus puestos)
+  // Solo vuelven quienes llegaron vivos al inicio de esta oleada.
   world.soldiers = cp.soldiers.map((s, idx) => {
     const rankMeta = computeSoldierRank(s.role);
     const radioOfficer = Boolean(s.radioOfficer ?? rankMeta.radioOfficer);
@@ -871,9 +890,15 @@ export function restartCurrentLevel(world) {
       vx: 0,
       vz: 0,
       angle: -Math.PI / 2,
-      hp: s.maxHp,
-      ammo: s.maxAmmo,
-      alive: true,
+      hp: s.alive ? s.maxHp : 0,
+      ammo: s.alive ? s.maxAmmo : 0,
+      alive: s.alive,
+      lastSpeech: null,
+      lastCallOrder: null,
+      lastSpokeAt: -20,
+      barkCooldown: 0,
+      lastStandWarned: false,
+      handsBusy: false,
       downed: false,
       bleedTimer: 0,
       stress: 0.08,
@@ -898,18 +923,19 @@ export function restartCurrentLevel(world) {
       maxGrenades: s.isElevated ? 0 : (s.maxGrenades ?? 1),
       grenadeCooldown: 0,
       vaultY: 0,
-      state: s.isElevated ? 'Nido elevado' : 'Cobertura',
+      state: s.alive ? (s.isElevated ? 'Nido elevado' : 'Cobertura') : s.state,
     };
   });
 
   world.zombies = [];
-  world.civilians = [];
+  world.civilians = (cp.civilians || []).map(c=>({...c}));
   world.barricades = cp.barricades.map((b) => ({
     ...b,
     kind: b.kind || 'sandbag',
     hp: b.maxHp,
     built: Math.max(0.85, b.built),
   }));
+  world.turretWrecks = (cp.turretWrecks || []).map((w) => ({ ...w }));
   world.turrets = cp.turrets.map((t) => ({
     ...t,
     ammo: t.maxAmmo,
@@ -958,6 +984,7 @@ export function restartCurrentLevel(world) {
   world.aarFrames = [];
   world.aarTimer = 0;
 
+  planRaids(world);
   saveLevelCheckpoint(world);
   pushRadio(world, `Reintento del NIVEL ${wave.num} (${wave.name}). Pelotón y puente restablecidos.`, 'cyan');
   recordAARFrame(world);
@@ -977,46 +1004,7 @@ export function pushRadio(world, text, tone = 'white') {
   }
 }
 
-export function pushBubble(world, entity, text, tone = 'white', ttl = 2.9, priority = 1) {
-  const existing = world.bubbles.find((b) => b.entityId === entity.id);
-  if (existing) {
-    existing.text = text;
-    existing.tone = tone;
-    existing.ttl = ttl;
-    existing.priority = priority;
-    existing.x = entity.x;
-    existing.z = entity.z;
-    existing.y = (entity.y || 0) + (entity.isVehicle ? 2.8 : 2.35);
-    return;
-  }
-  if (world.bubbles.length >= 3) {
-    let worstIdx = -1;
-    let worstScore = 999;
-    for (let i = 0; i < world.bubbles.length; i++) {
-      const score = world.bubbles[i].priority * 10 + world.bubbles[i].ttl;
-      if (score < worstScore) {
-        worstScore = score;
-        worstIdx = i;
-      }
-    }
-    if (worstIdx >= 0 && priority >= world.bubbles[worstIdx].priority) {
-      world.bubbles.splice(worstIdx, 1);
-    } else {
-      return;
-    }
-  }
-  world.bubbles.push({
-    id: world.nextId++,
-    entityId: entity.id,
-    x: entity.x,
-    z: entity.z,
-    y: (entity.y || 0) + (entity.isVehicle ? 2.8 : 2.35),
-    text,
-    tone,
-    ttl,
-    priority,
-  });
-}
+export const pushBubble = speak;
 
 export function addNoise(world, x, z, amount) {
   const { halfX, halfZ } = getMapHalfs(world);
@@ -1149,7 +1137,7 @@ export function spawnRatSwarm(world, x, z, count = 5) {
       const near = world.soldiers
         .filter((s) => s.alive && !s.downed)
         .sort((a, b) => dist2(a.x, a.z, x, z) - dist2(b.x, b.z, x, z))[0];
-      if (near && BARKS.ratsBurst) pushBubble(world, near, pick(BARKS.ratsBurst), 'red', 2.8, 3);
+      if (near && BARKS.ratsBurst) pushBubble(world, near, BARKS.ratsBurst, 'red', 2.8, 3);
     }
   }
   return spawned;
@@ -1172,6 +1160,11 @@ export function killZombie(world, z, killerSoldier = null) {
     scale: z.type === 'amalgam' ? 1.1 : (z.type === 'rat' ? 0.35 : 0.72),
   });
   if (z.type === 'hazmat') {
+    // A volatile killed by the last round at point blank still strikes the sentry.
+    for (let i=world.turrets.length-1; i>=0; i--) {
+      const t=world.turrets[i];
+      if (dist2(z.x, z.z, t.x, t.z) <= 1.55 ** 2) shatterTurret(world, t, z);
+    }
     world.pendingExplosions = world.pendingExplosions || [];
     world.pendingExplosions.push({ x: z.x, z: z.z, r: 5.5, d: 105 });
     pushRadio(world, '¡Hazmat volátil detonado!', 'amber');
@@ -1232,10 +1225,47 @@ export function addConcreteWallSegment(world, x1, z1, x2, z2, built = 0.35, coun
   const added = addBarricadeSegment(world, x1, z1, x2, z2, built, countCost, 'concrete');
   if (added > 0 && countCost) {
     const near = world.soldiers.find((s) => s.alive && !s.downed && !s.isElevated);
-    if (near && BARKS.concreteBuilt) pushBubble(world, near, pick(BARKS.concreteBuilt), 'cyan', 2.4, 2);
+    if (near && BARKS.concreteBuilt) pushBubble(world, near, BARKS.concreteBuilt, 'cyan', 2.4, 2);
     pushRadio(world, `Muro de hormigón desplegado (+${added} tramo${added > 1 ? 's' : ''}).`, 'cyan');
   }
   return added;
+}
+
+// A new command, retreat or destruction can interrupt a delivery mid-route.
+// Release the old reservation and leave the physical crate at the runner's feet.
+export function cancelDelivery(world,s) {
+  if (s.order?.type==='reloadTurret') {
+    const t=world.turrets.find(t=>t.id===s.order.targetId);
+    if (t?.reloadingBy===s.id) t.reloadingBy=null;
+  }
+  if (s.carryingCrate) spawnCrate(world,s.x,s.z);
+  s.carryingCrate=false;
+  s.ammoResupplyTargetId=null;
+}
+
+// A destroyed sentry leaves the active roster permanently. Keep the wreck
+// separate from short-lived debris, so refills and repair orders cannot see it.
+export function shatterTurret(world, t, attacker) {
+  const index = world.turrets.indexOf(t);
+  if (index < 0) return false;
+  const { id, x, z } = t;
+  for (const obstacle of navigatorFor(world).obstacles) {
+    if (segmentInFootprint(obstacle, attacker.x, attacker.z, x, z, .015)) return false;
+  }
+  t.alive = false;
+  t.hp = t.ammo = t.muzzleTimer = 0;
+  t.reloadingBy = t.targetId = null;
+  world.turrets.splice(index, 1);
+  world.turretWrecks.push({ id, x, z, angle: Math.atan2(z-attacker.z, x-attacker.x), cause: attacker.type });
+  for (const s of world.soldiers) {
+    if (s.order?.type !== 'reloadTurret' || s.order.targetId !== id) continue;
+    cancelDelivery(world,s);
+    s.order = s.intentGoalX = s.intentGoalZ = null;
+  }
+  spawnDebrisBurst(world, x, z, 17, 1.17, [0x28313c, 0x929260, 0xf9ac36, 0x192331]);
+  world.cameraShake = Math.min(1, world.cameraShake + .32);
+  pushEvent(world, 'break', {id, x, z, metal:true});
+  return true;
 }
 
 export function deployTurret(world, x, z, targetX, targetZ) {
@@ -1253,6 +1283,7 @@ export function deployTurret(world, x, z, targetX, targetZ) {
     || x < bounds.minX + 1.0 || x > bounds.maxX - 1.0
     || z < bounds.minZ + 1.0 || z > Math.min(bounds.maxZ - 1.0, bounds.canalZ + 5.0)
   ) return false;
+  if (world.turretWrecks.some((w) => dist2(x,z,w.x,w.z) < 1.5 ** 2)) return false;
   world.supplies -= COSTS.turret;
   const angle = Math.atan2(targetZ - z, targetX - x);
   const t = {
@@ -1355,7 +1386,7 @@ export function deployDrone(world, x, z) {
   world.drones.push(drone);
   pushEvent(world, 'deploy', { x, z, kind: 'drone' });
   const near = world.soldiers.find((s) => s.alive && !s.downed);
-  if (near && BARKS.droneDeploy) pushBubble(world, near, pick(BARKS.droneDeploy), 'cyan', 2.4, 2);
+  if (near && BARKS.droneDeploy) pushBubble(world, near, BARKS.droneDeploy, 'cyan', 2.4, 2);
   pushRadio(world, 'Dron centinela desplegado (400 balas).', 'cyan');
   return true;
 }
@@ -1392,7 +1423,7 @@ export function deployMedbay(world, x, z) {
   world.medbays.push(mb);
   pushEvent(world, 'deploy', { x, z, kind: 'medbay' });
   const med = world.soldiers.find((s) => s.alive && !s.downed && s.role === 'MED') || world.soldiers.find((s) => s.alive && !s.downed);
-  if (med && BARKS.medbayHeal) pushBubble(world, med, pick(BARKS.medbayHeal), 'cyan', 2.6, 2);
+  if (med && BARKS.medbayHeal) pushBubble(world, med, BARKS.medbayHeal, 'cyan', 2.6, 2);
   pushRadio(world, 'Puesto médico de campaña desplegado (18 cargas).', 'cyan');
   return true;
 }
@@ -1516,7 +1547,7 @@ export function recruitSoldier(world, role = 'FUS', x = null, z = null, free = f
   if (!free) world.supplies -= cost;
   world.soldiers.push(soldier);
   pushEvent(world, 'recruit', { x: soldier.x, y: soldier.y, z: soldier.z, role: cleanRole, id: soldier.id, free });
-  pushBubble(world, soldier, pick(BARKS.recruit), 'cyan', 2.4, 2);
+  pushBubble(world, soldier, BARKS.recruit, 'cyan', 2.4, 2);
   pushRadio(
     world,
     `${roleNameMap[cleanRole] || cleanRole} desplegado: ${soldier.name}${tierSpec.tier > 1 ? ` (NV.${tierSpec.tier})` : ''}.`,
@@ -1526,6 +1557,7 @@ export function recruitSoldier(world, role = 'FUS', x = null, z = null, free = f
 }
 
 export function throwFlare(world, x, z) {
+  if (world.ended || world.phase === 'prep' || world.flares.length || !Number.isFinite(x+z) || isInsideBuilding(world,x,z,.2)) return false;
   const bounds = getMapBounds(world);
   if (world.supplies < COSTS.flare) {
     pushRadio(world, `Necesitas ${COSTS.flare} de suministro para bengala.`, 'amber');
@@ -1537,14 +1569,14 @@ export function throwFlare(world, x, z) {
     id: makeSeedId('flr', world.nextId++),
     x,
     z,
-    life: 26,
-    maxLife: 26,
-    radius: 17,
+    life: 10,
+    maxLife: 10,
+    radius: 16,
   });
   addNoise(world, x, z, 0.35);
   pushEvent(world, 'flare', { x, z });
   const tac = world.soldiers.find((s) => s.alive && !s.downed && s.role === 'TAC') || world.soldiers.find((s) => s.alive && !s.downed);
-  if (tac) pushBubble(world, tac, pick(BARKS.flare), 'amber', 2.4, 2);
+  if (tac) pushBubble(world, tac, BARKS.flare, 'amber', 2.4, 2);
   return true;
 }
 
@@ -1561,13 +1593,13 @@ export function throwGrenade(world, x, z) {
     .filter((s) => s.alive && !s.downed && !s.isElevated)
     .sort((a, b) => dist2(a.x, a.z, x, z) - dist2(b.x, b.z, x, z))[0]
     || world.soldiers.find((s) => s.alive && !s.downed);
-  if (near) pushBubble(world, near, pick(BARKS.grenade), 'amber', 2.4, 3);
+  if (near) pushBubble(world, near, BARKS.grenade, 'amber', 2.4, 3);
   pushRadio(world, '¡Detonación de fragmentación/C4 confirmada!', 'amber');
   return true;
 }
 
-export function fireFpvShot(world, soldier, dirX, dirZ) {
-  if (!soldier || !soldier.alive || soldier.downed) {
+export function fireFpvShot(world, soldier, dirX, dirZ, pitch = 0) {
+  if (!world.started || world.ended || world.speed <= 0 || handsOccupied(soldier)) {
     return { fired: false, reason: 'unavailable' };
   }
   if (soldier.fireCooldown > 0 || soldier.reloadTimer > 0) {
@@ -1576,7 +1608,7 @@ export function fireFpvShot(world, soldier, dirX, dirZ) {
   if (soldier.ammo <= 0) {
     pushEvent(world, 'dryclick', { x: soldier.x, z: soldier.z });
     if (soldier.barkCooldown <= 0) {
-      pushBubble(world, soldier, pick(BARKS.needAmmo), 'amber', 2.2, 2);
+      pushBubble(world, soldier, BARKS.needAmmo, 'amber', 2.2, 2);
       soldier.barkCooldown = 4.0;
     }
     if (soldier.isElevated) {
@@ -1606,12 +1638,14 @@ export function fireFpvShot(world, soldier, dirX, dirZ) {
   soldier.recoil = 1.25;
   soldier.muzzleTimer = 0.085;
 
-  const sy = (soldier.y || 0) + 1.5;
+  const eyeY = (soldier.y || 0) + eyeHeight(soldier);
+  const slope = Math.tan(clamp(Number.isFinite(pitch) ? pitch : 0, -1.55, 1.55));
+  const sy = Math.max(0.1, eyeY - 0.18 + slope * 0.72);
   const maxRange = soldier.range * (isSniper ? 1.32 : 1.24);
   const damage = Math.round(soldier.damage * (isSniper ? 1.55 : isTac ? 1.42 : 1.38));
 
   // Comprobar bloqueo contra edificios altos en el plano XZ
-  let wallDist = maxRange;
+  let wallDist = slope < 0 ? Math.min(maxRange, eyeY / -slope) : maxRange;
   for (const b of world.buildings) {
     const minX = b.cx - b.w * 0.5;
     const maxX = b.cx + b.w * 0.5;
@@ -1640,7 +1674,7 @@ export function fireFpvShot(world, soldier, dirX, dirZ) {
     if (proj <= 0.35 || proj > wallDist) continue;
     const perp = Math.abs(rx * dz - rz * dx);
     const hitR = (isSniper ? 0.72 : 0.92) * zm.scale + (proj < 10 ? 0.16 : 0.08);
-    if (perp <= hitR) {
+    if (perp <= hitR && fpvHitHeight(zm, eyeY, slope, proj)) {
       hits.push({ zm, proj });
     }
   }
@@ -1656,7 +1690,7 @@ export function fireFpvShot(world, soldier, dirX, dirZ) {
     const proj = rx * dx + rz * dz;
     if (proj <= 0.5 || proj > barrelDist) continue;
     const perp = Math.abs(rx * dz - rz * dx);
-    if (perp <= 0.9) {
+    if (perp <= 0.9 && eyeY + slope * proj <= 1.35) {
       hitBarrel = br;
       barrelDist = proj;
     }
@@ -1665,14 +1699,14 @@ export function fireFpvShot(world, soldier, dirX, dirZ) {
   const maxHits = soldier.pierceCount || (soldier.role === 'SNP' ? 2 : 1);
   let endX = soldier.x + dx * wallDist;
   let endZ = soldier.z + dz * wallDist;
-  let endY = isSniper ? 1.1 : 1.25;
+  let endY = Math.max(0, eyeY + slope * wallDist);
   let hitCount = 0;
   let killCount = 0;
 
   if (hitBarrel && (hits.length === 0 || barrelDist < hits[0].proj)) {
     endX = hitBarrel.x;
     endZ = hitBarrel.z;
-    endY = 0.7;
+    endY = eyeY + slope * barrelDist;
     hitBarrel.hp -= damage;
     hitCount++;
     if (hitBarrel.hp <= 0) {
@@ -1684,16 +1718,16 @@ export function fireFpvShot(world, soldier, dirX, dirZ) {
   } else if (isPyro && soldier.cone > 0) {
     endX = soldier.x + dx * Math.min(wallDist, soldier.range);
     endZ = soldier.z + dz * Math.min(wallDist, soldier.range);
-    endY = 0.9;
+    endY = Math.max(0, eyeY + slope * Math.min(wallDist, soldier.range));
     const coneCos = Math.cos(soldier.cone);
     for (const zm of world.zombies) {
       if (!zm.alive) continue;
       const rx = zm.x - soldier.x;
       const rz = zm.z - soldier.z;
       const d = Math.hypot(rx, rz);
-      if (d > soldier.range || d < 0.1) continue;
+      if (d > Math.min(soldier.range, wallDist) || d < 0.1) continue;
       const dot = (rx * dx + rz * dz) / d;
-      if (dot >= coneCos) {
+      if (dot >= coneCos && fpvHitHeight(zm, eyeY, slope, d)) {
         zm.hp -= damage;
         zm.burnTimer = Math.max(zm.burnTimer || 0, 2.8);
         zm.hitFlash = 0.18;
@@ -1713,9 +1747,9 @@ export function fireFpvShot(world, soldier, dirX, dirZ) {
       zm.hitFlash = 0.2;
       zm.x += dx * (isSniper ? 0.45 : 0.18);
       zm.z += dz * (isSniper ? 0.45 : 0.18);
-      endX = zm.x;
-      endZ = zm.z;
-      endY = zm.type === 'crawler' ? 0.35 : 1.15;
+      endX = soldier.x + dx * h.proj;
+      endZ = soldier.z + dz * h.proj;
+      endY = eyeY + slope * h.proj;
       hitCount++;
       if (zm.hp <= 0) {
         killZombie(world, zm, soldier);
@@ -1725,7 +1759,7 @@ export function fireFpvShot(world, soldier, dirX, dirZ) {
     if (isHvy && soldier.splash > 0) {
       for (const zm of world.zombies) {
         if (!zm.alive) continue;
-        const d = dist(endX, endZ, zm.x, zm.z);
+        const d = Math.hypot(endX - zm.x, endY - (zm.y || 0) - 0.85, endZ - zm.z);
         if (d > 0.1 && d <= soldier.splash) {
           zm.hp -= damage * 0.55 * (1 - d / (soldier.splash * 1.15));
           zm.hitFlash = 0.18;
@@ -1777,6 +1811,9 @@ export function fireFpvShot(world, soldier, dirX, dirZ) {
     y: soldier.y || 0,
     z: soldier.z,
     role: soldier.role,
+    shooterId: soldier.id,
+    hit: hitCount > 0,
+    kills: killCount,
     fpv: true,
   });
 
@@ -1795,6 +1832,8 @@ export function callSupplyTruck(world) {
   const truckSpawn = world.mapDef?.truckSpawn || KEY_LOCATIONS.truckSpawn;
   world.truck.active = true;
   world.truck.phase = 'in';
+  world.truck.steer = 0;
+  world.truck.blockedTime = 0;
   world.truck.x = truckSpawn.x;
   world.truck.z = truckSpawn.z;
   world.truck.hp = 160;
@@ -1830,7 +1869,7 @@ export function callTank(world, free = false) {
     return true;
   }
 
-  const tankSpawn = world.mapDef?.tankSpawn || { x: 7.4, z: 42 };
+  const tankSpawn = world.mapDef?.tankSpawn || { x: 1.8, z: 42 };
   const tankGoal = world.mapDef?.tankGoal || { x: -1, z: 6 };
   if (!free) world.supplies -= COSTS.tank;
   tank.active = true;
@@ -1839,6 +1878,10 @@ export function callTank(world, free = false) {
   tank.z = tankSpawn.z;
   tank.angle = -Math.PI / 2;
   tank.turretAngle = -Math.PI / 2;
+  tank.mgAngle = -Math.PI / 2;
+  tank.driveSpeed = 0;
+  tank.mgTargetId = null;
+  tank.lockTimer = 0;
   tank.hp = tank.maxHp;
   tank.ammo = tank.maxAmmo;
   tank.mgAmmo = tank.maxMgAmmo;
@@ -1857,7 +1900,7 @@ export function callTank(world, free = false) {
   pushEvent(world, 'tankArrived', { x: tank.x, z: tank.z });
   pushRadio(world, pick(BARKS.tankArrived), 'cyan');
   const near = world.soldiers.find((s) => s.alive && !s.downed);
-  if (near) pushBubble(world, near, pick(BARKS.tankArrived), 'cyan', 3.0, 3);
+  if (near) pushBubble(world, near, BARKS.tankArrived, 'cyan', 3.0, 3);
   return true;
 }
 
@@ -1885,7 +1928,7 @@ export function damageVehicle(world, v, dmg) {
       const near = world.soldiers
         .filter((s) => s.alive && !s.downed)
         .sort((a, b) => dist2(a.x, a.z, v.x, v.z) - dist2(b.x, b.z, v.x, v.z))[0];
-      if (near) pushBubble(world, near, pick(BARKS.carBurn), 'red', 3.0, 3);
+      if (near) pushBubble(world, near, BARKS.carBurn, 'red', 3.0, 3);
     }
   } else if (ratio < 0.35 && prevState !== 'flipped' && prevState !== 'burning') {
     v.damageState = 'flipped';
@@ -1897,7 +1940,7 @@ export function damageVehicle(world, v, dmg) {
     const near = world.soldiers
       .filter((s) => s.alive && !s.downed)
       .sort((a, b) => dist2(a.x, a.z, v.x, v.z) - dist2(b.x, b.z, v.x, v.z))[0];
-    if (near) pushBubble(world, near, pick(BARKS.carFlip), 'amber', 2.8, 2);
+    if (near) pushBubble(world, near, BARKS.carFlip, 'amber', 2.8, 2);
   } else if (ratio < 0.65 && prevState === 'intact') {
     v.damageState = 'damaged';
     spawnDebrisBurst(world, v.x, v.z, 6, 0.7, [0x3a3d42, 0x70747a]);
@@ -1952,7 +1995,7 @@ export function collapseSniperTower(world, post) {
   pushEvent(world, 'towerCollapse', { id: post.id, x: post.x, z: post.z });
   pushRadio(world, `${post.label}: ${pick(BARKS.towerCollapse)}`, 'red');
   const speaker = fallen || world.soldiers.find((s) => s.alive && !s.downed);
-  if (speaker) pushBubble(world, speaker, pick(BARKS.towerCollapse), 'red', 3.4, 3);
+  if (speaker) pushBubble(world, speaker, BARKS.towerCollapse, 'red', 3.4, 3);
   return true;
 }
 
@@ -2017,7 +2060,7 @@ export function applyLevelReinforcements(world, clearedWaveIndex) {
   pushEvent(world, 'reinforce', { waveIndex: clearedWaveIndex, roles: def.roles, tier: def.tier });
   pushRadio(world, def.msg || pick(BARKS.reinforce), 'cyan');
   const near = world.soldiers.find((s) => s.alive && !s.downed);
-  if (near) pushBubble(world, near, pick(BARKS.reinforce), 'cyan', 3.4, 3);
+  if (near) pushBubble(world, near, BARKS.reinforce, 'cyan', 3.4, 3);
   return true;
 }
 
@@ -2033,12 +2076,12 @@ export function callAirstrike(world, x, z) {
   pushCappedFire(world, { x, z, intensity: 1.35, life: 16, radius: 5.5 });
   pushRadio(world, '¡Impacto de napalm confirmado en la intersección!', 'amber');
   const sgt = world.soldiers.find((s) => s.alive && !s.downed);
-  if (sgt) pushBubble(world, sgt, pick(BARKS.airstrike), 'amber', 2.8, 3);
+  if (sgt) pushBubble(world, sgt, BARKS.airstrike, 'amber', 2.8, 3);
   return true;
 }
 
 export function callRadioAirstrike(world, callerSoldier, tx, tz) {
-  if (!world || world.ended || !callerSoldier || !callerSoldier.alive || callerSoldier.downed) return false;
+  if (!world || world.ended || !callerSoldier || !callerSoldier.alive || callerSoldier.downed || callerSoldier.pinnedBy) return false;
   if (!(callerSoldier.radioOfficer || callerSoldier.role === 'SGT' || callerSoldier.role === 'TAC')) return false;
   if ((callerSoldier.commsCooldown || 0) > 0) return false;
   if (!Number.isFinite(tx) || !Number.isFinite(tz)) return false;
@@ -2058,12 +2101,13 @@ export function callRadioAirstrike(world, callerSoldier, tx, tz) {
     damage: 240,
   });
   callerSoldier.commsCooldown = 28;
-  callerSoldier.airstrikeCallTimer = 1.6;
-  callerSoldier.airstrikeTargetX = tx;
-  callerSoldier.airstrikeTargetZ = tz;
+  // La transmisión ya ha terminado. Volver a armar el temporizador duplicaba el ataque.
+  callerSoldier.airstrikeCallTimer = 0;
+  callerSoldier.airstrikeTargetX = null;
+  callerSoldier.airstrikeTargetZ = null;
   pushEvent(world, 'radioCall', { x: callerSoldier.x, z: callerSoldier.z, tx, tz });
-  pushRadio(world, `${callerSoldier.name}: ${pick(BARKS.commsCall)}`, 'amber');
-  pushBubble(world, callerSoldier, pick(BARKS.commsCall), 'amber', 2.8, 3);
+  pushRadio(world, `${callerSoldier.name} · Apoyo confirmado. Impacto en 2,3 s.`, 'amber');
+  pushBubble(world, callerSoldier, BARKS.airstrikeIncoming, 'amber', 2.8, 3);
   return true;
 }
 
@@ -2084,12 +2128,12 @@ export function damageLamp(world, lamp, dmg, dirX = 0, dirZ = 0) {
     const near = world.soldiers
       .filter((s) => s.alive && !s.downed)
       .sort((a, b) => dist2(a.x, a.z, lamp.x, lamp.z) - dist2(b.x, b.z, lamp.x, lamp.z))[0];
-    if (near) pushBubble(world, near, pick(BARKS.lampFall), 'amber', 2.8, 2);
+    if (near) pushBubble(world, near, BARKS.lampFall, 'amber', 2.8, 2);
   }
   return true;
 }
 
-export function triggerExplosion(world, x, z, radius, damage, fire = false, eventType = 'explosion') {
+export function triggerExplosion(world, x, z, radius, damage, fire = false, eventType = 'explosion', owner = null) {
   world.explosions.push({ id: ++world.nextId, x, z, radius, age: 0, maxAge: 0.85 });
   world.cameraShake = Math.min(1.0, world.cameraShake + (radius >= 6.5 ? 0.7 : 0.48));
   addNoise(world, x, z, 1.0);
@@ -2126,7 +2170,7 @@ export function triggerExplosion(world, x, z, radius, damage, fire = false, even
       zmb.z += nz * push * 0.38;
       zmb.hitFlash = 0.22;
       if (zmb.hp <= 0) {
-        killZombie(world, zmb, null);
+        killZombie(world, zmb, owner);
       }
     }
   }
@@ -2178,7 +2222,7 @@ export function dropAmmoSupply(world, x, z) {
   spawnCrate(world, x, z);
 
   for (const s of world.soldiers) {
-    if (s.alive && !s.isElevated && dist(x, z, s.x, s.z) <= 7.8) {
+    if (s.alive && !s.downed && !s.pinnedBy && !s.isElevated && dist(x, z, s.x, s.z) <= 7.8) {
       s.ammo = s.maxAmmo;
       s.grenades = Math.min(s.maxGrenades || 1, (s.grenades || 0) + 1);
     }
@@ -2194,7 +2238,7 @@ export function dropAmmoSupply(world, x, z) {
   const near = world.soldiers
     .filter((s) => s.alive && !s.downed)
     .sort((a, b) => dist2(a.x, a.z, x, z) - dist2(b.x, b.z, x, z))[0];
-  if (near && BARKS.ammoDrop) pushBubble(world, near, pick(BARKS.ammoDrop), 'cyan', 2.8, 2);
+  if (near && BARKS.ammoDrop) pushBubble(world, near, BARKS.ammoDrop, 'cyan', 2.8, 2);
   return true;
 }
 
@@ -2207,12 +2251,15 @@ export function spawnCrate(world, x, z) {
   });
 }
 
-export function spawnZombie(world, type, x, z) {
+export function spawnZombie(world, type, x, z, raider = false) {
   if (world.zombies.length >= MAX_ZOMBIES) return;
   const spec = ZOMBIE_TYPES[type] || ZOMBIE_TYPES.walker;
+  const p = pressure(world);
+  const maxHp = Math.round(spec.hp * p.hp * (raider ? 1.75 : 1));
   const numId = world.nextId++;
   world.zombies.push({
     id: makeSeedId('z', numId),
+    raider,
     numId,
     type,
     x,
@@ -2221,9 +2268,9 @@ export function spawnZombie(world, type, x, z) {
     vx: 0,
     vz: 0,
     angle: Math.PI / 2,
-    hp: spec.hp * (0.9 + Math.random() * 0.25),
-    maxHp: spec.hp,
-    speed: spec.speed * randRange(0.88, 1.14),
+    hp: maxHp * (0.9 + Math.random() * 0.25),
+    maxHp,
+    speed: spec.speed * p.speed * randRange(0.88, 1.14),
     dmg: spec.dmg,
     bDmg: spec.bDmg,
     scale: spec.scale,
@@ -2258,11 +2305,13 @@ export function spawnZombie(world, type, x, z) {
 }
 
 export function spawnCivilian(world, x, z) {
+  const start = { x, z };
+  placeOnStreet(navigatorFor(world, 'civilian'), start);
   world.civilians.push({
     id: makeSeedId('civ', world.nextId++),
-    x,
+    x: start.x,
     y: 0,
-    z,
+    z: start.z,
     vx: 0,
     vz: 0,
     angle: Math.PI / 2,
@@ -2320,7 +2369,7 @@ export function resolveBarricadePush(world, entity, radius = 0.48, skipVaulting 
     const b = world.barricades[i];
     if (!b || b.hp <= 0) continue;
     const halfLen = (b.length || 2.2) * 0.5;
-    const halfThick = b.kind === 'bunker' ? 0.56 : (b.kind === 'concrete' ? 0.52 : 0.44);
+    const halfThick = barricadeThickness(b);
     const cos = Math.cos(b.angle || 0);
     const sin = Math.sin(b.angle || 0);
     const dx = entity.x - b.x;
@@ -2374,19 +2423,9 @@ export function resolveObstaclePush(world, entity, radius = 0.5) {
     }
   }
 
-  // Vehículos abandonados como cobertura sólida (radio ajustado a ambulancia / bomberos)
+  // The collision hull and the navigation graph must cover the same bus ends.
   for (const v of world.vehicles) {
-    const vRad = v._colRad ?? (v._colRad = (v.w && v.d) ? Math.min(2.35, (v.w + v.d) * 0.25) : 1.65);
-    const r = vRad + radius * 0.5;
-    const dx = entity.x - v.x;
-    const dz = entity.z - v.z;
-    const d2 = dx * dx + dz * dz;
-    if (d2 < r * r && d2 > 0.0001) {
-      const d = Math.sqrt(d2);
-      const push = r - d;
-      entity.x += (dx / d) * push;
-      entity.z += (dz / d) * push;
-    }
+    pushOutside(vehicleFootprint(v), entity, radius);
   }
 
   // Barricadas físicas sólidas (saltables cuando entity.vaulting o y > 0.95)
@@ -2420,8 +2459,7 @@ export function startWaveActive(world) {
   world.phaseTimer = wave.duration;
   world.waveBanner = `NIVEL ${wave.num}: ${wave.name}`;
   world.spawnQueue = [];
-  for (const [type, count] of Object.entries(wave.counts)) {
-    const scaled = Math.round(count * spawnMult);
+  for (const [type, scaled] of Object.entries(waveCounts(world))) {
     for (let i = 0; i < scaled; i++) world.spawnQueue.push(type);
   }
   world.waveTotal = world.spawnQueue.length;
@@ -2457,7 +2495,7 @@ export function startWaveActive(world) {
       }
     }
     const near = world.soldiers.find((s) => s.alive && !s.downed && s.role === 'ING') || world.soldiers.find((s) => s.alive && !s.downed);
-    if (near) pushBubble(world, near, pick(BARKS.grateOpen), 'red', 3.4, 3);
+    if (near) pushBubble(world, near, BARKS.grateOpen, 'red', 3.4, 3);
   }
 
   if (wave.blackout && !world.power.blackoutTriggered) {
@@ -2465,7 +2503,7 @@ export function startWaveActive(world) {
     world.power.online = false;
     world.power.hp = 22;
     const sgt = world.soldiers.find((s) => s.alive && !s.downed);
-    if (sgt) pushBubble(world, sgt, pick(BARKS.blackout), 'red', 3.6, 3);
+    if (sgt) pushBubble(world, sgt, BARKS.blackout, 'red', 3.6, 3);
     pushEvent(world, 'blackout', {});
   }
 
@@ -2493,7 +2531,7 @@ export function startWaveActive(world) {
     world.heli.active = true;
     pushEvent(world, 'heli', {});
     const sgt = world.soldiers.find((s) => s.alive && !s.downed);
-    if (sgt) pushBubble(world, sgt, pick(BARKS.heli), 'cyan', 3.8, 3);
+    if (sgt) pushBubble(world, sgt, BARKS.heli, 'cyan', 3.8, 3);
   }
 
   pushRadio(world, wave.radio, wave.blackout || wave.extraction ? 'red' : 'amber');

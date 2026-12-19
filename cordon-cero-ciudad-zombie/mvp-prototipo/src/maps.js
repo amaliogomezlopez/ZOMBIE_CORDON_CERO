@@ -1,3 +1,5 @@
+import { MARCH, SQUAD_ROSTER } from './config.js';
+
 // Definiciones de mapas jugables para Cordón Cero.
 // Todos los datos aquí son JSON-seguros (sin Infinity, NaN ni funciones).
 
@@ -752,16 +754,16 @@ export function generateCorridorLayout(seed = 40719) {
   const postNW = sniperPosts[0];
   const postSE = sniperPosts[1];
   const groundDefs = [
-    { id: 's1', role: 'SGT', name: 'Navarro "Muro"', hp: 135, maxHp: 135, ammo: 160, maxAmmo: 160, fireRate: 3.2, damage: 25, range: 20.5, speed: 4.3, spread: 0.052, noise: 0.64, x: -0.8, y: 0, z: -13.6 },
-    { id: 's2', role: 'FUS', name: 'Cabo Ruiz', hp: 105, maxHp: 105, ammo: 130, maxAmmo: 130, fireRate: 2.9, damage: 22, range: 19.5, speed: 4.4, spread: 0.062, noise: 0.56, x: -6.5, y: 0, z: -13.8 },
-    { id: 's3', role: 'FUS', name: 'Sold. Vega', hp: 105, maxHp: 105, ammo: 130, maxAmmo: 130, fireRate: 2.9, damage: 22, range: 19.5, speed: 4.4, spread: 0.062, noise: 0.56, x: 2.8, y: 0, z: -13.8 },
-    { id: 's4', role: 'HVY', name: 'Art. Bravo', hp: 138, maxHp: 138, ammo: 96, maxAmmo: 96, fireRate: 1.65, damage: 46, range: 15.5, speed: 3.9, spread: 0.13, noise: 0.88, splash: 2.2, x: -2.5, y: 0, z: -11.6 },
-    { id: 's5', role: 'FUS', name: 'Sold. Morales', hp: 105, maxHp: 105, ammo: 130, maxAmmo: 130, fireRate: 2.9, damage: 22, range: 19.5, speed: 4.4, spread: 0.062, noise: 0.56, x: 5.8, y: 0, z: -11.2 },
-    { id: 's6', role: 'MG', name: 'Korman "Trillo"', hp: 125, maxHp: 125, ammo: 280, maxAmmo: 280, fireRate: 7.6, damage: 18, range: 21.5, speed: 3.6, spread: 0.105, noise: 1.0, x: 1.2, y: 0, z: -13.2 },
-    { id: 's7', role: 'MG', name: 'Reyes "Yunque"', hp: 125, maxHp: 125, ammo: 280, maxAmmo: 280, fireRate: 7.4, damage: 18, range: 21.5, speed: 3.6, spread: 0.108, noise: 1.0, x: -1.2, y: 0, z: 8.2 },
-    { id: 's8', role: 'ING', name: 'Torres "Chispa"', hp: 112, maxHp: 112, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 18, range: 16.5, speed: 4.5, spread: 0.078, noise: 0.5, x: -7.2, y: 0, z: -6.2 },
-    { id: 's9', role: 'MED', name: 'Alba "Pulso"', hp: 105, maxHp: 105, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 17, range: 16.5, speed: 4.8, spread: 0.074, noise: 0.44, x: 6.8, y: 0, z: 8.6 },
-    { id: 's10', role: 'TAC', name: 'Salas "Faro"', hp: 108, maxHp: 108, ammo: 115, maxAmmo: 115, fireRate: 1.8, damage: 48, range: 27, speed: 4.5, spread: 0.024, noise: 0.78, x: 0.8, y: 0, z: 9.8 },
+    { id: 's1', role: 'SGT', name: 'Navarro "Muro"', hp: 135, maxHp: 135, ammo: 160, maxAmmo: 160, fireRate: 3.2, damage: 25, range: 20.5, speed: MARCH.SGT, spread: 0.052, noise: 0.64, x: -0.8, y: 0, z: -13.6 },
+    { id: 's2', role: 'FUS', name: 'Cabo Ruiz', hp: 105, maxHp: 105, ammo: 130, maxAmmo: 130, fireRate: 2.9, damage: 22, range: 19.5, speed: MARCH.FUS, spread: 0.062, noise: 0.56, x: -6.5, y: 0, z: -13.8 },
+    { id: 's3', role: 'FUS', name: 'Sold. Vega', hp: 105, maxHp: 105, ammo: 130, maxAmmo: 130, fireRate: 2.9, damage: 22, range: 19.5, speed: MARCH.FUS, spread: 0.062, noise: 0.56, x: 2.8, y: 0, z: -13.8 },
+    { id: 's4', role: 'HVY', name: 'Art. Bravo', hp: 138, maxHp: 138, ammo: 96, maxAmmo: 96, fireRate: 1.65, damage: 46, range: 15.5, speed: MARCH.HVY, spread: 0.13, noise: 0.88, splash: 2.2, x: -2.5, y: 0, z: -11.6 },
+    { id: 's5', role: 'FUS', name: 'Sold. Morales', hp: 105, maxHp: 105, ammo: 130, maxAmmo: 130, fireRate: 2.9, damage: 22, range: 19.5, speed: MARCH.FUS, spread: 0.062, noise: 0.56, x: 5.8, y: 0, z: -11.2 },
+    { id: 's6', role: 'MG', name: 'Korman "Trillo"', hp: 125, maxHp: 125, ammo: 280, maxAmmo: 280, fireRate: 7.6, damage: 18, range: 21.5, speed: MARCH.MG, spread: 0.105, noise: 1.0, x: 1.2, y: 0, z: -13.2 },
+    { id: 's7', role: 'MG', name: 'Reyes "Yunque"', hp: 125, maxHp: 125, ammo: 280, maxAmmo: 280, fireRate: 7.4, damage: 18, range: 21.5, speed: MARCH.MG, spread: 0.108, noise: 1.0, x: -1.2, y: 0, z: 8.2 },
+    { id: 's8', role: 'ING', name: 'Torres "Chispa"', hp: 112, maxHp: 112, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 18, range: 16.5, speed: MARCH.ING, spread: 0.078, noise: 0.5, x: -7.2, y: 0, z: -6.2 },
+    { id: 's9', role: 'MED', name: 'Alba "Pulso"', hp: 105, maxHp: 105, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 17, range: 16.5, speed: MARCH.MED, spread: 0.074, noise: 0.44, x: 6.8, y: 0, z: 8.6 },
+    { id: 's10', role: 'TAC', name: 'Salas "Faro"', hp: 108, maxHp: 108, ammo: 115, maxAmmo: 115, fireRate: 1.8, damage: 48, range: 27, speed: MARCH.TAC, spread: 0.024, noise: 0.78, x: 0.8, y: 0, z: 9.8 },
   ].map((s) => {
     const p = nudgeClear(s.x, s.z, 0.72);
     return { ...s, x: p.x, z: p.z };
@@ -769,8 +771,8 @@ export function generateCorridorLayout(seed = 40719) {
 
   const squadRoster = [
     ...groundDefs,
-    { id: 's11', role: 'SNP', name: 'Valdés "Águila"', hp: 95, maxHp: 95, ammo: 60, maxAmmo: 60, fireRate: 0.95, damage: 125, range: 38, speed: 4.0, spread: 0.008, noise: 0.92, x: postNW.x, y: 4.5, z: postNW.z, isElevated: true, postId: postNW.id, stance: 'hold' },
-    { id: 's12', role: 'SNP', name: 'Duarte "Sombra"', hp: 95, maxHp: 95, ammo: 60, maxAmmo: 60, fireRate: 0.95, damage: 125, range: 38, speed: 4.0, spread: 0.008, noise: 0.92, x: postSE.x, y: 4.5, z: postSE.z, isElevated: true, postId: postSE.id, stance: 'hold' },
+    { id: 's11', role: 'SNP', name: 'Valdés "Águila"', hp: 95, maxHp: 95, ammo: 60, maxAmmo: 60, fireRate: 0.95, damage: 125, range: 38, speed: MARCH.SNP, spread: 0.008, noise: 0.92, x: postNW.x, y: 4.5, z: postNW.z, isElevated: true, postId: postNW.id, stance: 'hold' },
+    { id: 's12', role: 'SNP', name: 'Duarte "Sombra"', hp: 95, maxHp: 95, ammo: 60, maxAmmo: 60, fireRate: 0.95, damage: 125, range: 38, speed: MARCH.SNP, spread: 0.008, noise: 0.92, x: postSE.x, y: 4.5, z: postSE.z, isElevated: true, postId: postSE.id, stance: 'hold' },
   ];
 
   // Referencia de verificación de colisión con edificios (mantenida limpia para debug)
@@ -816,7 +818,8 @@ export function generateCorridorLayout(seed = 40719) {
     ],
     sniperPosts,
     buildings: CORREDOR_BUILDINGS.map((b) => ({ ...b })),
-    vehicles,
+    // El generador mide el giro en XZ. Three.js invierte el signo al rotar sobre Y.
+    vehicles: vehicles.map(v => ({...v, rot:-v.rot})),
     barrels,
     grates,
     streetLamps: CORREDOR_STREET_LAMPS.map((l) => ({ ...l })),
@@ -869,7 +872,7 @@ export const MAPS = {
     truckSpawn: { x: 7.4, z: 45 },
     truckStop: { x: 7.4, z: 19.5 },
     truckExit: { x: 7.4, z: 45 },
-    tankSpawn: { x: 7.4, z: 42 },
+    tankSpawn: { x: 1.8, z: 42 },
     tankGoal: { x: -1, z: 6 },
     bridgeZone: { minX: -9.5, maxX: 9.5, minZ: 31, maxZ: 42 },
     defenseLines: [],
@@ -951,20 +954,7 @@ export const MAPS = {
     initialFires: [
       { x: -20.5, z: -2.2, intensity: 1.0, permanent: true, radius: 3.0 },
     ],
-    squadRoster: [
-      { id: 's1', role: 'SGT', name: 'Navarro "Muro"', hp: 135, maxHp: 135, ammo: 160, maxAmmo: 160, fireRate: 3.2, damage: 25, range: 20.5, speed: 4.3, spread: 0.052, noise: 0.64, x: -0.5, y: 0, z: 11.8 },
-      { id: 's2', role: 'FUS', name: 'Cabo Ruiz', hp: 105, maxHp: 105, ammo: 130, maxAmmo: 130, fireRate: 2.9, damage: 22, range: 19.5, speed: 4.4, spread: 0.062, noise: 0.56, x: -6.2, y: 0, z: 11.6 },
-      { id: 's3', role: 'FUS', name: 'Sold. Vega', hp: 105, maxHp: 105, ammo: 130, maxAmmo: 130, fireRate: 2.9, damage: 22, range: 19.5, speed: 4.4, spread: 0.062, noise: 0.56, x: 5.0, y: 0, z: 11.6 },
-      { id: 's4', role: 'FUS', name: 'Sold. Prieto', hp: 105, maxHp: 105, ammo: 130, maxAmmo: 130, fireRate: 2.9, damage: 22, range: 19.5, speed: 4.4, spread: 0.062, noise: 0.56, x: -8.2, y: 0, z: 14.2 },
-      { id: 's5', role: 'FUS', name: 'Sold. Morales', hp: 105, maxHp: 105, ammo: 130, maxAmmo: 130, fireRate: 2.9, damage: 22, range: 19.5, speed: 4.4, spread: 0.062, noise: 0.56, x: 8.6, y: 0, z: 12.2 },
-      { id: 's6', role: 'MG', name: 'Korman "Trillo"', hp: 125, maxHp: 125, ammo: 280, maxAmmo: 280, fireRate: 7.6, damage: 18, range: 21.5, speed: 3.6, spread: 0.105, noise: 1.0, x: 2.6, y: 0, z: 11.2 },
-      { id: 's7', role: 'MG', name: 'Reyes "Yunque"', hp: 125, maxHp: 125, ammo: 280, maxAmmo: 280, fireRate: 7.4, damage: 18, range: 21.5, speed: 3.6, spread: 0.108, noise: 1.0, x: -4.4, y: 0, z: 13.0 },
-      { id: 's8', role: 'ING', name: 'Torres "Chispa"', hp: 112, maxHp: 112, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 18, range: 16.5, speed: 4.5, spread: 0.078, noise: 0.5, x: -11.4, y: 0, z: 14.0 },
-      { id: 's9', role: 'MED', name: 'Alba "Pulso"', hp: 105, maxHp: 105, ammo: 100, maxAmmo: 100, fireRate: 2.3, damage: 17, range: 16.5, speed: 4.8, spread: 0.074, noise: 0.44, x: 8.8, y: 0, z: 14.8 },
-      { id: 's10', role: 'TAC', name: 'Salas "Faro"', hp: 108, maxHp: 108, ammo: 115, maxAmmo: 115, fireRate: 1.8, damage: 48, range: 27, speed: 4.5, spread: 0.024, noise: 0.78, x: 6.4, y: 0, z: 15.0 },
-      { id: 's11', role: 'SNP', name: 'Valdés "Águila"', hp: 95, maxHp: 95, ammo: 60, maxAmmo: 60, fireRate: 0.95, damage: 125, range: 38, speed: 4.0, spread: 0.008, noise: 0.92, x: -13.8, y: 4.5, z: -14.8, isElevated: true, postId: 'post-nw', stance: 'hold' },
-      { id: 's12', role: 'SNP', name: 'Duarte "Sombra"', hp: 95, maxHp: 95, ammo: 60, maxAmmo: 60, fireRate: 0.95, damage: 125, range: 38, speed: 4.0, spread: 0.008, noise: 0.92, x: 13.8, y: 4.5, z: 12.8, isElevated: true, postId: 'post-se', stance: 'hold' },
-    ],
+    squadRoster: SQUAD_ROSTER,
     navNodes: ENCRUCIJADA_NAV_NODES,
     navEdges: ENCRUCIJADA_NAV_EDGES,
     staticCorners: ENCRUCIJADA_CORNERS,
@@ -981,7 +971,7 @@ export const MAPS = {
 export function getMapDef(mapId, seed = null) {
   if (mapId === 'corredor') {
     const finalSeed = (seed !== null && seed !== undefined && seed !== '' && Number.isFinite(Number(seed)))
-      ? (Math.floor(Math.abs(Number(seed))) % 90000) + 10000
+      ? Number(seed)
       : Math.floor(10000 + Math.random() * 90000);
     return generateCorridorLayout(finalSeed);
   }

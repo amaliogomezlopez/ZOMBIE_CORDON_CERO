@@ -39,10 +39,14 @@ try {
       return data.reduce((m, n) => Math.max(m, Math.abs(n)), 0);
     };
     const played = new Set();
+    const specialists = [];
     const play = a._playSample.bind(a);
     a._playSample = (bank, opts) => {
       const result = play(bank, opts);
       if (result) played.add(bank);
+      if (result && ['heavy', 'rail', 'pyro'].includes(bank)) {
+        specialists.push([opts.ev.role, bank, Boolean(opts.ev.fpv)]);
+      }
       return result;
     };
     let bytes = 0;
@@ -54,6 +58,38 @@ try {
         assert(amplitude > .01 && amplitude < 1, 'Pico ' + bank + ' ' + amplitude);
       }
     }
+    // Exercise the real two event paths (EXO uses 'sniper', HVY and PYRO use
+    // 'shot'). Each specialist uses one pre-mixed voice, even for the jet.
+    for (const [role,bank] of [['HVY','heavy'],['EXO','rail'],['PYRO','pyro']]) {
+      const drill = sim.createInitialWorld();
+      drill.started = true;
+      drill.turrets = [];
+      const unit = sim.recruitSoldier(drill, role, 0, 5, true);
+      drill.soldiers = [unit];
+      unit.stance = 'hold';
+      unit.grenades = 0;
+      sim.spawnZombie(drill,'brute',0,0);
+      stepSimulation(drill,0.05);
+      const ai = drill.pendingEvents.find(e => e.shooterId === unit.id && !e.fpv);
+      unit.fireCooldown = 0;
+      const fired = sim.fireFpvShot(drill, unit, 0, -1, 0);
+      const manual = drill.pendingEvents.find(e => e.shooterId === unit.id && e.fpv);
+      assert(ai && manual && fired.fired, role + ' sin disparar');
+      assert(a.buffers.get(bank)?.length >= 2, role + ' sin variantes');
+      for (const ev of [ai,manual]) {
+        a.setListener({ x: 0, y: 1.6, z: 5 }, 0, Boolean(ev.fpv));
+        a.handleEvent(ev);
+        const [actor,picked,fpv] = specialists.at(-1) || [];
+        assert(actor === role && picked === bank && fpv === Boolean(ev.fpv), role + ' mezcla incorrecta');
+        if (role === 'PYRO') {
+          const voices = a._activeVoices;
+          for (let i=0; i<10; i++) a.handleEvent(ev);
+          assert(a._activeVoices === voices, 'El chorro acumula voces');
+        }
+      }
+    }
+    assert(specialists.length === 6 && !played.has('rifle') && !played.has('sniper'), 'Disparo duplicado');
+    a._silenceScene();
     a.setListener({ x: 0, y: 1.6, z: 0 }, 0, true);
     a.setZoom(0);
     world.started = true;
@@ -117,7 +153,7 @@ try {
     a.tick(3, world);
     assert(!a.ambience.loops.size && played.has('levelup'), 'Final de partida');
     await a.ctx.close();
-    return { loaded: a.loadedCount, decodedMiB: +(bytes/1048576).toFixed(2), loops, left, right, ambiencePeak, combatPeak, voices };
+    return { loaded: a.loadedCount, decodedMiB: +(bytes/1048576).toFixed(2), specialists, loops, left, right, ambiencePeak, combatPeak, voices };
   });
   if (errors.length) throw Error(errors.join('\n'));
   console.log(results);

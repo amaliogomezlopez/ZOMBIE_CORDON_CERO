@@ -142,7 +142,10 @@ try {
     await frames(4);
   });
   await shot('farmacia');
-  results.audio = await page.evaluate(() => [qa.audio.loadedCount,qa.audio.totalCount]);
+  results.audio = await page.evaluate(async () => {
+    await qa.audio.ready;
+    return [qa.audio.loadedCount,qa.audio.totalCount];
+  });
   results.errors = errors;
   console.log('audio',results.audio,errors);
   await writeFile(out+'results.json', JSON.stringify(results,null,2));
