@@ -1,10 +1,10 @@
 # Cordón Cero
 
-![Amanecer en la plaza de Cibeles al inicio de la campaña](cordon-cero-ciudad-zombie/docs/cibeles-ronda8.jpg)
+![La horda rodea la fuente de Cibeles frente a la línea de barricadas](cordon-cero-ciudad-zombie/docs/cibeles-ronda9.jpg)
 
 **Defensa urbana en tiempo real para navegador.** A las 06:42 cuatro vecinos siguen atrapados junto a la fuente de Cibeles. Tienes doce soldados y el norte acaba de quedarse en silencio. Divide el pelotón, protege a quienes cruzan y averigua quién dio la orden de abandonar la ciudad. Puedes dirigir desde arriba, bajar a la calle o disparar desde el casco de cualquier unidad.
 
-[Edición autónoma](cordon-cero-ciudad-zombie/Cordon-Cero-Jugar.html) · [Descarga en ZIP](cordon-cero-ciudad-zombie/Cordon-Cero-Sector04.zip) · [Manual y teclas](cordon-cero-ciudad-zombie/mvp-prototipo/README-MVP.md) · [Pruebas](cordon-cero-ciudad-zombie/docs/Pruebas-Ronda8.md) · [Historial](cordon-cero-ciudad-zombie/REGISTRO_MEJORAS_Y_FEEDBACK.md)
+[Edición autónoma](cordon-cero-ciudad-zombie/Cordon-Cero-Jugar.html) · [Descarga en ZIP](cordon-cero-ciudad-zombie/Cordon-Cero-Sector04.zip) · [Manual y teclas](cordon-cero-ciudad-zombie/mvp-prototipo/README-MVP.md) · [Pruebas](cordon-cero-ciudad-zombie/docs/Pruebas-Ronda8.md) · [Antes y después](cordon-cero-ciudad-zombie/Cordon-Cero-Antes-Despues.html) · [Historial](cordon-cero-ciudad-zombie/REGISTRO_MEJORAS_Y_FEEDBACK.md)
 
 ## Jugar en un minuto
 
@@ -58,7 +58,7 @@ El metro abierto, los aulladores, los civiles infectados y las ratitas pueden su
 
 ## Ver la acción desde el casco
 
-![El sargento Navarro dispara junto a una centinela y avisa por el bocadillo de primera persona](cordon-cero-ciudad-zombie/docs/primera-persona.jpg)
+![Un fusilero apunta a la horda desde detrás de los sacos](cordon-cero-ciudad-zombie/docs/primera-persona-ronda9.jpg)
 
 Elige una tarjeta y pulsa **V**, haz doble clic en ella o usa el icono del ojo. La cámara sigue la posición, la postura, el arma, la dirección de tiro y las acciones del soldado real. Si lo placan verás al atacante. Si lo rescatan te incorporarás con él. Al morir, la cámara busca otro superviviente.
 
@@ -79,7 +79,7 @@ La [guía de partida](cordon-cero-ciudad-zombie/mvp-prototipo/README-MVP.md) rec
 
 ## Tecnología y estructura
 
-El juego está escrito en **JavaScript con módulos ES**, Three.js r187 y WebGL 2. HTML y CSS dibujan la interfaz. La escena usa geometría 3D propia y modelos GLB locales, texturas procedurales sobre Canvas, sombreado de cómic y un pase de contornos por profundidad. La ilustración de portada se hizo con ImageGen. Los retratos y las capturas salen del motor del juego. La imagen superior muestra la entrada a la plaza en el primer capítulo.
+El juego está escrito en **JavaScript con módulos ES**, Three.js r187 y WebGL 2. HTML y CSS dibujan la interfaz. La escena usa geometría 3D propia y modelos GLB locales, texturas procedurales sobre Canvas, sombreado de cómic y un pase de contornos por profundidad. La ilustración de portada se hizo con ImageGen. Los retratos y las capturas salen del motor del juego. La imagen superior muestra la plaza del primer capítulo.
 
 El audio emplea Web Audio, 58 muestras y mezclas específicas para armas, vehículos y explosiones. La posición del oyente, la distancia y el modo de cámara afectan a la mezcla. La [historia](cordon-cero-ciudad-zombie/mvp-prototipo/assets/historia/CREDITOS.txt) incluye ilustraciones de ImageGen, una banda musical sintetizada y locuciones sintéticas en castellano almacenadas en el juego.
 

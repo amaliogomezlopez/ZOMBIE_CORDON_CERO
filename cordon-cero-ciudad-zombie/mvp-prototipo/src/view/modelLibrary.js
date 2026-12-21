@@ -211,6 +211,16 @@ export class ModelLibrary {
             m.roughness = Math.max(m.roughness ?? 0.5, 0.74);
             m.metalness = Math.min(m.metalness ?? 0.2, 0.14);
           }
+          // Los vecinos comparten tonos planos y capa de contorno con el pelotón.
+          m.onBeforeCompile = shader => {
+            shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+              float light=dot(normal,normalize(vec3(-.3,.82,.4)));
+              vec3 tone=mix(vec3(.4,.46,.7),vec3(.95,.92,.92),smoothstep(-.04,.03,light));
+              outgoingLight=min(outgoingLight,vec3(1.15))*.4+diffuseColor.rgb*tone*.8;
+              #include <opaque_fragment>
+              gl_FragColor.a=.5;
+            `);
+          };
         }
       }
     });

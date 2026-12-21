@@ -11,23 +11,27 @@ function districtSky(scene,light) {
   const rand = seeded(8204);
   const map = createCanvasTexture(2048,1024,(ctx,w,h) => {
     const grad = ctx.createLinearGradient(0,0,0,h*.53);
-    const palette=light==='sunrise'?['#23497a','#476fa3','#c78db4','#ffb491','#ffdf9a']:
-      light==='day'?['#285e96','#5299cc','#98c6de','#efd5b8','#fbd5a5']:
-      ['#121329','#172444','#245276','#527697','#c89487'];
+    const palette=light==='sunrise'?['#17151f','#33262f','#6b3633','#a8502f','#d98a42']:
+      light==='day'?['#343b40','#535b57','#777a68','#9c9070','#b39c6c']:
+      ['#06050c','#0e0a16','#26101c','#5a1a20','#a23c24'];
     for(const [i,at] of [0,.47,.77,.91,1].entries())grad.addColorStop(at,palette[i]);
     ctx.fillStyle=grad; ctx.fillRect(0,0,w,h);
     const moonX=light==='sunrise'?1336:1550, moonY=light==='sunrise'?435:380;
-    const halo=ctx.createRadialGradient(moonX,moonY,12,moonX,moonY,126);
-    halo.addColorStop(0,light?'#fff5bfdd':'#b4ffffcc'); halo.addColorStop(.38,light?'#ffcd716b':'#80e5ff55'); halo.addColorStop(1,'#82eaff00');
-    ctx.fillStyle=halo; ctx.fillRect(moonX-126,moonY-126,252,252);
+    const halo=ctx.createRadialGradient(moonX,moonY,30,moonX,moonY,190);
+    halo.addColorStop(0,light?'#fff5bfdd':'#ff5a34cc'); halo.addColorStop(.38,light?'#ffcd716b':'#c0241c66'); halo.addColorStop(1,'#a0181800');
+    ctx.fillStyle=halo; ctx.fillRect(moonX-190,moonY-190,380,380);
     for(let i=0;!light&&i<800;i++) {
       const x=rand()*w,y=rand()*460;
       ctx.fillStyle=i%3?'#d8fbff9c':'#d4f1ff42';
       ctx.fillRect(x,y,1.3,1.3);
       if(i%36===0) { ctx.fillRect(x-2,y,5,1); ctx.fillRect(x,y-2,1,5); }
     }
-    ctx.fillStyle='#fffbda';
-    ctx.beginPath(); ctx.ellipse(moonX,moonY,18,16.75,0,0,tau); ctx.fill();
+    // Luna de sangre, enorme y con los mares marcados. De día, un sol enfermo.
+    ctx.fillStyle=light?'#ffe2a0':'#e8583a';
+    ctx.beginPath(); ctx.ellipse(moonX,moonY,light?20:44,light?18.6:41,0,0,tau); ctx.fill();
+    if(!light) for(const [x,y,r] of [[-14,-10,13],[10,-16,8],[16,6,11],[-6,14,9],[-24,8,6],[2,-2,6]]) {
+      ctx.fillStyle='#8f2420a0'; ctx.beginPath(); ctx.ellipse(moonX+x,moonY+y,r,r*.85,0,0,tau); ctx.fill();
+    }
     // Hard-edged, overlapping strips read as low, wind-torn storm clouds.
     for(let i=0;i<86;i++) {
       const x=rand()*w,y=258+rand()*218, span=rand()*145+26;
@@ -37,8 +41,8 @@ function districtSky(scene,light) {
       for(const shift of [0,x<180?w:-w]) {
         ctx.beginPath();
         for(const [u,v] of shape) ctx.lineTo(u+shift,v);
-        ctx.fillStyle=light?(i%3?'#ffefe256':'#834e7736'):(i%3?'#1f35566b':'#1632584c'); ctx.fill();
-        ctx.fillStyle=light?'#fff8e596':'#8ccae341'; ctx.fillRect(x-span*.52+shift,y+4,span*.66,1);
+        ctx.fillStyle=light?(i%3?'#ffefe256':'#834e7736'):(i%3?'#0b0810a8':'#1a0c1690'); ctx.fill();
+        ctx.fillStyle=light?'#fff8e596':'#c0382850'; ctx.fillRect(x-span*.52+shift,y+4,span*.66,1);
       }
     }
   },{ anisotropy:1 });
@@ -68,13 +72,13 @@ function skyline(scene,light,mapId) {
   // All distant towers share a window atlas and a single draw. Random UV offsets
   // break up repetitions while keeping floor heights comparable in perspective.
   const wall = createCanvasTexture(512,512,(g,w,h)=>{
-    g.fillStyle=light?'#80747c':'#18273e'; g.fillRect(0,0,w,h);
-    const walls=light?['#afa0a3','#99878e','#b89c86','#91939d','#c5b2a1']:['#243953','#162238','#243952','#21304c','#18273e'];
+    g.fillStyle=light?'#80747c':'#121119'; g.fillRect(0,0,w,h);
+    const walls=light?['#6f625c','#5e534f','#74624f','#5c5a58','#7a6a58']:['#1c1c28','#14131d','#1f1e2a','#191924','#121119'];
     for(let i=0;i<32;i++) for(let j=0;j<32;j++) {
       g.fillStyle=walls[Math.floor(rand()*5)];
       g.fillRect(i*16,j*16,15,14);
       const lit=rand();
-      g.fillStyle=lit<.042?'#ffcd79':lit<.131?'#86cce3':lit<.238?'#577393':light?'#4c586c':'#0f1d33';
+      g.fillStyle=lit<.03?'#ffb04a':lit<.045?'#c8402a':light&&lit<.2?'#5c5a56':light?'#3a3a40':'#0b0a12';
       g.fillRect(i*16+3,j*16+3,10,7);
       if(rand()<.43) {
         g.fillStyle='#142238bf'; g.fillRect(i*16+6,j*16+3,1,8);

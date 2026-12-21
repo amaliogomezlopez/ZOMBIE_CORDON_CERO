@@ -82,7 +82,7 @@ function poseAtlas() {
       const lift=crawl?.201+.036*c*c:amalgam?.815+.055*c*c:.853+(.046+(sprint||charge?.045:0))*c*c;
       joint(0,null,crawl?-.25:0,lift,.038*c,(amalgam?.052:.026)*c,(amalgam?.09:.065)*sw,0);
       joint(1,0,0,0,0,(amalgam?.11:charge?.045:.061)*c,(charge?-.12:amalgam?-.24:-.19)*sw,-lean+.044*Math.sin(2*phase));
-      joint(2,1,.081,.728,0,.12+(amalgam?.09:.065)*sw,.095*c,lean-(howl?-.18:charge?.24:.103)+.072*Math.cos(phase*2));
+      joint(2,1,.081,.728,0,(howl||charge?.05:.24)+(amalgam?.09:.085)*sw,.095*c,lean-(howl?-.18:charge?.24:.103)+.072*Math.cos(phase*2));
       for(const s of [-1,1]) {
         const side=s===1?0:1, step=sw*s, swing=Math.max(0,c*s);
         const hip=crawl?-1.42+.1*step:.125+step*gait+swing*(amalgam?.12:.18);
@@ -91,6 +91,11 @@ function poseAtlas() {
         let forward=crawl?.94+step*.42:reach-step*(sprint?.96:amalgam?.22:.31)+.145*s;
         let armRx=-s*(crawl?.53:howl?.49:.195);
         let elbowZ=crawl?.59-.13*step:(sprint?1.06:.45)+.18*step;
+        if(type==='walker'||type==='plague'||type==='armored') {
+          forward=s===1?reach+.86-step*.16:reach-.5-step*.38;
+          armRx=s===1?-.1:.24;
+          elbowZ=s===1?.2+.1*step:.36;
+        }
         if(charge) {
           forward=reach+.36-step*.22;
           armRx=-s*.42;
@@ -121,19 +126,34 @@ function poseAtlas() {
   return tex;
 }
 
+// Prendas de los caminantes. Evitan el rojo del corredor, el amarillo del
+// hazmat y los colores de las unidades propias.
+const glsl=list=>list.map(hex=>{
+  const {r,g,b}=new THREE.Color(hex);
+  return `vec3(${r.toFixed(4)},${g.toFixed(4)},${b.toFixed(4)})`;
+}).join(',');
+const tops=[0x3c4656,0x8d8876,0x4a2f36,0x55402c,0x2c4240,0x25222b], trousers=[0x23242f,0x2f2522,0x2a2a2d,0x37301f];
+
 function infectedMaterial() {
   const rand=seeded(2545);
+  // Pinceladas anchas y pocas manchas. El grano fino se perdía en ruido a distancia.
   const cloth=createCanvasTexture(256,256,(ctx,w,h)=>{
-    ctx.fillStyle='#fffcf8'; ctx.fillRect(0,0,w,h);
-    for(let i=0;i<1900;i++) {
-      const x=rand()*w,y=rand()*h;
-      ctx.fillStyle=i%4?'#20172033':'#44122171';
-      ctx.fillRect(x,y,1+rand()*2,1+rand()*4);
+    ctx.fillStyle='#ffffff'; ctx.fillRect(0,0,w,h);
+    for(let i=0;i<46;i++) {
+      const x=rand()*w,y=rand()*h,a=14+rand()*38;
+      ctx.fillStyle=i%2?'#3b2a5512':'#fff2c41c';
+      ctx.beginPath(); ctx.ellipse(x,y,a,a*.34,rand()*3,0,TAU); ctx.fill();
     }
-    for(let j=0;j<20;j++){
+    ctx.lineCap='round';
+    for(let i=0;i<34;i++) {
       const x=rand()*w,y=rand()*h;
-      ctx.fillStyle=j%3?'#67191c98':'#321a2355';
-      for(let i=0;i<17;i++) ctx.fillRect(x+(rand()-.5)*23,y+(rand()-.5)*17,rand()*4,rand()*10);
+      ctx.strokeStyle='#2d1d3d38'; ctx.lineWidth=2+rand()*2;
+      ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x+(rand()-.5)*30,y+12+rand()*24); ctx.stroke();
+    }
+    for(let j=0;j<9;j++) {
+      const x=rand()*w,y=rand()*h;
+      ctx.fillStyle='#4a0f1690';
+      for(let i=0;i<7;i++) { ctx.beginPath(); ctx.arc(x+(rand()-.5)*22,y+(rand()-.5)*18,1.5+rand()*5,0,TAU); ctx.fill(); }
     }
   },{wrap:true,anisotropy:1});
   const material = new THREE.MeshLambertMaterial({vertexColors:true,map:cloth});
@@ -145,6 +165,9 @@ function infectedMaterial() {
       attribute vec4 anim;
       uniform highp sampler2D poseAtlas;
       varying vec3 vLit;
+      varying float vGlow;
+      const vec3 TOPS[${tops.length}]=vec3[${tops.length}](${glsl(tops)});
+      const vec3 LEGS[${trousers.length}]=vec3[${trousers.length}](${glsl(trousers)});
       vec4 posed(int x) {
         ivec2 coord=ivec2(int(part.x)*3+x,int(anim.x));
         return mix(texelFetch(poseAtlas,coord,0),texelFetch(poseAtlas,coord+ivec2(0,1),0),fract(anim.x));
@@ -152,23 +175,40 @@ function infectedMaterial() {
     `+shader.vertexShader.replace('#include <beginnormal_vertex>',`
       mat4 rig=transpose(mat4(posed(0),posed(1),posed(2),vec4(0.,0.,0.,1.)));
       vec3 objectNormal=mat3(rig)*normal;
-      vLit=color*part.y+vec3(.24,.037,.014)*anim.y;
-      vColor.rgb*=mix(vec3(1.),mix(vec3(.64,.77,.91),vec3(1.09,.92,.72),anim.z),part.z);
-      vMapUv+=vec2(anim.z,anim.z*.482);
+      vLit=color*part.y+vec3(.3,.035,.0)*anim.y;
+      vGlow=part.y;
+      float who=anim.z;
+      if(part.z>1.5 && part.z<2.5) vColor.rgb*=TOPS[int(fract(who*7.31)*${tops.length}.)];
+      else if(part.z>2.5 && part.z<3.5) vColor.rgb*=LEGS[int(fract(who*13.7)*${trousers.length}.)];
+      else if(part.z>.5 && part.z<1.5) vColor.rgb*=mix(vec3(.84,.92,1.05),vec3(1.1,1.02,.9),who);
+      else if(part.z<.5) vColor.rgb*=mix(vec3(.86,1.03,1.06),vec3(1.1,1.,.88),fract(who*3.7));
+      vMapUv+=vec2(who,who*.482);
     `).replace('#include <begin_vertex>',`
-      vec3 transformed=(rig*vec4(position,1.)).xyz;
+      vec3 local=position;
+      // Constitución distinta por individuo: cabeza, anchura y pecho.
+      if(part.x==2.) local*=.92+.17*fract(who*5.3);
+      else if(part.x<=1.) local.xz*=.93+.17*fract(who*9.1);
+      vec3 transformed=(rig*vec4(local,1.)).xyz;
       float upper=smoothstep(.72,1.58,transformed.y);
       transformed.x+=upper*(anim.w*.23-anim.y*.15);
       if(part.x>=7.) transformed.x+=anim.w*.2;
       transformed.y=max(.018,transformed.y);
+      // Las piezas de otros individuos se pliegan en un punto y no se rasterizan.
+      if(part.z>3.5 && int(who*4.)!=int(part.z)-4) transformed=vec3(0.);
     `);
-    shader.fragmentShader='varying vec3 vLit;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
+    shader.fragmentShader='varying vec3 vLit;\nvarying float vGlow;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
       float rim=1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.);
       float sunlight=dot(normal,normalize(vec3(-.44,.78,.28)));
-      float shade=.59+.29*smoothstep(-.13,-.08,sunlight)+.32*smoothstep(.61,.67,sunlight);
-      outgoingLight=mix(outgoingLight,diffuseColor.rgb*shade,.52);
-      outgoingLight+=vLit+diffuseColor.rgb*(.16+.43*smoothstep(.62,.66,rim));
+      // Tres tonos planos: sombra violeta, base y luz cálida.
+      vec3 tone=mix(vec3(.17,.19,.29),vec3(.66,.64,.64),smoothstep(-.02,.06,sunlight));
+      tone=mix(tone,vec3(1.2,1.12,.95),smoothstep(.5,.57,sunlight));
+      outgoingLight=min(outgoingLight,vec3(1.15))*.34+diffuseColor.rgb*tone*.86;
+      // Filo de luna a contraluz. Las unidades propias lo llevan cálido.
+      float back=smoothstep(.6,.68,rim)*smoothstep(-.1,.5,normal.y+normal.x*.7);
+      outgoingLight+=back*(diffuseColor.rgb*.55+vec3(.13,.17,.22));
+      outgoingLight+=vLit;
       #include <opaque_fragment>
+      gl_FragColor.a=vGlow>.4 ? .05 : .25;
     `);
   };
   material.addEventListener('dispose',()=>{atlas.dispose();cloth.dispose();});

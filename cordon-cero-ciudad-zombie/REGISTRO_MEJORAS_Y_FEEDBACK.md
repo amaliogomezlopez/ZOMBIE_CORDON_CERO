@@ -8,6 +8,28 @@ Documento histórico con **todo el feedback recibido del usuario de principio a 
 
 [Guía de trabajo](../AGENTS.md) · [Versión actual y verificaciones](docs/Pruebas-Ronda8.md)
 
+## Ronda 9 · Segunda vuelta: Pinturas negras
+
+**Encargo:** una estética más oscura y aterradora, con diseños sorprendentes y personalidad propia.
+
+- **La brasa.** Bajo las costillas de la mayoría de infectados arde una luz del color de sus ojos. De noche la horda se lee por sus luces.
+- **Infectados.** Caminantes con corona de espino, vendas, velo o melena. Verdugo de saco cosido, toro con banderillas, plañidera, médico de la peste, sepulturero con farol, ahogado, trepador con patas óseas y desollado. El Celador lleva la cabeza enjaulada, el Coronel una corona de bayonetas y el Estibador un gancho de grúa.
+- **Pelotón y defensas.** Uniformes gastados, farol de pecho, respiradores, parche y media calavera pintada. Velas y calaveras en las barricadas, manos ensangrentadas en el hormigón.
+- **Ciudad.** Luna de sangre, amaneceres sucios, niebla a ras de suelo calculada en `inkPass.js`, zarzas con brasas, cuervos y altares en `omens.js`. No afectan a rutas ni a colisiones.
+- **Rendimiento.** Cibeles con 650 infectados en una RTX 4070 SUPER: 196 FPS y p95 de 9,3 ms a 1366×768, 193 FPS y p95 de 9,4 ms a 1920×1080, sin fotogramas de más de 33 ms y con unos 982.000 triángulos. Entre mediciones hay variación. Falta probarlo en gráficas integradas.
+
+## Ronda 9 · Rediseño visual
+
+**Encargo:** mejorar las visuales de zombis, personajes, barricadas y escena, con un antes y un después.
+
+- **Infectados.** Cabezas y manos exageradas, joroba, mandíbula abierta, ojos encendidos y ropa rota. Cada tipo tiene paleta propia. Los caminantes combinan cuatro vestuarios con seis colores de prenda y cuatro de pantalón.
+- **Pelotón.** Diez especialistas con cara o máscara, tocado, mochila y color de oficio reconocibles desde arriba. Los retratos se han regenerado.
+- **Barricadas.** Sacos con estacas y tablón, hormigón con erizos y búnker con red de camuflaje. Al bajar del 45 % de vida cambian a una geometría rota con brechas, armaduras y escombros.
+- **Imagen.** Resplandor, sombra de contacto, contorno exterior de personajes, sombras frías, luces cálidas y menos niebla. Las auras de gas son más finas.
+- **Rendimiento.** En Cibeles con 650 infectados, a 1920×1080 en una RTX 4070 SUPER, 163 → 159 FPS y p95 11,0 → 10,5 ms. A 1366×768, 193 → 154 FPS y p95 9,3 → 11,0 ms. La escena pasa de unos 570.000 a 904.000 triángulos. Falta medirlo en gráficas integradas.
+
+[Comparador interactivo](Cordon-Cero-Antes-Despues.html) · [Imagen resumen](docs/antes-despues-ronda9.jpg). Se regeneran con `scripts/showcase.mjs` y `scripts/antes-despues.mjs`.
+
 ## Resumen de hitos y commits en `main`
 
 | Ronda | Commit | Enfoque principal |

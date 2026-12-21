@@ -7,11 +7,27 @@ export const paint = 0x557c78, yellow = 0xffb33e, signal = 0xff5d32;
 export const H = Math.PI / 2;
 export const alongX = [0,0,-H], alongZ = [H,0,0];
 
+// Tres tonos planos para el atrezo de combate. El alfa .75 lo identifica en el
+// pase de contornos y le da una línea más firme que a la calle.
+export function celProp(material) {
+  material.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+      float light=dot(normal,normalize(vec3(-.3,.82,.4)));
+      vec3 tone=mix(vec3(.17,.19,.3),vec3(.58,.56,.58),smoothstep(-.05,.03,light));
+      tone=mix(tone,vec3(.92,.84,.7),smoothstep(.66,.72,light));
+      outgoingLight=min(outgoingLight,vec3(1.1))*.52+diffuseColor.rgb*tone*.55;
+      #include <opaque_fragment>
+      gl_FragColor.a=max(diffuseColor.r,diffuseColor.b)>1.8 ? .05 : .75;
+    `);
+  };
+  return material;
+}
+
 const surfaces = new THREE.MeshLambertMaterial({vertexColors:true});
 // Retain the painted colours in the unlit faces and let local lamps, flares and muzzle flashes hit the rest.
 surfaces.onBeforeCompile = shader => {
   shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>',
-    'outgoingLight = outgoingLight * 0.94 + diffuseColor.rgb * vec3(0.19, 0.22, 0.29);\n#include <opaque_fragment>');
+    'outgoingLight = outgoingLight * 0.94 + diffuseColor.rgb * vec3(0.19, 0.22, 0.29);\n#include <opaque_fragment>\ngl_FragColor.a=max(diffuseColor.r,diffuseColor.b)>1.8 ? .05 : .75;');
 };
 const lamps = new Map();
 export function unlit(color) {

@@ -13,6 +13,7 @@ import { updateFpvCamera } from './fpvCamera.js';
 import { Horde } from './horde.js';
 import { packSteel, instanceFixtures } from './batchStatic.js';
 import { makeCrate, makeBarrels, buildMineMesh, buildDroneMesh, buildMedbayMesh } from './logistics.js';
+import { buildOmens } from './omens.js';
 import { buildBarricade } from './fortifications.js';
 import { makeSpecialist } from './squad.js';
 import { InkPass } from './inkPass.js';
@@ -117,7 +118,7 @@ export class CityScene {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x111a28);
-    this.scene.fog = new THREE.FogExp2(0x111a28, 0.0076);
+    this.scene.fog = new THREE.FogExp2(0x111a28, 0.0046);
 
     this.renderer = new THREE.WebGLRenderer({ antialias:false, powerPreference:'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
@@ -235,7 +236,10 @@ export class CityScene {
       transparent: true,
       opacity: 0.2,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      // Suma luz sin tocar el alfa, que identifica la capa en el pase de contornos.
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor,
+      blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
       side: THREE.DoubleSide,
     });
     this.sharedFlashMatOff = new THREE.MeshBasicMaterial({
@@ -243,7 +247,10 @@ export class CityScene {
       transparent: true,
       opacity: 0.42,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      // Suma luz sin tocar el alfa, que identifica la capa en el pase de contornos.
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor,
+      blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
       side: THREE.DoubleSide,
     });
     this.sharedSelRingMat = new THREE.MeshBasicMaterial({ color: 0xf2b441, side: THREE.DoubleSide, transparent: true, opacity: 0.92 });
@@ -303,6 +310,7 @@ export class CityScene {
     this.buildSniperPlatforms();
     this.buildStaticProps();
     buildDistrict(this);
+    buildOmens(this);
     if(this.world.op)this.field=new Field(this);
     buildOutpost(this);
     if(!['metro','aeropuerto'].includes(world.mapId))detailBridge(this);
@@ -2351,24 +2359,26 @@ export class CityScene {
     this.moonLight.intensity = 1.02 + (1 - nightness) * 0.62;
     if(w.op) {
       const sunny=hr>5&&hr<20,wet=w.op.weather==='rain';
-      this.moonLight.color.setHex(sunny?0xffe6bc:0xb6d6ff);
-      this.hemi.color.setHex(sunny?0xceebff:0x9abbee);
-      this.hemi.intensity=sunny?1.95:1.26;
-      this.moonLight.intensity=sunny?2.45:1.3;
-      this.scene.fog.density=wet?.008:sunny?.0038:.0057;
+      this.moonLight.color.setHex(sunny?0xffcf9a:0xb9c6ea);
+      this.hemi.color.setHex(sunny?0xc3ccc4:0x8b9cc4);
+      this.hemi.intensity=sunny?1.35:1.02;
+      this.moonLight.intensity=sunny?1.9:1.2;
+      this.scene.fog.density=wet?.0062:.004;
       this.rainLines.visible=wet;
       this.rainLines.material.opacity=.29;
     }
     this.scene.background.setRGB(
-      0.068 + (1 - nightness) * 0.11,
-      0.102 + (1 - nightness) * 0.10,
-      0.158 + (1 - nightness) * 0.08
+      0.072 + (1 - nightness) * 0.09,
+      0.052 + (1 - nightness) * 0.05,
+      0.078 + (1 - nightness) * 0.05
     );
     this.scene.fog.color.copy(this.scene.background);
     if(w.op&&hr>5&&hr<20){
-      this.scene.fog.color.setHex(hr<8||hr>=17?0xffba93:0xb8ceea);
-      this.scene.fog.density=w.op.weather==='rain'?.008:.0058;
+      this.scene.fog.color.setHex(hr<8||hr>=17?0x8a4a36:0x8b8c74);
+      this.scene.fog.density=w.op.weather==='rain'?.0062:.0036;
     }
+    this.ink.uniforms.time.value=w.time;
+    this.ink.uniforms.day.value=w.op&&hr>5&&hr<20?1:0;
 
     // Sodium streetlamps (articulated fall physics + blackout/power reaction)
     const powerChanged = this._prevPowerOnline !== w.power.online;

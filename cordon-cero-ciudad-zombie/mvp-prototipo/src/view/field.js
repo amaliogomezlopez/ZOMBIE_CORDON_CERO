@@ -9,8 +9,10 @@ const amber=0xffd835,lime=0x70ffae,red=0xff5634,pink=0xff90dd;
 const goals=['shelter','apc','triage','switch','valve','dock','door','switch','beacon','apc'];
 const clamp=t=>Math.max(0,Math.min(1,t));
 function ring(color){
-  const m=new THREE.Mesh(new THREE.RingGeometry(color===0x65eeff ? .965 : .9,1,44),
-    new THREE.MeshBasicMaterial({color,transparent:true,opacity:.85,depthWrite:false,side:THREE.DoubleSide}));
+  // Las auras de gas son amplias y pueden solaparse por decenas: trazo fino y tenue.
+  const aura=color===0xb1e257||color===0xc0ec56;
+  const m=new THREE.Mesh(new THREE.RingGeometry(color===0x65eeff||aura ? .968 : .91,1,56),
+    new THREE.MeshBasicMaterial({color,transparent:true,opacity:aura?.42:.85,depthWrite:false,side:THREE.DoubleSide}));
   m.rotation.x=-Math.PI*.5;
   return m;
 }
